@@ -14,11 +14,16 @@
 - **Every Tamagotchi Generation in 100% Pure Kotlin (ART)**:
   - **Clean, Unclipped Color Audio Engine**: Full-headroom Color PCM mixing with smooth soft-knee limiting and smooth underrun decay across every color model (**+Color through Paradise**), eliminating audio clipping and clicks.
   - **Tamagotchi Pix Boot & FreeRTOS Cortex-M3 Support**: Full 512 KB SRAM, `SVC`/`PendSV`/`BASEPRI`/PSP `EXC_RETURN` support, and automatic XIP base initialization for Sonix **Pix Wave 2 & Pix Party** ROMs (with clear guidance if an unsupported GeneralPlus Wave 1 dump is selected).
+      **Pix Emulation stil does NOT boot or work on 3.5.1 or 3.5.2**
   - **4U & 4U+ Stability + PN512 NFC Linking**: Fixed random 4U/4U+ freezes (removed invalid `0x300392` register override) and fixed NFC connection freezes by eliminating the `rfNetPoll` IRQ storm and delivering frames directly when listening.
+      **4U Bump/NFC connection still not working in 3.5.1 or 3.5.2**
   - **Plus Color ↔ iD / iD L Infrared Linking**: Fixed `P0.4`/`P0.5` IR input mapping, vector 68 IR wake, and `IR_CTL`/`IR_DATA0` carrier bridging for seamless cross-generation linking (alongside confirmed-working `+C↔+C/Hexagon`, `iD↔iDL`, `iDL↔P's`, and `M!x↔Meets/M!x`).
+      **Plus Color ↔ iD / iD L connection still not working in 3.5.1 or 3.5.2**
   - **TamaTown Tama-Go & Tamagotchi Friends (`T7 6502`)**: Direct fast-path RAM/ROM execution, strict memory map, 6-frame button debounce hold latch + 1-second active-key STOP suppression (eliminating dropped taps and freezes), and clean filtered 44.1 kHz audio.
+        **Tama-Go and Friends support still experimental, not fully working**
   - **Tamagotchi Smart (`u'nSP 2.0 + GPL951`)**: Accurate u'nSP 2.0 extended opcode cycle accounting (fixes fast gameplay), fast direct flash execution & dynamic event slicing for snappy menu transitions, 12-frame capacitive touch hold, and 6× soft-limited continuous SPU audio.
   - **Tamagotchi Paradise (`SONIX_CM3`)**: O(1) PRAM countdown fast-forward (`stepCountdown`), direct 32-bit XIP/Flash reads, direct low-register Thumb-16 indexing, swipe UP/DOWN on the SVG zoom dial to Zoom In/Out, tap to click, and **long-press the dial** to open the **Tamagotchi Lab** menu.
+      **Tamagotchi Paradise ROM loading fails on 3.5.2, use 3.5.1 if you want Paradise support**
   - **Santaclautch & Vintage Expansions**: Santaclautch (`E0C6200` `TNX128`), TamaOtch, English-patched vintage JP exclusives, and custom-game/patched P1 (Card Match, Oyajitchi EN Patch, Bill & JP Grave Restored) & P2 V1/V2 (Slots, EN Patches).
 - **Animated SVG Tile Grid Library**: The Tamagotchi library displays crisp vector SVG preview tiles for every device; tapping a tile smoothly stretch-expands it with spring animation to reveal all editions and concurrent sessions (`+ Start New Tama`) each represented by its exact SVG shell (with Digimon & other categories cleanly collapsed by default).
 - **Accurate ON / Meets Editions**: Official English **Magic ON (EN)**, **Fairy ON (EN)**, and **Wonder Garden ON (EN)** plus Japanese and clearly labeled **Meets (EN Patch)** editions.
