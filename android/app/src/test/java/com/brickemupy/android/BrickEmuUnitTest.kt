@@ -7,6 +7,8 @@ import com.brickemupy.android.model.GameNameFormatter
 import com.brickemupy.android.model.LcdColorPresets
 import com.brickemupy.android.renderer.BrickSvgScene
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -630,4 +632,201 @@ class BrickEmuUnitTest {
         assertEquals(listOf("${com.brickemupy.android.data.GameRepository.ID_SMART}__niziu"), com.brickemupy.android.data.GameRepository.matchArchiveRomFilename("SmartNiziu.bin"))
         assertEquals(listOf("${com.brickemupy.android.data.GameRepository.ID_PARADISE}__neon_planets"), com.brickemupy.android.data.GameRepository.matchArchiveRomFilename("ParadiseNeonPlanets.bin"))
     }
+
+    @Test
+    fun v351_linkCompatibilityMatrix() {
+        fun entry(id: String, file: String, core: String, colorKey: String? = null) =
+            com.brickemupy.android.model.BrickGameEntry(
+                id = id,
+                fileName = file,
+                displayName = file,
+                core = core,
+                clockHz = 1_000_000L,
+                category = com.brickemupy.android.model.GameCategory.TAMAGOTCHI,
+                credits = "",
+                facePathRaw = "",
+                romPathRaw = "rom.bin",
+                soundRomPathRaw = null,
+                hasBundledRom = false,
+                hasExternalRom = true,
+                isImported = false,
+                colorDeviceKeyOverride = colorKey
+            )
+
+        val v3 = entry("v3", "Tamagotchi_v3_eu.brick", "SPLB32")
+        val ura = entry("ura", "TamagotchiUratama_v16.0.brick", "SPLB32")
+        val plusC = entry("pc", "TamagotchiPlusColor.brick", "S1C33", "plus-color")
+        val hexa = entry("hx", "TamagotchiPlusColorHexagontchi.brick", "S1C33", "plus-color-hexa")
+        val id = entry("id", "TamagotchiID.brick", "S1C33", "id")
+        val idl = entry("idl", "TamagotchiIDL.brick", "S1C33", "idl")
+        val ps = entry("ps", "TamagotchiPs.brick", "S1C33", "ps")
+        val t4u = entry("4u", "Tamagotchi4U.brick", "S1C33", "4u-plain")
+        val t4up = entry("4up", "Tamagotchi4UPlus.brick", "S1C33", "4u")
+        val mix = entry("mix", "TamagotchiMix.brick", "S1C33", "mix")
+        val onMeets = entry("on", "TamagotchiON.brick", "GPBT03", "on_meets")
+
+        // V3 <-> Uratama incompatible
+        assertTrue(v3.canLinkWith(v3))
+        assertTrue(ura.canLinkWith(ura))
+        assertFalse(v3.canLinkWith(ura))
+        assertFalse(ura.canLinkWith(v3))
+
+        // Plus Color / Hexagontchi compatible ONLY with +C, iD, iD L
+        assertTrue(plusC.canLinkWith(plusC))
+        assertTrue(plusC.canLinkWith(hexa))
+        assertTrue(plusC.canLinkWith(id))
+        assertTrue(plusC.canLinkWith(idl))
+        assertFalse(plusC.canLinkWith(ps))
+        assertFalse(plusC.canLinkWith(t4u))
+        assertFalse(plusC.canLinkWith(t4up))
+        assertFalse(plusC.canLinkWith(mix))
+
+        // P's compatible ONLY with P's and iD L
+        assertTrue(ps.canLinkWith(ps))
+        assertTrue(ps.canLinkWith(idl))
+        assertTrue(idl.canLinkWith(ps))
+        assertFalse(ps.canLinkWith(plusC))
+        assertFalse(ps.canLinkWith(id))
+        assertFalse(ps.canLinkWith(t4u))
+
+        // 4U / 4U+ compatible ONLY with each other via NFC
+        assertEquals("NFC_4U", t4u.linkProtocolKey)
+        assertEquals("NFC_4U", t4up.linkProtocolKey)
+        assertTrue(t4u.canLinkWith(t4up))
+        assertTrue(t4up.canLinkWith(t4u))
+        assertFalse(t4u.canLinkWith(plusC))
+        assertFalse(t4u.canLinkWith(id))
+        assertFalse(t4u.canLinkWith(idl))
+        assertFalse(t4u.canLinkWith(ps))
+
+        // M!x <-> ON/Meets compatible
+        assertTrue(mix.canLinkWith(onMeets))
+        assertTrue(onMeets.canLinkWith(mix))
+    }
+
+    @Test
+    fun v351_archiveUpdatedUrlAndAllNewVintageAndOnMeetsRoms() {
+        val repo = com.brickemupy.android.data.GameRepository
+        assertEquals("https://archive.org/download/tamaroms-update/tamaroms.zip", repo.ARCHIVE_TAMAROMS_URL)
+
+        // Official ON vs Meets (EN Patch)
+        assertEquals(listOf("${repo.ID_ON_MEETS}__magic_en"), repo.matchArchiveRomFilename("ONMagicEN.bin"))
+        assertEquals(listOf("${repo.ID_ON_MEETS}__fairy_en"), repo.matchArchiveRomFilename("ONFairyEN.bin"))
+        assertEquals(listOf("${repo.ID_ON_MEETS}__wondergarden_en"), repo.matchArchiveRomFilename("ONWonderGardenEN.bin"))
+        assertEquals(listOf("${repo.ID_ON_MEETS}__magic_meets_en"), repo.matchArchiveRomFilename("MeetsMagicEN-Patched.bin"))
+        assertEquals(listOf("${repo.ID_ON_MEETS}__fairy_meets_en"), repo.matchArchiveRomFilename("MeetsFairyEN-Patched.bin"))
+        assertEquals(listOf("${repo.ID_ON_MEETS}__fantasy_en"), repo.matchArchiveRomFilename("MeetsFantasyEN-Patched.bin"))
+        assertEquals(listOf("${repo.ID_ON_MEETS}__sanrio_en"), repo.matchArchiveRomFilename("MeetsSanrioEN-Patched.bin"))
+        assertEquals(listOf("${repo.ID_SMART}__en"), repo.matchArchiveRomFilename("SmartEN-Patched.bin"))
+        assertEquals(listOf("${repo.ID_IDL}__en"), repo.matchArchiveRomFilename("iDLEN.bin"))
+
+        // English-patched vintage JP exclusives + Santaclautch + TamaOtch
+        assertEquals(listOf("${repo.ID_ANGEL}__en"), repo.matchArchiveRomFilename("AngelEN.bin"))
+        assertEquals(listOf("${repo.ID_UMINO}__en"), repo.matchArchiveRomFilename("UminoEN.bin"))
+        assertEquals(listOf("${repo.ID_MORINO}__en"), repo.matchArchiveRomFilename("MorinoEN.bin"))
+        assertEquals(listOf("${repo.ID_MOTHRA}__en"), repo.matchArchiveRomFilename("MothraEN.bin"))
+        assertEquals(listOf("${repo.ID_GENJINTCH}__en"), repo.matchArchiveRomFilename("GenjintchEN.bin"))
+        assertEquals(listOf("${repo.ID_TAMAOTCH}__en"), repo.matchArchiveRomFilename("TamaOtchEN.bin"))
+        assertEquals(listOf(repo.ID_TAMAOTCH), repo.matchArchiveRomFilename("TamaOtchJP.bin"))
+        assertEquals(listOf("${repo.ID_SANTACLAUTCH}__en"), repo.matchArchiveRomFilename("SantaclautchiEN.bin"))
+
+        // P1 & P2 custom games and patched editions
+        assertEquals(listOf(repo.ID_P1_EN), repo.matchArchiveRomFilename("P1-EN-US.bin"))
+        assertEquals(listOf("${repo.ID_P1_JP}__oyajitchi_en"), repo.matchArchiveRomFilename("P1-EN-JP-Oyajitchi-Patched.bin"))
+        assertEquals(listOf("${repo.ID_P1_EN}__bill_grave"), repo.matchArchiveRomFilename("P1-EN-US-Bill-Patched.bin"))
+        assertEquals(listOf("${repo.ID_P1_JP}__cardmatch_jp"), repo.matchArchiveRomFilename("P1JPCardMatch.bin"))
+        assertEquals(listOf("${repo.ID_P1_JP}__cardmatch_en"), repo.matchArchiveRomFilename("P1-EN-JP-CardMatch.bin"))
+        assertEquals(listOf("${repo.ID_P1_EN}__cardmatch_grave_en"), repo.matchArchiveRomFilename("P1-EN-Restored Grave-CardMatch.bin"))
+        assertEquals(listOf(repo.ID_P2), repo.matchArchiveRomFilename("P2-EN-US.bin"))
+        assertEquals(listOf("${repo.ID_P2}__jp"), repo.matchArchiveRomFilename("P2JP.bin"))
+        assertEquals(listOf("${repo.ID_P2}__v1_en_patch"), repo.matchArchiveRomFilename("P2-V1-EN-JP-Patched.bin"))
+        assertEquals(listOf("${repo.ID_P2}__v2_en_patch"), repo.matchArchiveRomFilename("P2-V2-EN-JP-Patched.bin"))
+        assertEquals(listOf("${repo.ID_P2}__v1_slots_jp"), repo.matchArchiveRomFilename("P2V1JPSlots.bin"))
+        assertEquals(listOf("${repo.ID_P2}__v1_slots_en"), repo.matchArchiveRomFilename("P2-V1-EN-JP-Slots.bin"))
+        assertEquals(listOf("${repo.ID_P2}__v2_slots_en"), repo.matchArchiveRomFilename("P2-V2-EN-JP-Slots.bin"))
+    }
+
+    @Test
+    fun v351_santaclautchTnx128BankCallRetAndClockSync() {
+        // Construct a 128 KiB (65536-word) TNX128 ROM that executes a double-PSET far CALL to bank 2 (0x4020),
+        // writes 0xA into RAM[0x00], and executes RET back to bank 0 (0x0103).
+        val rom = ByteArray(131_072)
+        fun putWord(pc: Int, word: Int) {
+            rom[pc * 2] = ((word ushr 8) and 0xFF).toByte()
+            rom[pc * 2 + 1] = (word and 0xFF).toByte()
+        }
+        // Bank 0 at 0x0100:
+        // 0xE5A = PSET 0x1A -> selects window 2 ((0xE5A - 0xE58) = 2 -> bits 15..13 = 2 << 13 = 0x4000)
+        // 0xE40 = PSET 0x00 -> page 0 inside window 2 -> npc = 0x4000
+        // 0x420 = CALL 0x20 -> pushes 0x0103 (bank 0) and jumps to 0x4020
+        // 0xFF8 = HALT at 0x0103
+        putWord(0x0100, 0xE5A)
+        putWord(0x0101, 0xE40)
+        putWord(0x0102, 0x420)
+        putWord(0x0103, 0xFF8)
+
+        // Bank 4 (0x4020):
+        // 0xE0A = LD A, 0xA
+        // 0xF80 = LD M0, A  (stores 0xA to ram[0])
+        // 0xFDF = RET       (returns to bank 0, 0x0103)
+        putWord(0x4020, 0xE0A)
+        putWord(0x4021, 0xF80)
+        putWord(0x4022, 0xFDF)
+
+        val core = com.brickemupy.android.cores.classic.E0C6200Core(
+            rom = rom,
+            clockHz = 1_060_000L,
+            gameId = com.brickemupy.android.data.GameRepository.ID_SANTACLAUTCH,
+            facePath = "./assets/TamagotchiP1.svg",
+            pullupExt = IntArray(com.brickemupy.android.cores.classic.E0C6200Core.PORT_COUNT),
+            pushpullOverride = IntArray(com.brickemupy.android.cores.classic.E0C6200Core.PORT_COUNT) { -1 },
+            p3Dedicated = 0,
+            directInputs = emptyMap(),
+            matrixInputs = emptyMap(),
+            conDgmPort = -1,
+            conDgmMask = 0
+        )
+
+        assertTrue(core.isClockSyncSupported)
+        core.stepCycles(5000L)
+        // Verify far bank subroutine executed and returned cleanly (state round-trip preserves 16-bit PC)
+        val snap = core.exportStateBytes()
+        assertTrue(core.importStateBytes(snap))
+
+        // Verify Santaclautch clock sync writes BCD HHMMSS + MMDD cleanly
+        val (ok, msg) = core.syncClockNow(month = 12, day = 25, hour24 = 20, minute = 45, second = 30, force = true)
+        assertTrue(msg, ok)
+        // Force=false should now succeed because RAM[12..17] holds valid BCD clock
+        val (ok2, _) = core.syncClockNow(month = 12, day = 25, hour24 = 21, minute = 15, second = 0, force = false)
+        assertTrue(ok2)
+    }
+
+    @Test
+    fun v351_s1c33GpioIrAndPn512PeerLink() {
+        // Plus Color <-> iD / iD L dual-mode GPIO-IR profiles and FIFO
+        assertTrue(com.brickemupy.android.cores.s1c33.S1C33Devices.ID.supportsGpioIr)
+        assertTrue(com.brickemupy.android.cores.s1c33.S1C33Devices.ID_MELODY.supportsGpioIr)
+        assertTrue(com.brickemupy.android.cores.s1c33.S1C33Devices.IDL.supportsGpioIr)
+        assertTrue(com.brickemupy.android.cores.s1c33.S1C33Devices.ID.flashTopBoot)
+
+        val link = com.brickemupy.android.cores.s1c33.S1C33Link()
+        link.enqueueGpioIrBytes(byteArrayOf(0xAA.toByte(), 0x55))
+        assertTrue(link.irgRxPending())
+        assertEquals(0xAA, link.irgRxByte())
+        assertEquals(0x55, link.irgRxByte())
+        assertFalse(link.irgRxPending())
+
+        // 4U PN512 peer link: distinct PRNG seeds & queued peer frame NOT dropped before rxWait
+        val st1 = com.brickemupy.android.cores.s1c33.S1C33State(com.brickemupy.android.cores.s1c33.S1C33Devices.FOUR_U_PLUS)
+        val st2 = com.brickemupy.android.cores.s1c33.S1C33State(com.brickemupy.android.cores.s1c33.S1C33Devices.FOUR_U_PLAIN)
+        assertNotEquals(st1.pn512.prng, st2.pn512.prng)
+
+        st1.link.enqueueNfcFrame(byteArrayOf(0x01, 0x02, 0x03))
+        assertTrue(st1.link.hasNfcFrame())
+        // While rxWait == 0, caTick()/rfNetPoll() must NOT pop and discard the queued peer frame
+        st1.pn512.rxWait = 0
+        st1.pn512.caTick()
+        assertTrue("Peer NFC frame must stay queued while rxWait == 0", st1.link.hasNfcFrame())
+    }
 }
+

@@ -1,5 +1,10 @@
 package com.brickemupy.android.cores.smart
 
+/** Zero-boxing 16-bit memory word reader shared by [GplPpu] and [GplSpu]. */
+interface GplMemReader {
+    fun readWord(addr: Int): Int
+}
+
 /**
  * GeneralPlus GPL951 / SPG2xx PPU (4 tile/line layers + 256 sprites + alpha blending)
  * ported faithfully from `tamagotchi-libretro/src/gpl_ppu.c` (GPLv3).
@@ -9,11 +14,13 @@ class GplPpu {
 
     companion object {
         private val BLV = intArrayOf(8, 16, 24, 32)
+        private const val CROP_X0 = 96
+        private const val CROP_X1 = 224
         private fun mixc(b: Int, t: Int, al: Int): Int = (((0x20 - al) * b + al * t) ushr 5) and 31
     }
 
     private fun tilestrip(
-        rd: (Int) -> Int,
+        rd: GplMemReader,
         palMem: ShortArray,
         sw: Int,
         mask: Int,
@@ -41,7 +48,7 @@ class GplPpu {
             val pos = (drawx + x) and mask
             bits = bits shl bpp
             if (nb < bpp) {
-                var b = rd(m++ and 0x7FFFFFF) and 0xFFFF
+                var b = rd.readWord(m++ and 0x7FFFFFF) and 0xFFFF
                 b = ((b shl 8) or (b ushr 8)) and 0xFFFF
                 bits = bits or (b shl (bpp - nb))
                 nb += 16
@@ -49,7 +56,7 @@ class GplPpu {
             nb -= bpp
             val pal = paloff + (bits ushr 16)
             bits = bits and 0xFFFF
-            if (pos in 0 until sw) {
+            if (pos in CROP_X0 until CROP_X1 && pos < sw) {
                 val rgb = palMem[pal and 0x3FF].toInt() and 0xFFFF
                 if ((rgb and 0x8000) == 0) {
                     val o = line[pos]
@@ -67,7 +74,7 @@ class GplPpu {
     }
 
     private fun linemap(
-        rd: (Int) -> Int,
+        rd: GplMemReader,
         palMem: ShortArray,
         sl: Int,
         gfx: Int,
@@ -79,13 +86,14 @@ class GplPpu {
         w: Int
     ) {
         val real = (sl + scrollY) and 0xFF
-        val tile = rd((r2 + real) and 0x7FFFFFF) and 0xFFFF
-        var pa = rd((r3 + (real ushr 1)) and 0x7FFFFFF) and 0xFFFF
+        val tile = rd.readWord((r2 + real) and 0x7FFFFFF) and 0xFFFF
+        var pa = rd.readWord((r3 + (real ushr 1)) and 0x7FFFFFF) and 0xFFFF
         pa = if ((sl and 1) != 0) (pa ushr 8) and 0xFF else pa and 0xFF
         var src = (tile or (pa shl 16)) + gfx
         if ((r1 and 0x80) != 0) {
-            for (i in 0 until w) {
-                val d = rd((src + i) and 0x7FFFFFF) and 0xFFFF
+            val end = minOf(w, CROP_X1)
+            for (i in CROP_X0 until end) {
+                val d = rd.readWord((src + i) and 0x7FFFFFF) and 0xFFFF
                 if ((d and 0x8000) == 0) line[i] = d and 0x7FFF
             }
             return
@@ -95,10 +103,11 @@ class GplPpu {
         paloff = (paloff ushr bpp) shl bpp
         var bits = 0
         var nb = 0
-        for (i in 0 until w) {
+        val limit = minOf(w, CROP_X1)
+        for (i in 0 until limit) {
             bits = bits shl bpp
             if (nb < bpp) {
-                var b = rd(src++ and 0x7FFFFFF) and 0xFFFF
+                var b = rd.readWord(src++ and 0x7FFFFFF) and 0xFFFF
                 b = ((b shl 8) or (b ushr 8)) and 0xFFFF
                 bits = bits or (b shl (bpp - nb))
                 nb += 16
@@ -106,13 +115,15 @@ class GplPpu {
             nb -= bpp
             val pal = paloff + (bits ushr 16)
             bits = bits and 0xFFFF
-            val rgb = palMem[pal and 0x3FF].toInt() and 0xFFFF
-            if ((rgb and 0x8000) == 0) line[i] = rgb
+            if (i >= CROP_X0) {
+                val rgb = palMem[pal and 0x3FF].toInt() and 0xFFFF
+                if ((rgb and 0x8000) == 0) line[i] = rgb
+            }
         }
     }
 
     private fun page(
-        rd: (Int) -> Int,
+        rd: GplMemReader,
         io: ShortArray,
         palMem: ShortArray,
         sl: Int,
@@ -158,21 +169,26 @@ class GplPpu {
         if ((r1 and 0x10) != 0) rx += io[0x100 + (sl and 0xFF)].toInt() // signed 16-bit row scroll
         val up = rx shr (tileWidth + 3)
         val endpos = (sw + tw) / tw
+        val fineX = rx and (tw - 1)
+        val mask = totalWidth - 1
 
         for (x0 in 0 until endpos) {
+            val drawx = x0 * tw - fineX
+            // Skip tiles completely outside visible crop [96..223]
+            if (drawx >= CROP_X1 || drawx + tw <= CROP_X0) continue
             val rx0 = (x0 + up) and (tcx - 1)
             val ta = rx0 + tcx * y0
-            var tile = if ((r1 and 4) != 0) rd(r2) else rd(r2 + ta)
+            var tile = if ((r1 and 4) != 0) rd.readWord(r2) else rd.readWord(r2 + ta)
             tile = tile and 0xFFFF
             if (tile == 0 && (r7f and 2) != 0) continue
             var ta2 = r0
             var tc = r1
             if ((r7f and 4) != 0) {
-                var ex = if ((tc and 4) != 0) rd(r3) else rd(r3 + (ta ushr 1))
+                var ex = if ((tc and 4) != 0) rd.readWord(r3) else rd.readWord(r3 + (ta ushr 1))
                 ex = if ((rx0 and 1) != 0) (ex ushr 8) and 0xFF else ex and 0xFF
                 tile = tile or (ex shl 16)
             } else if ((tc and 2) == 0) {
-                var ex = if ((tc and 4) != 0) rd(r3) else rd(r3 + (ta ushr 1))
+                var ex = if ((tc and 4) != 0) rd.readWord(r3) else rd.readWord(r3 + (ta ushr 1))
                 ex = if ((rx0 and 1) != 0) (ex ushr 8) and 0xFF else ex and 0xFF
                 ta2 = (ta2 and 0x0C.inv()) or ((ex ushr 2) and 0x0C)
                 ta2 = (ta2 and 0xF00.inv()) or ((ex shl 8) and 0xF00)
@@ -182,11 +198,11 @@ class GplPpu {
             if ((gmsb and 0x8000) != 0) paloff = paloff or 0x200
             paloff = (paloff ushr bpp) shl bpp
             tilestrip(
-                rd, palMem, sw, totalWidth - 1,
+                rd, palMem, sw, mask,
                 blend = (tc and 0x100) != 0,
                 flipx = (ta2 and 4) != 0,
                 th = th, tw = tw, gfx = gfx, tile = tile, tsl = tsl,
-                drawx = x0 * tw - (rx and (tw - 1)),
+                drawx = drawx,
                 flipy = (ta2 and 8) != 0,
                 paloff = paloff, bpp = bpp, bpr = bpr, wpt = wpt, bl = bl
             )
@@ -194,7 +210,7 @@ class GplPpu {
     }
 
     private fun sprites(
-        rd: (Int) -> Int,
+        rd: GplMemReader,
         io: ShortArray,
         palMem: ShortArray,
         sprMem: ShortArray,
@@ -227,6 +243,13 @@ class GplPpu {
             y = y and 0x1FF
             val first = y
             val last = (y + th - 1) and 0x1FF
+            // Quick vertical & horizontal cull before decoding attributes/ext
+            val yHit = if (first <= last) (sl in first..last) else (sl >= first || sl <= last)
+            if (!yHit) continue
+            val xEnd = (x + tw - 1) and 0x1FF
+            val xHit = if (x <= xEnd) (x < CROP_X1 && xEnd >= CROP_X0) else true
+            if (!xHit) continue
+
             val blend = (attr and 0x4000) != 0
             var fx = (attr and 4) != 0
             var fy = (attr and 8) != 0
@@ -273,7 +296,7 @@ class GplPpu {
      * directly into [outArgb] (`0xFFRRGGBB`).
      */
     fun render128(
-        rd: (Int) -> Int,
+        rd: GplMemReader,
         io: ShortArray,
         palMem: ShortArray,
         sprMem: ShortArray,

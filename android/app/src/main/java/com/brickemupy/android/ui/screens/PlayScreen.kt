@@ -973,11 +973,10 @@ fun PlayScreen(
     if (showLinkSheet) {
         val linkSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val active = uiState.activeGame
-        val activeProto = active?.linkProtocolKey
         val compatiblePeers = remember(uiState.catalog, active) {
-            if (active == null || activeProto == null) emptyList()
+            if (active == null || !active.supportsLinking) emptyList()
             else uiState.catalog.filter { candidate ->
-                candidate.isPlayable && candidate.linkProtocolKey == activeProto
+                candidate.isPlayable && active.canLinkWith(candidate)
             }
         }
         ModalBottomSheet(

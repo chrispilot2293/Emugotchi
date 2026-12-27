@@ -58,6 +58,12 @@ class S1C33Pn512(private val s: S1C33State) {
             }
             return crc
         }
+        private val seedCounter = java.util.concurrent.atomic.AtomicInteger(1)
+
+        private fun nextUniqueSeed(instance: Any): Int {
+            val seq = seedCounter.getAndIncrement()
+            return (0x4E464331 xor (seq * 0x9E3779B9.toInt()) xor System.identityHashCode(instance)) or 1
+        }
     }
 
     val reg = ByteArray(0x40)
@@ -69,7 +75,7 @@ class S1C33Pn512(private val s: S1C33State) {
     var txqR: Int = 0
     var txqW: Int = 0
     var replyAt: Long = 0L
-    var prng: Int = 0
+    var prng: Int = nextUniqueSeed(this)
 
     var rxWait: Int = 0
     val pend = ByteArray(S1C33Consts.PN512_FIFO_N)
@@ -133,7 +139,9 @@ class S1C33Pn512(private val s: S1C33State) {
         cmds = 0L
         reads = 0L
         writes = 0L
-        if (prng == 0) prng = 0x4E464331
+        if (prng == 0) {
+            prng = (0x4E464331 xor (System.identityHashCode(this) * 0x9E3779B9.toInt())) or 1
+        }
     }
 
     private fun reply(b: Int) {
@@ -198,7 +206,7 @@ class S1C33Pn512(private val s: S1C33State) {
     }
 
     private fun touchtagHear(f: ByteArray, len: Int) {
-        if (s.nfcVPeer != null) return // phone target owns the field
+        if (s.nfcVPeer != null || s.linkPeer != null) return // peer or phone target owns the field
         val f0 = if (len >= 1) f[0].toInt() and 0xFF else 0
         val f1 = if (len >= 2) f[1].toInt() and 0xFF else 0
         if (len == 1 && (f0 == 0x52 || (f0 == 0x26 && s.nfcProbeAt != 0L))) {
@@ -259,13 +267,19 @@ class S1C33Pn512(private val s: S1C33State) {
             peer.receiveNfcPayload(copy)
         } else if (vpeer != null) {
             vpeer.rfIn(s, frame, len)
+        } else {
+            // Local touch spot only answers when no live 4U/4U+ peer or virtual phone owns the field
+            touchtagHear(frame, len)
         }
-        // Local touch spot also hears addressed tag commands when no vpeer owns the field
-        touchtagHear(frame, len)
     }
 
     private fun rfNetPoll() {
         if (s.nfcVPeer != null) return
+        if (!s.link.hasNfcFrame()) return
+        // Wake sleeping peer receiver when RF activity arrives, without discarding the frame prematurely
+        onFieldEdge?.invoke()
+        s.link.dropExpiredNfcFrames(maxAgeMs = 300L)
+        if (rxWait == 0 || fifoN != 0 || airR < airN) return
         val len = s.link.dequeueNfcFrame(netRxScratch, netRxCrcScratch)
         if (len > 0) {
             rfDeliverEx(netRxScratch, len, netRxCrcScratch[0])

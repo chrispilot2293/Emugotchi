@@ -378,8 +378,8 @@ class S1C33Periph(private val s: S1C33State) {
             itcScan()
             return
         }
-        // GPIO-IR (Plus Color / Hexagontchi)
-        if (s.dev.irGpio && a == 0x300380) {
+        // GPIO-IR (Plus Color / Hexagontchi, plus backward-compatible TMGC+C mode on iD / iD Melody / iD L)
+        if ((s.dev.irGpio || s.dev.supportsGpioIr) && a == 0x300380) {
             val old = s.irgPortLatch
             s.irgPortLatch = v
             setIob(a, v)
@@ -458,12 +458,18 @@ class S1C33Periph(private val s: S1C33State) {
         if (a == 0x300380) {
             val p06 = if (s.debugStrap == s.dev.debugStrapHigh) 0x40 else 0x00
             var v = (0x07 or p06) and (s.btnMask and 7).inv()
-            if (s.dev.irGpio) {
+            if (s.dev.irGpio || s.dev.supportsGpioIr) {
                 val rb = 1 shl s.dev.irGpioRxBit
                 v = v or rb
                 if (s.irgRxMarking != 0) v = v and rb.inv()
             }
             return v and 0xFF
+        }
+        if (s.dev.nfcPn512 && a == 0x300392) {
+            val v = iob(a)
+            val irqActive = ((s.pn512.reg[S1C33Pn512.R_DIVIRQ].toInt() and
+                s.pn512.reg[S1C33Pn512.R_DIVIEN].toInt() and 0x03) != 0)
+            return ((v and 0x10.inv()) or (if (irqActive) 0 else 0x10)) and 0xFF
         }
         if (a == irRxData) {
             val v = iob(a)
@@ -883,12 +889,12 @@ class S1C33Periph(private val s: S1C33State) {
                     (markUs ushr 8).toByte()
                 )
                 s.link.bytesTx += 4L
-                peer.receiveIrBytes(pkt)
+                peer.receiveGpioIrBytes(pkt)
             }
         }
 
-        while (s.irgRxHave == 0 && s.link.rxPending()) {
-            val b = s.link.rxByte()
+        while (s.irgRxHave == 0 && s.link.irgRxPending()) {
+            val b = s.link.irgRxByte()
             if (b < 0) break
             s.irgEvt[s.irgEvtN++] = b.toByte()
             if (s.irgEvtN == 4) {
@@ -939,6 +945,9 @@ class S1C33Periph(private val s: S1C33State) {
                 irgTick()
             } else if (!s.dev.nfcPn512) {
                 irRxPoll()
+                if (s.dev.supportsGpioIr) {
+                    irgTick()
+                }
             }
 
             val cycL = cycles.toLong() and 0xFFFFFFFFL

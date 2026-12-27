@@ -1739,6 +1739,12 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsStore.setUseDynamicColor(enabled) }
     }
 
+    fun resolveSvgPreviewSpec(entry: BrickGameEntry): String =
+        repository.resolveSvgPreviewSpec(entry, _uiState.value.prefs.deviceShellOverrides)
+
+    fun readSvgPreviewXml(spec: String): String? =
+        repository.readSvgPreviewXml(spec)
+
     override fun onCleared() {
         super.onCleared()
         PhoneWearMirrorHub.setMainAppForeground(false)

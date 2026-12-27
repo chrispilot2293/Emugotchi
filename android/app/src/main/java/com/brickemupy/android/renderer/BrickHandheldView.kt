@@ -110,11 +110,22 @@ class BrickHandheldView(context: Context) : View(context) {
     private val activeLcdTouchPointers = mutableMapOf<Int, Int>()
     private var lastEmittedTouchMask: Int = 0
 
-    // Tamagotchi Paradise SVG zoomDial swipe/tap gesture tracking
+    // Tamagotchi Paradise SVG zoomDial swipe/tap/long-press gesture tracking
     private var dialPointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var dialLastTriggerY: Float = 0f
     private var dialDidSwipe: Boolean = false
     private var dialActive: Boolean = false
+    private var dialLongPressed: Boolean = false
+    private var dialLongPressStartMs: Long = 0L
+    private val dialLongPressRunnable = Runnable {
+        if (dialPointerId != MotionEvent.INVALID_POINTER_ID && !dialDidSwipe && !dialLongPressed) {
+            dialLongPressed = true
+            dialLongPressStartMs = android.os.SystemClock.uptimeMillis()
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            onButtonPressed?.invoke("btnDialPress")
+            invalidate()
+        }
+    }
 
     // Viewport zoom & pan state (normalized around fit-center)
     private var userScale = 1f
@@ -651,13 +662,16 @@ class BrickHandheldView(context: Context) : View(context) {
                     return true
                 }
 
-                // 2. Tamagotchi Paradise SVG zoomDial swipe up (zoom in) / swipe down (zoom out) / tap (press)
+                // 2. Tamagotchi Paradise SVG zoomDial swipe up (zoom in) / swipe down (zoom out) / tap (press) / long-press (Tamagotchi Lab)
                 if (dialPointerId == MotionEvent.INVALID_POINTER_ID && hitTestZoomDial(px, py)) {
                     isPanning = false
                     dialPointerId = pid
                     dialLastTriggerY = py
                     dialDidSwipe = false
+                    dialLongPressed = false
                     dialActive = true
+                    removeCallbacks(dialLongPressRunnable)
+                    postDelayed(dialLongPressRunnable, 380L)
                     invalidate()
                     return true
                 }
@@ -701,12 +715,15 @@ class BrickHandheldView(context: Context) : View(context) {
                     if (dialIdx >= 0) {
                         val curY = event.getY(dialIdx)
                         val dy = curY - dialLastTriggerY
-                        if (dy <= -dialStepPx) {
+                        if (abs(dy) >= dialStepPx * 0.55f) {
+                            removeCallbacks(dialLongPressRunnable)
+                        }
+                        if (!dialLongPressed && dy <= -dialStepPx) {
                             // Swipe UP -> Zoom In (+1 -> 5 rapid zoom-in dial steps)
                             dialDidSwipe = true
                             dialLastTriggerY = curY
                             onDialSwipe?.invoke(+1)
-                        } else if (dy >= dialStepPx) {
+                        } else if (!dialLongPressed && dy >= dialStepPx) {
                             // Swipe DOWN -> Zoom Out (-1 -> 5 rapid zoom-out dial steps)
                             dialDidSwipe = true
                             dialLastTriggerY = curY
@@ -757,12 +774,24 @@ class BrickHandheldView(context: Context) : View(context) {
                 }
 
                 if (pid == dialPointerId) {
+                    removeCallbacks(dialLongPressRunnable)
                     val wasSwipe = dialDidSwipe
+                    val wasLongPress = dialLongPressed
+                    val heldMs = android.os.SystemClock.uptimeMillis() - dialLongPressStartMs
                     dialPointerId = MotionEvent.INVALID_POINTER_ID
                     dialDidSwipe = false
+                    dialLongPressed = false
                     dialActive = false
                     invalidate()
-                    if (!wasSwipe) {
+                    if (wasLongPress) {
+                        // Ensure btnDialPress stays held long enough (~1.65s) to reliably activate Tamagotchi Lab menu
+                        val remainingMs = (1650L - heldMs).coerceAtLeast(0L)
+                        if (remainingMs > 0L) {
+                            postDelayed({ onButtonReleased?.invoke("btnDialPress") }, remainingMs)
+                        } else {
+                            onButtonReleased?.invoke("btnDialPress")
+                        }
+                    } else if (!wasSwipe) {
                         // Tap on zoom dial -> brief dial button click
                         onButtonPressed?.invoke("btnDialPress")
                         postDelayed({ onButtonReleased?.invoke("btnDialPress") }, 90L)
@@ -780,6 +809,8 @@ class BrickHandheldView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(dialLongPressRunnable)
+                val wasLongPress = dialLongPressed
                 val toRelease = pressedButtons.toList()
                 activePointers.clear()
                 pressedButtons.clear()
@@ -789,8 +820,12 @@ class BrickHandheldView(context: Context) : View(context) {
                 }
                 dialPointerId = MotionEvent.INVALID_POINTER_ID
                 dialDidSwipe = false
+                dialLongPressed = false
                 dialActive = false
                 isPanning = false
+                if (wasLongPress) {
+                    onButtonReleased?.invoke("btnDialPress")
+                }
                 for (btn in toRelease) {
                     onButtonReleased?.invoke(btn)
                 }

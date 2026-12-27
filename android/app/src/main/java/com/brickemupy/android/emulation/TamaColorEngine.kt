@@ -92,16 +92,34 @@ class TamaColorSession {
     @Volatile
     private var callbacks: TamaColorCallbacks? = null
 
+    @Volatile
+    private var linkedPeerSession: TamaColorSession? = null
+    @Volatile
+    private var linkSlave: Boolean = false
+
     fun isRunning(): Boolean = running.get() && activeCore.get() != null
 
     fun getActiveCore(): KotlinColorCore? = activeCore.get()
 
     fun setLinkPeer(peer: TamaColorSession?) {
+        val oldPeer = linkedPeerSession
+        if (oldPeer != null && oldPeer !== peer) {
+            oldPeer.linkedPeerSession = null
+            oldPeer.linkSlave = false
+            oldPeer.activeCore.get()?.setLinkPeer(null)
+        }
+        linkedPeerSession = peer
+        linkSlave = false
         val myCore = activeCore.get() ?: return
         val peerCore = peer?.activeCore?.get()
         myCore.setLinkPeer(peerCore)
-        if (peerCore != null) {
+        if (peer != null && peerCore != null) {
+            peer.linkedPeerSession = this
             peerCore.setLinkPeer(myCore)
+            // When both cores support sub-ms lockstep slices, the master thread drives both in 0.52 ms slices
+            if (myCore.supportsLockstepSlices && peerCore.supportsLockstepSlices) {
+                peer.linkSlave = true
+            }
         }
     }
 
@@ -195,6 +213,13 @@ class TamaColorSession {
     }
 
     fun stop() {
+        val oldPeer = linkedPeerSession
+        linkedPeerSession = null
+        linkSlave = false
+        if (oldPeer != null) {
+            oldPeer.linkedPeerSession = null
+            oldPeer.linkSlave = false
+        }
         running.set(false)
         paused.set(false)
         val t = thread
@@ -357,13 +382,14 @@ class TamaColorSession {
         var panelW = initialCore.panelWidth.coerceAtLeast(1)
         var panelH = initialCore.panelHeight.coerceAtLeast(1)
         var pixels = IntArray(panelW * panelH)
+        var peerPixels = IntArray(PANEL_W * PANEL_H)
         val startNs = System.nanoTime()
         var nextFrameNs = startNs
         var lastFlashFlushMs = SystemClock.uptimeMillis()
 
         while (running.get()) {
-            if (paused.get()) {
-                runCatching { Thread.sleep(40L) }
+            if (paused.get() || linkSlave) {
+                runCatching { Thread.sleep(20L) }
                 nextFrameNs = System.nanoTime()
                 continue
             }
@@ -372,24 +398,87 @@ class TamaColorSession {
             val relSec = (nowNs - startNs) / 1e9
             var audioBatch: ByteArray? = null
             var pcmPair: Pair<ShortArray, Int>? = null
+            var peerAudioBatch: ByteArray? = null
+            var peerPcmPair: Pair<ShortArray, Int>? = null
+            var peerW = PANEL_W
+            var peerH = PANEL_H
+            var peerStepped: TamaColorSession? = null
             var ok = false
 
-            synchronized(coreLock) {
-                val core = activeCore.get() ?: return@synchronized
-                if (core.panelWidth != panelW || core.panelHeight != panelH) {
-                    panelW = core.panelWidth.coerceAtLeast(1)
-                    panelH = core.panelHeight.coerceAtLeast(1)
-                    pixels = IntArray(panelW * panelH)
+            val peer = linkedPeerSession
+            val peerCoreCandidate = if (peer != null && peer.running.get() && !peer.paused.get() && peer.linkSlave) {
+                peer.activeCore.get()
+            } else {
+                null
+            }
+            val myCoreCandidate = activeCore.get()
+
+            if (peer != null && peerCoreCandidate != null && myCoreCandidate != null &&
+                myCoreCandidate.supportsLockstepSlices && peerCoreCandidate.supportsLockstepSlices
+            ) {
+                // Deterministic lock ordering by identity hash prevents any possibility of deadlock
+                val firstLock = if (System.identityHashCode(coreLock) <= System.identityHashCode(peer.coreLock)) {
+                    coreLock
+                } else {
+                    peer.coreLock
                 }
-                audioBatch = core.stepFrame(
-                    btnMask = buttonMask.get(),
-                    rtcMult = rtcMult.get(),
-                    stayAwake = stayAwake.get(),
-                    wallRelSec = relSec,
-                    outPixels = pixels
-                )
-                pcmPair = core.drainPcmSamples()
-                ok = true
+                val secondLock = if (firstLock === coreLock) peer.coreLock else coreLock
+                synchronized(firstLock) {
+                    synchronized(secondLock) {
+                        val coreA = activeCore.get() ?: return@synchronized
+                        val coreB = peer.activeCore.get() ?: return@synchronized
+                        if (coreA.panelWidth != panelW || coreA.panelHeight != panelH) {
+                            panelW = coreA.panelWidth.coerceAtLeast(1)
+                            panelH = coreA.panelHeight.coerceAtLeast(1)
+                            pixels = IntArray(panelW * panelH)
+                        }
+                        peerW = coreB.panelWidth.coerceAtLeast(1)
+                        peerH = coreB.panelHeight.coerceAtLeast(1)
+                        if (peerPixels.size < peerW * peerH) {
+                            peerPixels = IntArray(peerW * peerH)
+                        }
+                        val btnA = buttonMask.get()
+                        val multA = rtcMult.get()
+                        val awakeA = stayAwake.get()
+                        val btnB = peer.buttonMask.get()
+                        val multB = peer.rtcMult.get()
+                        val awakeB = peer.stayAwake.get()
+
+                        // 32 interleaved ~0.52 ms slices per 60 Hz frame keep IR/GPIO-IR/PN512 NFC well within firmware timeouts
+                        val slices = 32
+                        val sliceSecs = (1.0 / 60.0) / slices.toDouble()
+                        coreA.beginSlicedFrame()
+                        coreB.beginSlicedFrame()
+                        for (sIdx in 0 until slices) {
+                            coreA.stepTimeSlice(sliceSecs, btnA, multA, awakeA)
+                            coreB.stepTimeSlice(sliceSecs, btnB, multB, awakeB)
+                        }
+                        audioBatch = coreA.finishSlicedFrame(relSec, pixels)
+                        pcmPair = coreA.drainPcmSamples()
+                        peerAudioBatch = coreB.finishSlicedFrame(relSec, peerPixels)
+                        peerPcmPair = coreB.drainPcmSamples()
+                        peerStepped = peer
+                        ok = true
+                    }
+                }
+            } else {
+                synchronized(coreLock) {
+                    val core = activeCore.get() ?: return@synchronized
+                    if (core.panelWidth != panelW || core.panelHeight != panelH) {
+                        panelW = core.panelWidth.coerceAtLeast(1)
+                        panelH = core.panelHeight.coerceAtLeast(1)
+                        pixels = IntArray(panelW * panelH)
+                    }
+                    audioBatch = core.stepFrame(
+                        btnMask = buttonMask.get(),
+                        rtcMult = rtcMult.get(),
+                        stayAwake = stayAwake.get(),
+                        wallRelSec = relSec,
+                        outPixels = pixels
+                    )
+                    pcmPair = core.drainPcmSamples()
+                    ok = true
+                }
             }
             if (!ok) break
 
@@ -405,12 +494,32 @@ class TamaColorSession {
                     cb.onPcmAudio(pcm.first, pcm.second)
                 }
             }
+            val pSess = peerStepped
+            if (pSess != null) {
+                val pcb = pSess.callbacks
+                if (pcb != null) {
+                    pcb.onFrame(peerPixels, peerW, peerH)
+                    val pBatch = peerAudioBatch
+                    if (pBatch != null && pBatch.isNotEmpty()) {
+                        pcb.onAudioBatch(pBatch)
+                    }
+                    val pPcm = peerPcmPair
+                    if (pPcm != null && pPcm.first.isNotEmpty()) {
+                        pcb.onPcmAudio(pPcm.first, pPcm.second)
+                    }
+                }
+            }
 
             val nowMs = SystemClock.uptimeMillis()
             if (nowMs - lastFlashFlushMs >= FLASH_FLUSH_INTERVAL_MS) {
                 lastFlashFlushMs = nowMs
                 synchronized(coreLock) {
                     activeCore.get()?.let { runCatching { it.flushSave(savPath) } }
+                }
+                if (pSess != null) {
+                    synchronized(pSess.coreLock) {
+                        pSess.activeCore.get()?.let { runCatching { it.flushSave(pSess.savPath) } }
+                    }
                 }
             }
 
@@ -420,7 +529,8 @@ class TamaColorSession {
                 val ms = sleepNs / 1_000_000L
                 val remNs = (sleepNs % 1_000_000L).toInt()
                 runCatching { Thread.sleep(ms.coerceAtMost(20L), remNs) }
-            } else if (sleepNs < -100_000_000L) {
+            } else if (sleepNs < -FRAME_NS) {
+                // Avoid fast-forward catch-up bursts after a heavy menu/render frame
                 nextFrameNs = System.nanoTime()
             }
         }

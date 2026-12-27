@@ -3,6 +3,13 @@ package com.brickemupy.android.cores.smart
 import java.io.DataInputStream
 import java.io.DataOutputStream
 
+/** Zero-boxing memory & vector bus interface for [UnspCpu]. */
+interface UnspBus {
+    fun read(addr: Int): Int
+    fun write(addr: Int, value: Int)
+    fun vector(n: Int): Int
+}
+
 /**
  * SunPlus / GeneralPlus u'nSP (ISA 2.0) 16-bit CPU interpreter in pure Kotlin (ART).
  *
@@ -11,10 +18,18 @@ import java.io.DataOutputStream
  * Zero per-instruction heap allocations.
  */
 class UnspCpu(
-    private val busRead: (Int) -> Int,
-    private val busWrite: (Int, Int) -> Unit,
-    private val vecRead: ((Int) -> Int)? = null
+    private val bus: UnspBus
 ) {
+    constructor(
+        busRead: (Int) -> Int,
+        busWrite: (Int, Int) -> Unit,
+        vecRead: ((Int) -> Int)? = null
+    ) : this(object : UnspBus {
+        override fun read(addr: Int): Int = busRead(addr)
+        override fun write(addr: Int, value: Int) = busWrite(addr, value)
+        override fun vector(n: Int): Int = vecRead?.invoke(n) ?: busRead(0xFFF0 + n)
+    })
+
     companion object {
         const val REG_SP = 0
         const val REG_R1 = 1
@@ -77,10 +92,10 @@ class UnspCpu(
 
     private fun lregI(reg: Int): Int = ((r[REG_SR] shl 6) and 0x3F0000) or (r[reg] and 0xFFFF)
 
-    private fun read16(addr: Int): Int = busRead(addr and 0x3FFFFF) and 0xFFFF
+    private fun read16(addr: Int): Int = bus.read(addr and 0x3FFFFF) and 0xFFFF
 
     private fun write16(addr: Int, value: Int) {
-        busWrite(addr and 0x3FFFFF, value and 0xFFFF)
+        bus.write(addr and 0x3FFFFF, value and 0xFFFF)
     }
 
     private fun addLpc(offset: Int) {
@@ -168,10 +183,7 @@ class UnspCpu(
         return read16(r[regIdx])
     }
 
-    private fun fetchVector(n: Int): Int {
-        val vr = vecRead
-        return if (vr != null) vr(n) and 0xFFFF else read16(vectorbase + n)
-    }
+    private fun fetchVector(n: Int): Int = bus.vector(n) and 0xFFFF
 
     fun reset() {
         for (i in 0 until 16) r[i] = if (i < numregs) 0 else 0xBEEF

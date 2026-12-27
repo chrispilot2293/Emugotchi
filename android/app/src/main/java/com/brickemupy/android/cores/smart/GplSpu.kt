@@ -234,10 +234,10 @@ class GplSpu {
         sampleShift[c] = 0
     }
 
-    private fun fetchSample(c: Int, rd: (Int) -> Int): Boolean {
+    private fun fetchSample(c: Int, rd: GplMemReader): Boolean {
         val tm = toneMode(c)
         chSet(c, R_WPREV, chGet(c, R_WDATA))
-        var raw = if (tm != 0) rd(waveAddr(c)) and 0xFFFF else chGet(c, R_WDATA)
+        var raw = if (tm != 0) rd.readWord(waveAddr(c)) and 0xFFFF else chGet(c, R_WDATA)
         if (isAdpcm(c)) {
             if (tm != 0 && raw == 0xFFFF) {
                 if (tm == 1) { ctrl[C_STOP] = ctrl[C_STOP] or (1 shl c); stopChannel(c); return false }
@@ -267,7 +267,7 @@ class GplSpu {
         return true
     }
 
-    private fun advanceChannel(c: Int, rd: (Int) -> Int): Boolean {
+    private fun advanceChannel(c: Int, rd: GplMemReader): Boolean {
         rateAcc[c] += rateFx[c]
         var n = rateAcc[c] ushr 16
         rateAcc[c] = rateAcc[c] and 0xFFFF
@@ -299,7 +299,7 @@ class GplSpu {
         }
     }
 
-    private fun envelopeTick(c: Int, rd: (Int) -> Int) {
+    private fun envelopeTick(c: Int, rd: GplMemReader) {
         var count = envCount(c)
         val cur = edd(c)
         if (count > 0) setEnvCount(c, --count)
@@ -327,16 +327,16 @@ class GplSpu {
                 if ((e1 and 0x100) != 0) {
                     val rc = ((e1 ushr 9) and 0x7F) - 1
                     if (rc <= 0) {
-                        chSet(c, R_ENV0, rd(envAddr[c]))
-                        chSet(c, R_ENV1, rd(envAddr[c] + 1))
-                        chSet(c, R_ENVLOOP, rd(envAddr[c] + 2))
+                        chSet(c, R_ENV0, rd.readWord(envAddr[c]))
+                        chSet(c, R_ENV1, rd.readWord(envAddr[c] + 1))
+                        chSet(c, R_ENVLOOP, rd.readWord(envAddr[c] + 2))
                         envAddr[c] = envAddrReg(c) + (chGet(c, R_ENVLOOP) and 0x1FF)
                     } else {
                         chSet(c, R_ENV1, (e1 and 0x1FF) or ((rc and 0x7F) shl 9))
                     }
                 } else {
-                    chSet(c, R_ENV0, rd(envAddr[c]))
-                    chSet(c, R_ENV1, rd(envAddr[c] + 1))
+                    chSet(c, R_ENV0, rd.readWord(envAddr[c]))
+                    chSet(c, R_ENV1, rd.readWord(envAddr[c] + 1))
                     envAddr[c] += 2
                 }
             }
@@ -345,7 +345,7 @@ class GplSpu {
         }
     }
 
-    fun tick(rd: (Int) -> Int): Short {
+    fun tick(rd: GplMemReader): Short {
         if (beatBase > 0) beatBase--
         if (beatBase == 0) {
             beatBase = ctrl[C_BEATBASE]

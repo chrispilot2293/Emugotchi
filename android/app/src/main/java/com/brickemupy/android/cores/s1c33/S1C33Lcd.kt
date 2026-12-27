@@ -219,7 +219,7 @@ class S1C33Lcd(private val isMix: Boolean = false) {
     fun render(stayAwake: Boolean, outPixels: IntArray) {
         val total = S1C33Consts.PANEL_W * S1C33Consts.PANEL_H
         if (outPixels.size < total) return
-        if ((!sleepOut || !dispOn) && !stayAwake) {
+        if ((!sleepOut || !dispOn) && (isMix || !stayAwake)) {
             val black = 0xFF000000.toInt()
             for (i in 0 until total) outPixels[i] = black
             return

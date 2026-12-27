@@ -146,8 +146,18 @@ interface KotlinColorCore {
     /** Virtual peer-to-peer linking (TamaEmu IR / PN512 NFC BUMP, Friends BUMP, Smart Sound Link, Paradise UART). */
     fun setLinkPeer(peer: KotlinColorCore?) {}
     fun receiveIrBytes(data: ByteArray) {}
+    fun receiveGpioIrBytes(data: ByteArray) {}
     fun receiveNfcPayload(data: ByteArray) {}
     fun receiveUartBytes(data: ByteArray) {}
+
+    /**
+     * Optional sub-millisecond lockstep slice execution so two linked cores (e.g. 4U <-> 4U+ NFC,
+     * Plus Color <-> iD/iD L GPIO-IR, P's <-> iD L UART-IR) stay within <0.5 ms of each other.
+     */
+    val supportsLockstepSlices: Boolean get() = false
+    fun beginSlicedFrame() {}
+    fun stepTimeSlice(sliceSecs: Double, btnMask: Int, rtcMult: Int, stayAwake: Boolean) {}
+    fun finishSlicedFrame(wallRelSec: Double, outPixels: IntArray): ByteArray = ByteArray(0)
 
     fun exportStateBytes(): ByteArray?
     fun importStateBytes(stateBytes: ByteArray): Boolean

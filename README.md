@@ -9,20 +9,20 @@
   <img src="docs/screenshots/wearos-clock-sync.png" width="215" alt="Device Clock Sync and Wear OS Watch Companion settings" />
 </p>
 
-## What This Android Fork Adds (v3.5.0)
+## What This Android Fork Adds (v3.5.1)
 
 - **Every Tamagotchi Generation in 100% Pure Kotlin (ART)**:
-  - **NEW Tamagotchi M!x** (`S1C33L27` — Dream V1/V2, Spacey, Melody, Sanrio, Gift Version, 20th Anniversary Ver.) with live **M!x ↔ M!x** and **ON/Meets ↔ M!x** IR linking.
-  - **NEW Tamagotchi Friends & TamaTown Tama-Go** (`T7 6502` / GPLB52320A — 4-shade LCD + 10 icons + EEPROM + **Friends ↔ Friends NFC/BUMP** linking).
-  - **NEW Tamagotchi Pix** (Wave 1, Wave 2, Party on Sonix Cortex-M3 + `PixBoard` 128×128 sprite engine & PCF8563 RTC).
-  - **NEW Tamagotchi Smart** (Japanese, English, NiziU Ver. on `u'nSP 2.0 + GPL951` with direct **4-corner capacitive touch & swipe LCD**, single Home button, 16-channel OKI ADPCM/PCM SPU, and acoustic **Smart ↔ Smart Sound Link**).
-  - **NEW 4U / 4U+ Two-Instance NFC/BUMP Linking** and **ON / Meets ↔ ON / Meets & ON / Meets ↔ M!x IR Linking**!
-  - Plus **E0C6200** (all vintage Tamagotchis + Digimon V1–V4), **SPLB32** (Connection V3 & Uratama with default `#2F857C` teal pixels), **HT943/HT4BIT/HTG12N0** (Brick Games), **S1C33** (Plus Color, Hexagontchi, iD, iD Melody, iD L + Princess Spacy, P's + VDP, 4U, 4U+), **GPBT03** (ON/Meets), and **Sonix Cortex-M3** (Tamagotchi Paradise).
-- **New ON/Meets & Paradise Custom SVG Shells + Swipeable Zoom Dial**: 12 brand-new shells (6 ON/Meets + 6 Paradise, bringing the total to **88 built-in custom vector shells**) replacing the old generic placeholders. On **Tamagotchi Paradise**, swipe **UP** on the SVG zoom dial to Zoom In 1 level (5 rapid dial steps), swipe **DOWN** to Zoom Out, or tap to click the dial!
-- **Foldable & Tablet Landscape Side-by-Side Dual-Device Linking**: In dual-device link mode on landscape screens, unfolded foldables, and tablets, both linked handhelds render **side by side** instead of stacked vertically.
-- **First-Run Setup Wizard & Archive.org ROM Pack Auto-Installer**: Launches on first run with the Emugotchi SVG icon, prompts for Unrestricted Background Running, Notifications, and Keep Awake Color Screens, and optionally downloads, unzips, and automatically attaches all Tamagotchi ROMs from Archive.org (`tamaroms.zip`) — booting straight into **Tamagotchi P1 (JP)**.
-- **Portable Save States Backup (Export & Restore `.zip`)**: Back up all save states, EEPROMs, color flash saves, VRAM snapshots, and custom multi-sessions from **Controls → Save States Backup** and restore them after clearing app data or switching phones.
-- **Multi-Session Support, P's VDP, Home Screen Widgets & Wear OS Companion**: Create concurrent sessions (`+ Start New Tama`), attach `.png`/`.vdp` Deco Pierces, place Frameless SVG Home Screen Widgets with live audio, and sync/mirror to Wear OS watches via Bluetooth, Wi-Fi, or Cloud + the **Emugotchi Live** WFF Watch Face.
+  - **NEW Santaclautch Tamagotchi** (`E0C6200` with TamaNest `TNX128` 128 KiB banking & clock sync) and **Tamagotchi TamaOtch** (with shake sensor & clock sync), plus English-patched vintage JP exclusives (**Angel, Umino, Morino, Mothra, Genjintch, TamaOtch, Santaclautch**) and custom-game/patched **P1** (Card Match, Oyajitchi EN Patch, Bill & JP Grave Restored) & **P2 V1/V2** (Slots, EN Patches).
+  - **Tamagotchi M!x** (`S1C33L27` — Dream V1/V2, Spacey, Melody, Sanrio, Gift Version, 20th Anniversary Ver.) with fixed live display refresh after egg/hatch and live **M!x ↔ M!x** & **ON/Meets ↔ M!x** IR linking.
+  - **Tamagotchi Friends & TamaTown Tama-Go** (`T7 6502` — optimized zero-boxing bus, smooth linear-interpolated 44.1 kHz audio, and **Friends ↔ Friends NFC/BUMP** linking).
+  - **Tamagotchi Pix** (Wave 1, Wave 2, Party on Sonix Cortex-M3 + `PixBoard` 128×128 sprite engine & PCF8563 RTC).
+  - **Tamagotchi Smart** (Japanese, English Patch, NiziU Ver. on `u'nSP 2.0 + GPL951` — fast ROM boot, cropped PPU rendering, 4× boosted SPU audio, 4-corner capacitive touch & swipe LCD, and acoustic **Smart ↔ Smart Sound Link**).
+  - **Full Virtual Linking with Exact Hardware Compatibility**: Lockstep 32-slice interleaved **Plus Color ↔ iD / iD L** GPIO-IR linking, **4U / 4U+ ↔ 4U / 4U+** PN512 NFC linking, **P's ↔ P's / iD L** IR linking, **ON / Meets ↔ M!x / ON / Meets** IR linking, **Connection V3 ↔ V3**, **Uratama ↔ Uratama**, and **Digimon** 2-prong linking.
+  - **Tamagotchi Paradise** (`SONIX_CM3` Cortex-M3 — WFI fast-forward speedup, swipe UP/DOWN on the SVG zoom dial to Zoom In/Out, tap to click, and **long-press the dial** to open the **Tamagotchi Lab** menu).
+- **Animated SVG Tile Grid Library**: The Tamagotchi library displays crisp vector SVG preview tiles for every device; tapping a tile smoothly stretch-expands it with spring animation to reveal all editions and concurrent sessions (`+ Start New Tama`) each represented by its exact SVG shell (with Digimon & other categories cleanly collapsed by default).
+- **Accurate ON / Meets Editions**: Official English **Magic ON (EN)**, **Fairy ON (EN)**, and **Wonder Garden ON (EN)** plus Japanese and clearly labeled **Meets (EN Patch)** editions.
+- **First-Run Setup Wizard & Updated Archive.org ROM Pack Auto-Installer**: Downloads, unzips, and automatically attaches all Tamagotchi ROMs (including the new English-patched vintage exclusives, Santaclautch, TamaOtch, P1 Card Match, and P2 Slots) from `tamaroms-update/tamaroms.zip` — booting straight into **Tamagotchi P1 (JP)**.
+- **Foldable/Tablet Side-by-Side Dual-Device Linking, Portable Save Backup (`.zip`), P's VDP, Frameless Home Screen Widgets & Wear OS Companion**: Create concurrent sessions, back up/restore all saves across devices, attach `.png`/`.vdp` Deco Pierces, place Frameless SVG Widgets with live audio, and mirror/play on Wear OS watches + the **Emugotchi Live** WFF Watch Face.
 
 ---
 
@@ -30,7 +30,7 @@
 
 ### 1. Install on Android Phone or Tablet
 1. Download the latest signed APK:
-   - **[Emugotchi-Android-v3.5.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.0-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
+   - **[Emugotchi-Android-v3.5.1-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.1-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
    - Verification checksums: **[SHA256SUMS.txt](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/SHA256SUMS.txt)**
 2. Open the downloaded `.apk` file on your Android device.
 3. If prompted, allow **Install unknown apps** for your browser or file manager, then tap **Install**.
@@ -45,7 +45,7 @@ Because Emugotchi is distributed directly as an APK rather than through Google P
    - Tap **Pair new device** on your watch, enter (or auto-scan) the IP, Pairing Port, and 6-digit Pairing Code, then enter the main Wireless debugging Connection Port to push, install, and launch both the **Emugotchi** Wear OS app and **Emugotchi Live** Watch Face directly on your watch.
 3. By default, the watch launches in **Live Phone Mirror** mode, or you can switch to **Standalone Watch** mode in the watch menu to play synced Classic & Color ROMs offline from local watch storage.
 
-*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v3.5.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.0-signed.apk)** and **[Emugotchi-WatchFace-v3.5.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.0-signed.apk)** directly.)*
+*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v3.5.1-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.1-signed.apk)** and **[Emugotchi-WatchFace-v3.5.1-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.1-signed.apk)** directly.)*
 
 ### 3. Add a Live Home Screen Widget
 1. Long-press an empty space on your Android home screen and open **Widgets**.

@@ -169,6 +169,10 @@ class S1C33Cpu(
         if (o1 >= 0 && o1 < romSize) return true
         val o2 = a - a0ramBase
         if (o2 >= 0 && o2 < a0ramSize) return true
+        if (dev.isMix) {
+            val oMix = a - 0x8000
+            if (oMix >= 0 && oMix < 0x8000) return true
+        }
         val o3 = a - ivramBase
         if (o3 >= 0 && o3 < ivramSize) return true
         val o4 = a - dstramBase

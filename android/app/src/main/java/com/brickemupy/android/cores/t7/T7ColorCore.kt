@@ -24,7 +24,7 @@ class T7ColorCore private constructor(
     private val rom: ByteArray,
     val isFriends: Boolean,
     private val defaultSavPath: String?
-) : KotlinColorCore {
+) : KotlinColorCore, T7Bus {
 
     companion object {
         private const val FCPU: Long = 16_000_000L
@@ -372,7 +372,10 @@ class T7ColorCore private constructor(
     @Volatile
     private var bumpTouchHeld: Boolean = false
 
-    val cpu = T7Cpu(::busRead, ::busWrite)
+    val cpu = T7Cpu(this)
+
+    private var resamplePrev: Int = 0
+    private var resampleCurr: Int = 0
 
     private fun buildPalette(activeArgb: Int, bgArgb: Int): IntArray {
         val r0 = (bgArgb ushr 16) and 0xFF
@@ -428,8 +431,9 @@ class T7ColorCore private constructor(
 
     private fun sndIntegrate(t: Long) {
         if (t < sndT) return
+        val level = dacLevel.toLong()
         while (t >= binEnd) {
-            integ += dacLevel.toLong() * (binEnd - sndT)
+            integ += level * (binEnd - sndT)
             val nextW = (sndW + 1) and (SND_BUF - 1)
             if (nextW != sndR) {
                 sndRing[sndW] = (integ / SND_BIN).toInt().coerceIn(-32767, 32767).toShort()
@@ -439,15 +443,15 @@ class T7ColorCore private constructor(
             sndT = binEnd
             binEnd += SND_BIN
         }
-        integ += dacLevel.toLong() * (t - sndT)
+        integ += level * (t - sndT)
         sndT = t
     }
 
     private fun dacWrite() {
         sndIntegrate(tickNow)
-        val s0 = io[0x60].toInt() // signed byte
-        val s1 = io[0x62].toInt() // signed byte
-        dacLevel = (s0 + s1) * 96
+        val s0 = io[0x60].toInt() // signed byte (-128..127)
+        val s1 = io[0x62].toInt() // signed byte (-128..127)
+        dacLevel = ((s0 + s1) * 168).coerceIn(-32767, 32767)
     }
 
     // ---- I2C 64 KiB EEPROM ----
@@ -685,27 +689,41 @@ class T7ColorCore private constructor(
         }
     }
 
-    private fun busRead(addr: Int): Int {
+    override fun read(addr: Int): Int {
         val a = addr and 0xFFFF
         return when {
-            a < 0x1000 -> ram[a % 0x600].toInt() and 0xFF
+            a < 0x1000 -> {
+                var o = a
+                if (o >= 0x600) {
+                    o -= 0x600
+                    if (o >= 0x600) o -= 0x600
+                }
+                ram[o].toInt() and 0xFF
+            }
             a < 0x3000 -> dram[a and 0x1FF].toInt() and 0xFF
             a < 0x4000 -> ioRead(a and 0xFF)
             a < 0xC000 -> {
                 val off = bankOffset(bank) + (a - 0x4000)
-                if (off in rom.indices) rom[off].toInt() and 0xFF else 0xFF
+                if (off < rom.size) rom[off].toInt() and 0xFF else 0xFF
             }
             else -> {
                 val off = staticOff + (a - 0xC000)
-                if (off in rom.indices) rom[off].toInt() and 0xFF else 0xFF
+                if (off < rom.size) rom[off].toInt() and 0xFF else 0xFF
             }
         }
     }
 
-    private fun busWrite(addr: Int, v: Int) {
+    override fun write(addr: Int, v: Int) {
         val a = addr and 0xFFFF
         when {
-            a < 0x1000 -> ram[a % 0x600] = v.toByte()
+            a < 0x1000 -> {
+                var o = a
+                if (o >= 0x600) {
+                    o -= 0x600
+                    if (o >= 0x600) o -= 0x600
+                }
+                ram[o] = v.toByte()
+            }
             a < 0x3000 -> dram[a and 0x1FF] = v.toByte()
             a < 0x4000 -> ioWrite(a and 0xFF, v)
         }
@@ -893,20 +911,20 @@ class T7ColorCore private constructor(
 
     private fun resampleAudio(numOutSamples: Int): ShortArray {
         val out = ShortArray(numOutSamples)
+        // Smooth linear-interpolated upsampling from 32,000 Hz -> 44,100 Hz (never inserts zeros!)
         val step = ((SND_RATE.toLong() shl 16) / OUT_AUDIO_RATE.toLong()).toInt()
         for (i in 0 until numOutSamples) {
-            var acc = 0
-            var cnt = 0
             sndPos += step
             while (sndPos >= 65536) {
                 sndPos -= 65536
+                resamplePrev = resampleCurr
                 if (sndR != sndW) {
-                    acc += sndRing[sndR].toInt()
+                    resampleCurr = sndRing[sndR].toInt()
                     sndR = (sndR + 1) and (SND_BUF - 1)
                 }
-                cnt++
             }
-            out[i] = if (cnt > 0) (acc / cnt).toShort() else 0
+            val interp = resamplePrev + (((resampleCurr - resamplePrev) * sndPos) shr 16)
+            out[i] = interp.coerceIn(-32767, 32767).toShort()
         }
         while (((sndW - sndR) and (SND_BUF - 1)) > SND_BUF / 2) {
             sndR = (sndR + 1) and (SND_BUF - 1)
@@ -934,6 +952,7 @@ class T7ColorCore private constructor(
         i2cScl = 0; i2cSdaIn = 0; i2cOut = 1; i2cState = I2C_IDLE
         i2cBit = 0; i2cShift = 0; i2cReading = 0; i2cNack = 0; i2cPtr = 0; i2cCount = 0
         sndW = 0; sndR = 0; sndPos = 0
+        resamplePrev = 0; resampleCurr = 0
         tickNow = 0L; sndT = 0L; binEnd = SND_BIN; integ = 0L; dacLevel = 0
         pendingPcm = null
         synchronized(bumpRxLock) { bumpRxFrames.clear() }

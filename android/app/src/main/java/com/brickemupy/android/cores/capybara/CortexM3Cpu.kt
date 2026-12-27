@@ -231,6 +231,14 @@ class CortexM3Cpu {
             }
         }
 
+        // Fast-forward normal WFI (0xBF30) idle wait directly to the next IRQ/timer instead of spinning 1 cycle at a time
+        if (!is32 && w1 == 0xBF30 && !inItBlock && regs.primask == 0 && !regs.isHandlerMode && !nvic.enAttente &&
+            !periph.snsys.powerDownRequested && !periph.pmu.deepSleepActive
+        ) {
+            val skipped = laisserPasserWfi(periph, 16_384)
+            return if (skipped > 0) skipped else 1
+        }
+
         val savedFlags = regs.xpsr and 0xF000_0000.toInt()
         val result = if (is32) {
             Thumb32.execute(w1, w2, regs, bus, periph, nvic)
@@ -279,15 +287,51 @@ class CortexM3Cpu {
         }
     }
 
-    /**
-     * Fast-forwards cycle counter and peripherals during recognized busy-waits (TE poll / deep sleep WFI)
-     * without interpreting individual instructions, stopping immediately on any wakeup/IRQ/exit condition.
-     */
-    fun laisserPasserLeTemps(
-        periph: Peripherals,
-        plafond: Int,
-        attendre: (Peripherals) -> Boolean
-    ): Int {
+    /** Zero-allocation fast-forward during normal WFI idle until an interrupt becomes pending. */
+    fun laisserPasserWfi(periph: Peripherals, plafond: Int): Int {
+        var ecoules = 0
+        while (ecoules < plafond) {
+            if (isHalted ||
+                nvic.resetRequested ||
+                periph.snsys.reveilDemande ||
+                periph.dma.irqALever ||
+                nvic.enAttente
+            ) {
+                break
+            }
+            val rem = plafond - ecoules
+            val toGrain = (GRAIN_PERIPHERIQUES - cyclesEnAttente).coerceAtLeast(1)
+            val pas = if (toGrain < rem) toGrain else rem
+            finishExecution(pas, periph)
+            ecoules += pas
+        }
+        return ecoules
+    }
+
+    /** Zero-allocation fast-forward during deep sleep WFI wait. */
+    fun laisserPasserVeille(periph: Peripherals, plafond: Int): Int {
+        var ecoules = 0
+        while (ecoules < plafond) {
+            if (isHalted ||
+                nvic.resetRequested ||
+                regs.itstate != 0 ||
+                periph.snsys.reveilDemande ||
+                periph.dma.irqALever ||
+                (nvic.enAttente && !regs.isHandlerMode && regs.primask == 0)
+            ) {
+                break
+            }
+            val rem = plafond - ecoules
+            val toGrain = (GRAIN_PERIPHERIQUES - cyclesEnAttente).coerceAtLeast(1)
+            val pas = if (toGrain < rem) toGrain else rem
+            finishExecution(pas, periph)
+            ecoules += pas
+        }
+        return ecoules
+    }
+
+    /** Zero-allocation fast-forward during LCD TE pin busy-wait loops. */
+    fun laisserPasserTe(periph: Peripherals, plafond: Int, mask: Int, tantQueHaut: Boolean): Int {
         var ecoules = 0
         while (ecoules < plafond) {
             if (isHalted ||
@@ -296,7 +340,7 @@ class CortexM3Cpu {
                 periph.snsys.reveilDemande ||
                 periph.dma.irqALever ||
                 (nvic.enAttente && !regs.isHandlerMode && regs.primask == 0) ||
-                !attendre(periph)
+                (((periph.port1.readReg(GpioPort.DATA) and mask) != 0) != tantQueHaut)
             ) {
                 break
             }

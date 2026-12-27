@@ -496,7 +496,7 @@ class CapybaraColorCore private constructor(
             veilleWfiVu = pc
             return 0
         }
-        return cpu.laisserPasserLeTemps(periph, PLAFOND_ATTENTE) { p -> !p.snsys.reveilDemande }
+        return cpu.laisserPasserVeille(periph, PLAFOND_ATTENTE)
     }
 
     private fun sauterAttenteTe(): Int {
@@ -513,9 +513,7 @@ class CapybaraColorCore private constructor(
         }
         val tantQueHaut = mode == 1
         val mask = 1 shl GpioPort.TE_PIN
-        return cpu.laisserPasserLeTemps(periph, PLAFOND_ATTENTE) { p ->
-            ((p.port1.readReg(GpioPort.DATA) and mask) != 0) == tantQueHaut
-        }
+        return cpu.laisserPasserTe(periph, PLAFOND_ATTENTE, mask, tantQueHaut)
     }
 
     private fun runChunk(): Int {
@@ -529,7 +527,7 @@ class CapybaraColorCore private constructor(
             if (attentePossible()) {
                 val skipped = sauterUneAttente()
                 if (skipped != 0) {
-                    executed += maxOf(skipped ushr 1, 1)
+                    executed += 16
                     continue
                 }
             }
@@ -723,10 +721,10 @@ class CapybaraColorCore private constructor(
         private const val DRAPEAU_PILE_FAIBLE: Int = 1 shl 3
 
         private const val CYCLES_PER_FRAME: Long = 1_600_000L // 96 MHz / 60 Hz
-        private const val INSTRUCTIONS_PER_CHUNK: Int = 20_000
-        private const val MAX_CHUNKS_PER_FRAME: Int = 64
-        private const val FRAME_BUDGET_NS: Long = 28_000_000L // 28 ms safety cap
-        private const val PLAFOND_ATTENTE: Int = 4096
+        private const val INSTRUCTIONS_PER_CHUNK: Int = 32_000
+        private const val MAX_CHUNKS_PER_FRAME: Int = 128
+        private const val FRAME_BUDGET_NS: Long = 22_000_000L // 22 ms safety cap
+        private const val PLAFOND_ATTENTE: Int = 65_536
         private const val WFI_OPCODE: Int = 0xBF30
 
         private val TAMASAVE_MAGIC = "TAMASAVE".toByteArray(Charsets.US_ASCII)

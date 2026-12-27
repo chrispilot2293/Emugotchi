@@ -93,35 +93,38 @@ class S1C33ColorCore private constructor(
         audioBuilder.clear()
     }
 
-    override fun stepFrame(
+    override val supportsLockstepSlices: Boolean = true
+    private var sliceFrameStartCyc: Long = 0L
+
+    override fun beginSlicedFrame() {
+        sliceFrameStartCyc = state.cycles
+    }
+
+    override fun stepTimeSlice(
+        sliceSecs: Double,
         btnMask: Int,
         rtcMult: Int,
-        stayAwake: Boolean,
-        wallRelSec: Double,
-        outPixels: IntArray
-    ): ByteArray {
+        stayAwake: Boolean
+    ) {
         val dev = state.dev
         state.rtcMult = rtcMult.coerceIn(1, 600)
         state.stayAwake = stayAwake
 
         val startCyc = state.cycles
-        val targetEmuSecs = state.emuSecs + (1.0 / 60.0)
-        val maxFrameCycles = (state.activeMclkHz() / 60.0).toLong().coerceIn(512L, 1_500_000L)
-        val maxCyc = startCyc + maxFrameCycles
+        val targetEmuSecs = state.emuSecs + sliceSecs
+        val maxSliceCycles = (state.activeMclkHz() * sliceSecs).toLong().coerceIn(256L, 1_500_000L)
+        val maxCyc = startCyc + maxSliceCycles
         val mask = btnMask and 0x07
 
         periph.buttons(mask)
 
         val keepSleepClear = (state.stayAwake || (state.rtcMult > 1 && dev.wakePressLost)) && dev.hasSleepFlag
         val sleepOff = dev.sleepFlag - dev.a0ramBase
-        val mixSleepOff = if (dev.isMix && state.stayAwake) mixSleepRamOffset() else -1
 
         while (state.emuSecs < targetEmuSecs && state.cycles < maxCyc && !state.stopped) {
             cpu.step()
             if (keepSleepClear) {
                 state.a0ram[sleepOff] = 0
-            } else if (mixSleepOff >= 0 && mixSleepOff < state.a0ram.size) {
-                state.a0ram[mixSleepOff] = 0
             }
             val elapsed = state.cycles - state.lastTick
             if (elapsed >= 256L) {
@@ -135,7 +138,10 @@ class S1C33ColorCore private constructor(
             periph.tick(rem.toInt())
             state.lastTick = state.cycles
         }
+    }
 
+    override fun finishSlicedFrame(wallRelSec: Double, outPixels: IntArray): ByteArray {
+        val startCyc = sliceFrameStartCyc
         state.lcd.render(state.stayAwake, outPixels)
 
         // 1. Render cycle-stamped T0 piezo events into crisp, distortion-free 44.1 kHz 16-bit PCM
@@ -179,19 +185,16 @@ class S1C33ColorCore private constructor(
         return audioBuilder.drain()
     }
 
-    private fun mixSleepRamOffset(): Int {
-        val rv = (state.rom[0].toInt() and 0xFF) or
-            ((state.rom[1].toInt() and 0xFF) shl 8) or
-            ((state.rom[2].toInt() and 0xFF) shl 16) or
-            ((state.rom[3].toInt() and 0xFF) shl 24)
-        return when (rv) {
-            0x02119334 -> 0x2DFC // 20th Anniversary
-            0x0211C794, 0x0211DC7C -> 0x2BA4 // Dream V1 / V2
-            0x02131190 -> 0x2E00 // Gift
-            0x02112D94, 0x02112D78 -> 0x2B9C // Melody / Spacey
-            0x0211D2D8 -> 0x2BC0 // Sanrio
-            else -> -1
-        }
+    override fun stepFrame(
+        btnMask: Int,
+        rtcMult: Int,
+        stayAwake: Boolean,
+        wallRelSec: Double,
+        outPixels: IntArray
+    ): ByteArray {
+        beginSlicedFrame()
+        stepTimeSlice(1.0 / 60.0, btnMask, rtcMult, stayAwake)
+        return finishSlicedFrame(wallRelSec, outPixels)
     }
 
     private fun renderPiezoPcm(mclk: Double): ShortArray? {
@@ -306,6 +309,10 @@ class S1C33ColorCore private constructor(
 
     override fun receiveIrBytes(data: ByteArray) {
         state.link.enqueueRxBytes(data)
+    }
+
+    override fun receiveGpioIrBytes(data: ByteArray) {
+        state.link.enqueueGpioIrBytes(data)
     }
 
     override fun receiveNfcPayload(data: ByteArray) {

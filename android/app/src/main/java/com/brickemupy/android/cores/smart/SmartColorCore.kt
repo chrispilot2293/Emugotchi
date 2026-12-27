@@ -27,7 +27,7 @@ import kotlin.math.sin
 class SmartColorCore(
     romBytes: ByteArray,
     savPath: String? = null
-) : KotlinColorCore {
+) : KotlinColorCore, UnspBus, GplMemReader {
 
     companion object {
         private const val CLK = 48_000_000L
@@ -181,28 +181,33 @@ class SmartColorCore(
     private val ppu = GplPpu()
     private val fbArgb = IntArray(128 * 128) { 0xFF000000.toInt() }
 
-    private val ppuReadFn: (Int) -> Int = { a ->
-        if (a < 0x9000) rd(a) else flashw(a - 0x9000)
-    }
+    private val flashMask: Int
 
-    private val spuReadFn: (Int) -> Int = { a ->
-        if (a < 0x9000) rd(a) else flashw(a - 0x9000)
-    }
+    val cpu = UnspCpu(this)
 
-    val cpu = UnspCpu(
-        busRead = { a -> rd(a) },
-        busWrite = { a, v -> wr(a, v) },
-        vecRead = { n -> vector(n) }
-    )
+    override fun read(addr: Int): Int = rd(addr)
+    override fun write(addr: Int, value: Int) = wr(addr, value)
+    override fun vector(n: Int): Int = vectorRead(n)
+    override fun readWord(addr: Int): Int = if (addr < 0x9000) rd(addr) else flashw(addr - 0x9000)
 
     init {
         val start = imageStart(romBytes)
         val effectiveStart = if (start >= 0) start else 0
         flen = maxOf(romBytes.size, 0x10000)
-        flash = ByteArray(flen) { 0xFF.toByte() }
-        val copyLen = (romBytes.size - effectiveStart).coerceIn(0, flen)
-        System.arraycopy(romBytes, effectiveStart, flash, 0, copyLen)
-        rom = flash.copyOf()
+        flashMask = if ((flen and (flen - 1)) == 0) (flen - 1) else 0
+        if (effectiveStart == 0 && romBytes.size == flen) {
+            // Zero extra copies: reuse romBytes directly as clean reference ROM, single native memcpy for flash
+            rom = romBytes
+            flash = romBytes.copyOf()
+        } else {
+            flash = ByteArray(flen)
+            val copyLen = (romBytes.size - effectiveStart).coerceIn(0, flen)
+            System.arraycopy(romBytes, effectiveStart, flash, 0, copyLen)
+            if (copyLen < flen) {
+                flash.fill(0xFF.toByte(), copyLen, flen)
+            }
+            rom = flash.copyOf()
+        }
 
         // Default wall clock to current local epoch
         val cal = Calendar.getInstance()
@@ -218,7 +223,7 @@ class SmartColorCore(
 
         if (!savPath.isNullOrBlank()) {
             val f = File(savPath)
-            if (f.isFile && f.length() >= 276) {
+            if (f.isFile && f.length() >= 20L) {
                 runCatching { loadSaveBytes(f.readBytes()) }
             }
         }
@@ -242,7 +247,7 @@ class SmartColorCore(
         }
     }
 
-    private fun vector(n: Int): Int {
+    private fun vectorRead(n: Int): Int {
         if (n < 5 || n > 15) return 0
         if (n == 7) {
             return (flash[0x7C].toInt() and 0xFF) or ((flash[0x7D].toInt() and 0xFF) shl 8)
@@ -251,7 +256,11 @@ class SmartColorCore(
     }
 
     private fun flashw(woff: Int): Int {
-        val b = ((woff.toLong() and 0xFFFFFFFFL) * 2L % flen.toLong()).toInt()
+        val b = if (flashMask != 0) {
+            (woff shl 1) and flashMask
+        } else {
+            ((woff.toLong() and 0xFFFFFFFFL) * 2L % flen.toLong()).toInt()
+        }
         val b1 = if (b + 1 < flen) b + 1 else 0
         return (flash[b].toInt() and 0xFF) or ((flash[b1].toInt() and 0xFF) shl 8)
     }
@@ -815,7 +824,7 @@ class SmartColorCore(
 
     private fun spuRun() {
         while (cpu.cycles >= spuNext()) {
-            val v = spu.tick(spuReadFn)
+            val v = spu.tick(this)
             spuN++
             val nextW = (sndW + 1) and 8191
             if (nextW != sndR) {
@@ -831,7 +840,7 @@ class SmartColorCore(
             return
         }
         tftKick = false
-        ppu.render128(ppuReadFn, io, pal, spr, fbArgb)
+        ppu.render128(this, io, pal, spr, fbArgb)
     }
 
     private fun powerOn() {
@@ -975,7 +984,8 @@ class SmartColorCore(
                 }
                 cnt++
             }
-            val sample = if (cnt > 0) (acc / cnt).coerceIn(-32768, 32767) else 0
+            // Boost Smart's low-headroom GPL SPU output by 4x with clean saturation clamping
+            val sample = if (cnt > 0) ((acc * 4) / cnt).coerceIn(-32767, 32767) else 0
             if (sample != 0) nonZero = true
             pcmFrameOut[i] = sample.toShort()
         }

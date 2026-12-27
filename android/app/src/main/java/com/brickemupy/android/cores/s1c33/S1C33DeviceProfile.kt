@@ -40,6 +40,7 @@ data class S1C33DeviceProfile(
     val bingoDonePc0: Int = 0,
     val bingoDonePc1: Int = 0,
     val irGpio: Boolean = false,
+    val supportsGpioIr: Boolean = false,
     val irGpioTxBit: Int = 0,
     val irGpioRxBit: Int = 0,
     val irCodeLo: Int = 0,
@@ -89,7 +90,7 @@ object S1C33Consts {
     const val NFCPEER_MAX = 65536
     const val LINK_FIFO_N = 8192
     const val LINK_PEERS_MAX = 4
-    const val LINK_NFC_Q = 8
+    const val LINK_NFC_Q = 16
 }
 
 object S1C33Devices {
@@ -167,6 +168,9 @@ object S1C33Devices {
         romBase = S1C33Consts.PS_ROM_BASE,
         romSize = S1C33Consts.PS_ROM_SIZE,
         irCtxPtr = 0x00084350,
+        supportsGpioIr = true,
+        irGpioTxBit = 3,
+        irGpioRxBit = 5,
         hasSleepFlag = true,
         sleepFlag = 0x00000FD8,
         ttbrReset = 0x02400000,
@@ -180,6 +184,10 @@ object S1C33Devices {
         romBase = 0x00C00000,
         romSize = 0x00400000,
         irCtxPtr = 0x000842BC,
+        supportsGpioIr = true,
+        irGpioTxBit = 3,
+        irGpioRxBit = 5,
+        flashTopBoot = true,
         hasSleepFlag = true,
         sleepFlag = 0x00000EFC,
         ttbrReset = 0x00C00000,
@@ -194,6 +202,10 @@ object S1C33Devices {
         romBase = 0x00C00000,
         romSize = 0x00400000,
         irCtxPtr = 0x000842B8,
+        supportsGpioIr = true,
+        irGpioTxBit = 3,
+        irGpioRxBit = 5,
+        flashTopBoot = true,
         hasSleepFlag = true,
         sleepFlag = 0x000011E0,
         ttbrReset = 0x00C00000,

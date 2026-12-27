@@ -25,6 +25,8 @@ class E0C6200Core internal constructor(
     private val romWords: IntArray
     private val romWordCount: Int
     private val romWordMask: Int
+    // TamaNest TNX128 opt-in 128 KiB bank extension (Santaclautch R53: 65536 12-bit words)
+    private val isTnx128: Boolean = (rom.size == TNX128_ROM_BYTES)
 
     // Memory (4-bit nibbles stored as unsigned 0..15 in ByteArray)
     private val ram = ByteArray(RAM_SIZE)
@@ -46,7 +48,8 @@ class E0C6200Core internal constructor(
     private var df = 0
     private var ifFlag = 0
     private var halt = 0
-    private var ifDelay = false
+    // Interrupt delay (1) and TNX128 bank-prefix state (2..10); 0 = none
+    private var delay = 0
     private var resetPin = 0
 
     // Ports (indexed by PORT_K0..PORT_P3)
@@ -122,8 +125,8 @@ class E0C6200Core internal constructor(
     private var lastEmittedPinLevel = -2
 
     // Clock sync profile
-    private enum class ClockProfile { NONE, TAMA_24H, UMINO, CLOCK_12H }
-    private val clockProfile: ClockProfile = detectClockProfile(gameId, facePath)
+    private enum class ClockProfile { NONE, TAMA_24H, UMINO, CLOCK_12H, SANTA, TAMAOTCH }
+    private val clockProfile: ClockProfile = detectClockProfile(gameId, facePath, isTnx128)
     override val isClockSyncSupported: Boolean = clockProfile != ClockProfile.NONE
 
     init {
@@ -155,7 +158,7 @@ class E0C6200Core internal constructor(
         df = 0
         ifFlag = 0
         halt = 0
-        ifDelay = false
+        delay = 0
 
         ram.fill(0)
         vram.fill(0)
@@ -669,7 +672,35 @@ class E0C6200Core internal constructor(
         }
     }
 
+    private fun pushPc128(v: Int) {
+        setMem((sp - 1) and 0xFF, (v ushr 8) and 0xF)
+        setMem((sp - 2) and 0xFF, (v ushr 4) and 0xF)
+        sp = (sp - 3) and 0xFF
+        // Store 4-bit bank (bits 15..12) in upper nibble of ram[sp], invisible to guest 4-bit reads
+        ram[sp] = ((v and 0xF) or ((v ushr 8) and 0xF0)).toByte()
+    }
+
+    private fun ret128() {
+        val raw = ram[sp].toInt() and 0xFF
+        val bank = (raw and 0xF0) shl 8
+        val lo = raw and 0xF
+        val mid = ram[(sp + 1) and 0xFF].toInt() and 0xF
+        val hi = ram[(sp + 2) and 0xFF].toInt() and 0xF
+        ram[sp] = lo.toByte()
+        sp = (sp + 3) and 0xFF
+        pc = bank or (hi shl 8) or (mid shl 4) or lo
+        npc = pc
+    }
+
     private fun interrupt(vector: Int): Int {
+        if (isTnx128) {
+            pushPc128(pc)
+            ifFlag = 0
+            halt = 0
+            pc = 0x0100 or vector
+            npc = pc
+            return 13
+        }
         setMem((sp - 1) and 0xFF, (pc ushr 8) and 0xF)
         setMem((sp - 2) and 0xFF, (pc ushr 4) and 0xF)
         sp = (sp - 3) and 0xFF
@@ -689,18 +720,24 @@ class E0C6200Core internal constructor(
         val words = romWords
         val wMask = romWordMask
         val wCount = romWordCount
+        val tnx128 = isTnx128
 
         while (remaining > 0.0) {
             var execCycles = 7
             if (resetPin == 0) {
                 if (halt == 0) {
-                    ifDelay = false
+                    val priorDelay = delay
+                    delay = 0
                     val opcode = if (wMask != 0) words[pc and wMask] else words[pc % wCount]
-                    execCycles = executeOpcode(opcode)
+                    execCycles = if (tnx128) {
+                        executeOpcodeTnx128(opcode, priorDelay)
+                    } else {
+                        executeOpcode(opcode)
+                    }
                     instrCounter++
                 }
 
-                if (ifFlag != 0 && !ifDelay) {
+                if (ifFlag != 0 && delay == 0) {
                     execCycles += when {
                         (ipt and eipt) != 0 -> interrupt(0xC)
                         (isio and eisio) != 0 -> interrupt(0xA)
@@ -734,8 +771,70 @@ class E0C6200Core internal constructor(
     }
 
     private fun advancePc() {
-        pc = (pc and 0x1000) or ((pc + 1) and 0xFFF)
+        pc = (pc and 0xF000) or ((pc + 1) and 0xFFF)
         npc = pc
+    }
+
+    private fun executeOpcodeTnx128(opcode: Int, prior: Int): Int {
+        val p = pc
+        val h = opcode ushr 8
+        val next = (p and 0xF000) or ((p + 1) and 0xFFF)
+        if (opcode in 0xE40..0xE5F) {
+            npc = (p and 0xE000) or ((opcode shl 8) and 0x1F00)
+            pc = next
+            delay = 1
+            if (prior in 2..9) {
+                npc = (npc and 0x1FFF) or ((prior - 2) shl 13)
+                delay = 10
+            } else if (opcode >= 0xE58) {
+                val following = romWords[next and 0xFFFF]
+                if (following in 0xE40..0xE5F) {
+                    delay = opcode - 0xE58 + 2
+                }
+            }
+            return 5
+        }
+        if (h == 4 || h == 5) {
+            pushPc128(next)
+            pc = (if (prior == 10) {
+                npc and 0xFF00
+            } else {
+                (p and 0xF000) or (if (h == 4) (npc and 0x0F00) else 0)
+            }) or (opcode and 0xFF)
+            if (h == 5) npc = pc
+            return 7
+        }
+        if (h == 0 || h == 2 || h == 3 || h == 6 || h == 7) {
+            val take = h == 0 || (((if (h < 4) cf else zf) != 0) == (h == 2 || h == 6))
+            if (take) {
+                pc = (npc and 0xFF00) or (opcode and 0xFF)
+            } else {
+                pc = next
+                npc = next
+            }
+            return 5
+        }
+        if (opcode == 0xFE8) {
+            pc = (npc and 0xFF00) or (b shl 4) or a
+            return 5
+        }
+        if (h == 1) {
+            ret128()
+            setMem(ix, opcode and 0xF)
+            setMem((ix and 0xF00) or ((ix + 1) and 0xFF), (opcode ushr 4) and 0xF)
+            ix = (ix and 0xF00) or ((ix + 2) and 0xFF)
+            return 12
+        }
+        if (opcode == 0xFDF || opcode == 0xFDE) {
+            ret128()
+            if (opcode == 0xFDE) {
+                pc = (pc and 0xF000) or ((pc + 1) and 0xFFF)
+                npc = pc
+                return 12
+            }
+            return 7
+        }
+        return executeOpcode(opcode)
     }
 
     private fun executeOpcode(opcode: Int): Int {
@@ -1000,7 +1099,7 @@ class E0C6200Core internal constructor(
                 advancePc()
             }
             low < 0x60 -> { // PSET p
-                ifDelay = true
+                delay = 1
                 npc = (opcode shl 8) and 0x1F00
                 pc = (pc and 0x1000) or ((pc + 1) and 0xFFF)
             }
@@ -1120,7 +1219,7 @@ class E0C6200Core internal constructor(
                 zf = zf or ((opcode ushr 1) and 1)
                 df = df or ((opcode ushr 2) and 1)
                 val newIf = (opcode ushr 3) and 1
-                ifDelay = (newIf != 0 && ifFlag == 0)
+                if (newIf != 0 && ifFlag == 0) delay = 1
                 ifFlag = ifFlag or newIf
                 advancePc()
                 7
@@ -1188,7 +1287,7 @@ class E0C6200Core internal constructor(
                         zf = (f ushr 1) and 1
                         df = (f ushr 2) and 1
                         val newIf = (f ushr 3) and 1
-                        ifDelay = (newIf != 0 && ifFlag == 0)
+                        if (newIf != 0 && ifFlag == 0) delay = 1
                         ifFlag = newIf
                         sp = (sp + 1) and 0xFF
                         advancePc()
@@ -1309,6 +1408,26 @@ class E0C6200Core internal constructor(
                 val pm = ram[0x1F].toInt() and 0xF
                 if (s1 > 9 || s10 > 5 || m1 > 9 || m10 > 5 || hr < 1 || hr > 12 || pm > 1) null else s10 * 10 + s1
             }
+            ClockProfile.SANTA -> {
+                val h10 = ram[12].toInt() and 0xF
+                val h1 = ram[13].toInt() and 0xF
+                val m10 = ram[14].toInt() and 0xF
+                val m1 = ram[15].toInt() and 0xF
+                val s10 = ram[16].toInt() and 0xF
+                val s1 = ram[17].toInt() and 0xF
+                if (h10 > 2 || h1 > 9 || h10 * 10 + h1 > 23 || m10 > 5 || m1 > 9 || s10 > 5 || s1 > 9) null
+                else s10 * 10 + s1
+            }
+            ClockProfile.TAMAOTCH -> {
+                val s1 = ram[0x102].toInt() and 0xF
+                val s10 = ram[0x103].toInt() and 0xF
+                val m1 = ram[0x104].toInt() and 0xF
+                val m10 = ram[0x105].toInt() and 0xF
+                val a = ram[0x106].toInt() and 0xF
+                val b = ram[0x107].toInt() and 0xF
+                if (s1 > 9 || s10 > 5 || m1 > 9 || m10 > 5 || a > 9 || (b and 6) != 0 || a + 10 * (b and 1) > 11) null
+                else s10 * 10 + s1
+            }
             ClockProfile.NONE -> null
         }
     }
@@ -1365,6 +1484,29 @@ class E0C6200Core internal constructor(
                 ram[0x1E] = h12.toByte()
                 ram[0x1F] = isPm.toByte()
             }
+            ClockProfile.SANTA -> {
+                ram[12] = (h24 / 10).toByte()
+                ram[13] = (h24 % 10).toByte()
+                ram[14] = (min / 10).toByte()
+                ram[15] = (min % 10).toByte()
+                ram[16] = (sec / 10).toByte()
+                ram[17] = (sec % 10).toByte()
+                if (month in 1..12 && day in 1..31) {
+                    ram[0xC0] = (month / 10).toByte()
+                    ram[0xC1] = (month % 10).toByte()
+                    ram[0xC2] = (day / 10).toByte()
+                    ram[0xC3] = (day % 10).toByte()
+                }
+            }
+            ClockProfile.TAMAOTCH -> {
+                ram[0x102] = (sec % 10).toByte()
+                ram[0x103] = (sec / 10).toByte()
+                ram[0x104] = (min % 10).toByte()
+                ram[0x105] = (min / 10).toByte()
+                val hMod12 = h24 % 12
+                ram[0x106] = (hMod12 % 10).toByte()
+                ram[0x107] = ((if (hMod12 >= 10) 1 else 0) or (if (h24 >= 12) 8 else 0)).toByte()
+            }
             ClockProfile.NONE -> return false to "Unsupported clock profile"
         }
 
@@ -1381,7 +1523,7 @@ class E0C6200Core internal constructor(
         w.putInt(a); w.putInt(b); w.putInt(ix); w.putInt(iy); w.putInt(sp)
         w.putInt(pc); w.putInt(npc)
         w.putByte(cf); w.putByte(zf); w.putByte(df); w.putByte(ifFlag)
-        w.putByte(halt); w.putBool(ifDelay); w.putByte(resetPin)
+        w.putByte(halt); w.putByte(delay); w.putByte(resetPin)
 
         w.putBytes(ram)
         w.putBytes(vram)
@@ -1421,19 +1563,20 @@ class E0C6200Core internal constructor(
             if (!r.checkMagic(STATE_MAGIC)) return false
             if (r.getByte() != STATE_VERSION) return false
 
+            val pcMask = if (isTnx128) 0xFFFF else 0x1FFF
             val nA = r.getInt() and 0xF
             val nB = r.getInt() and 0xF
             val nIx = r.getInt() and 0xFFF
             val nIy = r.getInt() and 0xFFF
             val nSp = r.getInt() and 0xFF
-            val nPc = r.getInt() and 0x1FFF
-            val nNpc = r.getInt() and 0x1FFF
+            val nPc = r.getInt() and pcMask
+            val nNpc = r.getInt() and pcMask
             val nCf = r.getByte() and 1
             val nZf = r.getByte() and 1
             val nDf = r.getByte() and 1
             val nIf = r.getByte() and 1
             val nHalt = r.getByte() and 1
-            val nIfDelay = r.getBool()
+            val nDelay = r.getByte() and 0xFF
             val nReset = r.getByte() and 1
 
             val nRam = ByteArray(RAM_SIZE)
@@ -1479,7 +1622,7 @@ class E0C6200Core internal constructor(
             // Apply atomically
             a = nA; b = nB; ix = nIx; iy = nIy; sp = nSp; pc = nPc; npc = nNpc
             cf = nCf; zf = nZf; df = nDf; ifFlag = nIf
-            halt = nHalt; ifDelay = nIfDelay; resetPin = nReset
+            halt = nHalt; delay = nDelay; resetPin = nReset
 
             System.arraycopy(nRam, 0, ram, 0, RAM_SIZE)
             System.arraycopy(nVram, 0, vram, 0, VRAM_SIZE)
@@ -1526,6 +1669,7 @@ class E0C6200Core internal constructor(
     companion object {
         private const val STATE_MAGIC = "KTE0C1"
         private const val STATE_VERSION = 1
+        private const val TNX128_ROM_BYTES = 131_072
 
         private const val OSC1_CLOCK = 32768
         private const val TIMER_CLOCK_DIV = OSC1_CLOCK / 256.0
@@ -1645,6 +1789,14 @@ class E0C6200Core internal constructor(
             "099fee90-a419-4595-8618-694806fb1721"  // TamagotchiUmino
         )
 
+        private val SANTA_IDS = setOf(
+            "c0000001-e0c6-4a01-9001-5a47a0000001"  // TamagotchiSantaclautch
+        )
+
+        private val TAMAOTCH_IDS = setOf(
+            "c0000002-e0c6-4a02-9002-7a0a07c40002"  // TamagotchiTamaotch
+        )
+
         private val CLOCK_12H_IDS = setOf(
             "f2875365-d5e8-499b-8267-a25a505b04bb", // DigimonV1ES
             "cb3dff80-38c4-40c2-9132-87e16da202b1", // DigimonV1JA
@@ -1657,12 +1809,19 @@ class E0C6200Core internal constructor(
             "fbdd6952-910b-41fc-b93d-55315ed4aa14"  // TamagotchiYasashii
         )
 
-        private fun detectClockProfile(gameId: String, facePath: String): ClockProfile {
+        private fun detectClockProfile(gameId: String, facePath: String, isTnx128: Boolean): ClockProfile {
+            val baseId = gameId.substringBefore("__")
             val face = facePath.lowercase(Locale.US)
-            if (gameId in UMINO_IDS || "umino" in face || "ocean" in face) {
+            if (isTnx128 || baseId in SANTA_IDS || "santa" in face) {
+                return ClockProfile.SANTA
+            }
+            if (baseId in TAMAOTCH_IDS || "tamaotch" in face) {
+                return ClockProfile.TAMAOTCH
+            }
+            if (baseId in UMINO_IDS || "umino" in face || "ocean" in face) {
                 return ClockProfile.UMINO
             }
-            if (gameId in CLOCK_12H_IDS ||
+            if (baseId in CLOCK_12H_IDS ||
                 "digimon" in face ||
                 "mothra" in face ||
                 "genjin" in face ||
@@ -1670,7 +1829,7 @@ class E0C6200Core internal constructor(
             ) {
                 return ClockProfile.CLOCK_12H
             }
-            if (gameId in TAMA_24H_IDS || "tamagotchi" in face) {
+            if (baseId in TAMA_24H_IDS || "tamagotchi" in face) {
                 return ClockProfile.TAMA_24H
             }
             return ClockProfile.NONE

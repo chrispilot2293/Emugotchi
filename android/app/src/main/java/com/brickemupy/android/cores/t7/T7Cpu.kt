@@ -1,12 +1,17 @@
 package com.brickemupy.android.cores.t7
 
+/** Zero-boxing memory bus interface for [T7Cpu] (eliminates per-access Integer allocations on ART). */
+interface T7Bus {
+    fun read(addr: Int): Int
+    fun write(addr: Int, v: Int)
+}
+
 /**
  * Fast, zero-allocation NMOS 6502 CPU interpreter in pure Kotlin (ART) for
  * TamaTown Tama-Go and Tamagotchi Friends (GeneralPlus GPLB52320A SoC).
  */
 class T7Cpu(
-    private val readMem: (Int) -> Int,
-    private val writeMem: (Int, Int) -> Unit
+    private val bus: T7Bus
 ) {
     companion object {
         const val FLAG_C = 0x01
@@ -28,8 +33,8 @@ class T7Cpu(
 
     private var extraCycles: Int = 0
 
-    private fun rd(addr: Int): Int = readMem(addr and 0xFFFF) and 0xFF
-    private fun wr(addr: Int, v: Int) = writeMem(addr and 0xFFFF, v and 0xFF)
+    private fun rd(addr: Int): Int = bus.read(addr and 0xFFFF) and 0xFF
+    private fun wr(addr: Int, v: Int) = bus.write(addr and 0xFFFF, v and 0xFF)
 
     private fun rd16(addr: Int): Int = rd(addr) or (rd(addr + 1) shl 8)
 
