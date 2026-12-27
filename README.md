@@ -1,35 +1,29 @@
-# Emugotchi (BrickEmuPy) Android & Wear OS Signed APKs (v3.5.1)
+# Emugotchi (BrickEmuPy) Android & Wear OS Signed APKs (v3.5.2)
 
-Signed with the same `brickemupy` release key (`com.brickemupy.android` / `com.brickemupy.watchface`) as all previous BrickEmuPy & Emugotchi releases so **Emugotchi v3.5.1** upgrades cleanly in-place without losing ROMs, saves, or settings.
+Signed with the same `brickemupy` release key (`com.brickemupy.android` / `com.brickemupy.watchface`) as all previous BrickEmuPy & Emugotchi releases so **Emugotchi v3.5.2** upgrades cleanly in-place without losing ROMs, saves, or settings.
 
-## Latest Release — v3.5.1 (`versionCode = 21`)
+## Latest Release — v3.5.2 (`versionCode = 22`)
 
-- **[Emugotchi-Android-v3.5.1-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.1-signed.apk)** — Main Android Phone/Tablet APK (includes embedded Wear OS Companion & Watch Face APKs for 1-click Wireless ADB Direct Install).
-- **[Emugotchi-WearOS-v3.5.1-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.1-signed.apk)** — Standalone Wear OS Companion APK (`armeabi-v7a` + `arm64-v8a`).
-- **[Emugotchi-WatchFace-v3.5.1-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.1-signed.apk)** — Pure Watch Face Format (WFF v2, `hasCode="false"`) Watch Face APK (`Emugotchi Live`, for Google Pixel Watch & Wear OS 4–6).
+- **[Emugotchi-Android-v3.5.2-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.2-signed.apk)** — Main Android Phone/Tablet APK (includes embedded Wear OS Companion & Watch Face APKs for 1-click Wireless ADB Direct Install).
+- **[Emugotchi-WearOS-v3.5.2-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.2-signed.apk)** — Standalone Wear OS Companion APK (`armeabi-v7a` + `arm64-v8a`).
+- **[Emugotchi-WatchFace-v3.5.2-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.2-signed.apk)** — Pure Watch Face Format (WFF v2, `hasCode="false"`) Watch Face APK (`Emugotchi Live`, for Google Pixel Watch & Wear OS 4–6).
 - **[SHA256SUMS.txt](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/SHA256SUMS.txt)** — SHA-256 verification checksums.
 
-### Highlights in v3.5.1
+### Highlights in v3.5.2
 
-- **Fixed Virtual Linking & Exact Hardware Compatibility Matrix**:
-  - Fixed **Plus Color ↔ iD / iD L** GPIO-IR linking (dual-mode GPIO-IR on `iD` / `iD Melody` / `iD L` with dedicated `irgQ` FIFO + 32-slice lockstep interleaving).
-  - Fixed **4U / 4U+ NFC** peer linking (unique per-instance PRNG seeds, disabled local Touch Spot hijack when linked, retained queued peer frames until `rxWait`, fixed `4u-plain` protocol mapping).
-  - Enforced strict hardware link compatibility: removed incompatible **V3 ↔ Uratama**, restricted **+Color** to **+C / iD / iD L**, restricted **4U / 4U+** to **4U / 4U+**, and restricted **P's** to **P's / iD L**.
-- **Fixed M!x Screen Freeze**: Removed erroneous RAM zeroing on awake babies so M!x refreshes smoothly after the egg and after hatching.
-- **Performance & Audio Overhaul**:
-  - **Tama-Go & Friends (`T7 6502`)**: Replaced boxed Kotlin bus lambdas with zero-boxing `T7Bus`, removed per-access modulo, and replaced broken zero-inserting audio resampler with smooth linear interpolation + boosted volume.
-  - **Tamagotchi Smart (`u'nSP 2.0 + GPL951`)**: Instant ROM load (removed 16.7M-iteration allocation), zero-boxing bus, cropped PPU viewport rendering, 4× boosted SPU audio, and clamped frame catch-up bursts.
-  - **Tamagotchi Paradise (`SONIX_CM3`)**: Added direct `WFI` fast-forward and higher frame chunk ceilings for smooth full-speed play, plus **long-press on the SVG zoom dial** to activate the **Tamagotchi Lab** menu.
-- **New Santaclautch, TamaOtch & Updated Archive.org ROM Pack (`tamaroms-update/tamaroms.zip`)**:
-  - Added **Santaclautch Tamagotchi** (`E0C6200` with TamaNest `TNX128` 128 KiB banking + clock sync, using the default White/Black P1 shell) and **Tamagotchi TamaOtch** (with shake sensor & clock sync).
-  - Added library entries and auto-matching for English-patched vintage JP exclusives (**Angel, Umino, Morino, Mothra, Genjintch, TamaOtch, Santaclautch**), **P1** (Card Match JP/EN/Grave, Oyajitchi EN Patch, Bill & JP Grave Restored), and **P2 V1/V2** (Slots JP/EN, EN Patches).
-  - Updated **ON / Meets** editions to clearly distinguish official English **Magic ON (EN)**, **Fairy ON (EN)**, and **Wonder Garden ON (EN)** from **Meets (EN Patch)** and **Meets (JP)**.
-- **Animated SVG Tile Grid Library**: Redesigned the Tamagotchi library into SVG preview tiles that smoothly stretch-expand with spring animation to reveal all editions and concurrent sessions each represented by its exact SVG shell, and collapsed **Digimon** by default.
+- **Fixed Audio Clipping Across All Color Models (+Color through Paradise)**: Separated classic piezo square-wave clipping from Color 16-bit PCM mixing in `AudioEngine`, giving Color PCM clean full-scale headroom with smooth soft-knee limiting and pop-free exponential underrun decay.
+- **Fixed Tamagotchi Pix Boot (Sonix Wave 2 & Pix Party)**: Expanded Cortex-M3 SRAM to 512 KB, initialized `periph.xip.base` from the Sonix load table, and implemented full FreeRTOS ARMv7-M support (`SVC`, `PendSV`, `BASEPRI`/`IPR`/`SHPR` priority masking, and PSP `EXC_RETURN`), plus clear diagnostics if an unsupported GeneralPlus Pix Wave 1 dump is loaded.
+- **Fixed 4U & 4U+ Random Freezes and NFC Linking**: Removed the invalid `0x300392` register override causing random freezes, eliminated the PN512 `rfNetPoll` IRQ storm that froze NFC connections, and delivered peer NFC frames directly into the PN512 receiver when listening.
+- **Fixed Plus Color ↔ iD / iD L Infrared Linking**: Mapped incoming `+C` GPIO-IR marks to both `P0.4` (`0x10`) and `P0.5` (`0x20`) with vector 68 wake, and bridged `iD`/`iD L` `IR_CTL` carrier gating and `IR_DATA0` bursts into `+C`'s GPIO-IR receiver.
+- **Fixed TamaTown Tama-Go & Tamagotchi Friends Speed, Controls & Audio**: Added direct fast-path RAM/ROM execution in `T7Cpu`, enforced the strict T7 memory map, fixed STOP-mode execution and added a 6-frame button debounce hold latch + 1-second active-key STOP suppression, and tuned DAC audio (`* 96` + LPF/HPF filter).
+- **Fixed Tamagotchi Smart Speed, Menu Transitions, Touch & Audio**: Added missing u'nSP 2.0 cycle counts to extended/`Exxx`/`MULS` opcodes (fixing fast gameplay and over-stuffed menu loops), added fast direct flash reads and dynamic event slicing for snappy menu transitions, added 12-frame capacitive touch hold, and boosted SPU audio 6× with smooth soft-knee limiting and continuous PCM output.
+- **Improved Tamagotchi Paradise Performance**: Ported O(1) PRAM countdown fast-forward (`stepCountdown`), added direct 32-bit XIP/Flash reads in `CapybaraMmu`, raised peripheral grain to 512 cycles, and switched `Thumb16` low-register ops to direct array indexing.
 
 ---
 
 ## Previous Releases
 
+- **v3.5.1**: [Android](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.1-signed.apk) · [Wear OS](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.1-signed.apk) · [Watch Face](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.1-signed.apk)
 - **v3.5.0**: [Android](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.0-signed.apk) · [Wear OS](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.0-signed.apk) · [Watch Face](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.0-signed.apk)
 - **v3.1.0**: [Android](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.1.0-signed.apk) · [Wear OS](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.1.0-signed.apk) · [Watch Face](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.1.0-signed.apk)
 - **v3.0.0**: [Android](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.0.0-signed.apk) · [Wear OS](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.0.0-signed.apk) · [Watch Face](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.0.0-signed.apk)
