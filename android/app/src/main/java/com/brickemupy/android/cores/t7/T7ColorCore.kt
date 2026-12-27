@@ -355,7 +355,15 @@ class T7ColorCore private constructor(
     private var binEnd: Long = SND_BIN
     private var integ: Long = 0L
     private var dacLevel: Int = 0
+    private var sndLp: Int = 0
+    private var sndHpX: Int = 0
+    private var sndHpY: Int = 0
     private var pendingPcm: ShortArray? = null
+
+    // Button debounce hold latch + active-input STOP suppression (prevents dropped taps & STOP misses)
+    private var prevRawBtnMask: Int = 0
+    private val btnHoldFrames = IntArray(3)
+    private var keyActTicks: Long = 0L
 
     // LCD 4-shade palette (respects user-selected pixel color)
     @Volatile
@@ -376,6 +384,10 @@ class T7ColorCore private constructor(
 
     private var resamplePrev: Int = 0
     private var resampleCurr: Int = 0
+
+    init {
+        cpu.attachFastMemory(ram, dram, rom, staticOff, bankOffset(0))
+    }
 
     private fun buildPalette(activeArgb: Int, bgArgb: Int): IntArray {
         val r0 = (bgArgb ushr 16) and 0xFF
@@ -434,9 +446,15 @@ class T7ColorCore private constructor(
         val level = dacLevel.toLong()
         while (t >= binEnd) {
             integ += level * (binEnd - sndT)
+            val raw = (integ / SND_BIN).toInt()
+            // Gentle 1-pole low-pass + DC-blocking high-pass filter (eliminates DC clicks & harsh DAC aliasing)
+            sndLp += (raw - sndLp) shr 1
+            val hpY = sndLp - sndHpX + ((sndHpY * 254) shr 8)
+            sndHpX = sndLp
+            sndHpY = hpY
             val nextW = (sndW + 1) and (SND_BUF - 1)
             if (nextW != sndR) {
-                sndRing[sndW] = (integ / SND_BIN).toInt().coerceIn(-32767, 32767).toShort()
+                sndRing[sndW] = hpY.coerceIn(-32767, 32767).toShort()
                 sndW = nextW
             }
             integ = 0L
@@ -451,7 +469,8 @@ class T7ColorCore private constructor(
         sndIntegrate(tickNow)
         val s0 = io[0x60].toInt() // signed byte (-128..127)
         val s1 = io[0x62].toInt() // signed byte (-128..127)
-        dacLevel = ((s0 + s1) * 168).coerceIn(-32767, 32767)
+        // Upstream tamago.c gain (* 96) gives full clean dynamic range without clipping in AudioEngine
+        dacLevel = ((s0 + s1) * 96).coerceIn(-32767, 32767)
     }
 
     // ---- I2C 64 KiB EEPROM ----
@@ -640,6 +659,9 @@ class T7ColorCore private constructor(
 
     // ---- Memory Map & I/O ----
 
+    override fun readIo(reg: Int): Int = ioRead(reg and 0xFF)
+    override fun writeIo(reg: Int, v: Int) = ioWrite(reg and 0xFF, v)
+
     private fun ioRead(r: Int): Int = when (r) {
         R_PADATA -> {
             portaLastRead = porta
@@ -653,13 +675,23 @@ class T7ColorCore private constructor(
         R_INTCTLMI -> (iflags ushr 8) and 0xFF
         R_NMICTL -> ((io[R_NMICTL].toInt() and 0x80) or nmiflags) and 0xFF
         R_LVCTL -> io[R_LVCTL].toInt() and 0x83
+        // Nibble helper registers used by Tama-Go PC login passwords
+        0x82 -> (io[0x80].toInt() and 0xFF) ushr 4
+        0x83 -> io[0x80].toInt() and 0x0F
+        0x8A -> {
+            val b = io[0x80].toInt() and 0xFF
+            ((b shl 4) or (b ushr 4)) and 0xFF
+        }
         else -> io[r].toInt() and 0xFF
     }
 
     private fun ioWrite(r: Int, vIn: Int) {
         var v = vIn and 0xFF
         when (r) {
-            R_BANK -> if (v < numBanks) bank = v
+            R_BANK -> if (v < numBanks) {
+                bank = v
+                cpu.bankOff = bankOffset(v)
+            }
             R_PBDATA -> {
                 portb = v
                 i2cLines((v ushr 1) and 1, v and 1)
@@ -682,9 +714,17 @@ class T7ColorCore private constructor(
         if (r == 0x60 || r == 0x62) dacWrite()
         if (r == R_TIMBASE || r == R_TIMCTL || r == R_CLKCTL) {
             recalcClocks()
-            if (cpuDiv == 0 && ((io[R_WAKEFL].toInt() and io[R_WAKEEN].toInt()) != 0)) {
-                io[R_CLKCTL] = ((io[R_CLKCTL].toInt() and 0xF8) or 2).toByte()
-                cpuDiv = 8
+            if (cpuDiv == 0) {
+                // Keep CPU awake during active button window (prevents firmware missing press/release edges in STOP)
+                val wakeAlreadyPending = ((io[R_WAKEFL].toInt() and io[R_WAKEEN].toInt()) != 0) ||
+                    (portaLastRead != porta) ||
+                    keyActTicks > 0L
+                if (wakeAlreadyPending) {
+                    io[R_CLKCTL] = ((io[R_CLKCTL].toInt() and 0xF8) or 2).toByte()
+                    cpuDiv = 8
+                } else {
+                    cpuBudget = 0
+                }
             }
         }
     }
@@ -692,40 +732,27 @@ class T7ColorCore private constructor(
     override fun read(addr: Int): Int {
         val a = addr and 0xFFFF
         return when {
-            a < 0x1000 -> {
-                var o = a
-                if (o >= 0x600) {
-                    o -= 0x600
-                    if (o >= 0x600) o -= 0x600
-                }
-                ram[o].toInt() and 0xFF
-            }
-            a < 0x3000 -> dram[a and 0x1FF].toInt() and 0xFF
-            a < 0x4000 -> ioRead(a and 0xFF)
-            a < 0xC000 -> {
+            a < 0x0600 -> ram[a].toInt() and 0xFF
+            a in 0x1000 until 0x1200 -> dram[a - 0x1000].toInt() and 0xFF
+            a in 0x3000 until 0x3100 -> ioRead(a - 0x3000)
+            a in 0x4000 until 0xC000 -> {
                 val off = bankOffset(bank) + (a - 0x4000)
                 if (off < rom.size) rom[off].toInt() and 0xFF else 0xFF
             }
-            else -> {
+            a >= 0xC000 -> {
                 val off = staticOff + (a - 0xC000)
                 if (off < rom.size) rom[off].toInt() and 0xFF else 0xFF
             }
+            else -> 0xFF
         }
     }
 
     override fun write(addr: Int, v: Int) {
         val a = addr and 0xFFFF
         when {
-            a < 0x1000 -> {
-                var o = a
-                if (o >= 0x600) {
-                    o -= 0x600
-                    if (o >= 0x600) o -= 0x600
-                }
-                ram[o] = v.toByte()
-            }
-            a < 0x3000 -> dram[a and 0x1FF] = v.toByte()
-            a < 0x4000 -> ioWrite(a and 0xFF, v)
+            a < 0x0600 -> ram[a] = v.toByte()
+            a in 0x1000 until 0x1200 -> dram[a - 0x1000] = v.toByte()
+            a in 0x3000 until 0x3100 -> ioWrite(a - 0x3000, v)
         }
     }
 
@@ -765,6 +792,9 @@ class T7ColorCore private constructor(
 
     private fun hwStep(g: Int) {
         val stepStart = tickNow
+        if (keyActTicks > 0L) {
+            keyActTicks = (keyActTicks - g.toLong()).coerceAtLeast(0L)
+        }
         var t0 = 0
         var t1 = 0
         val fpPeriod = (FCPU / 60L).toInt()
@@ -822,13 +852,19 @@ class T7ColorCore private constructor(
             cpuCtr += g
             cpuBudget += cpuCtr / cpuDiv
             cpuCtr %= cpuDiv
-            while (cpuBudget > 0) {
-                if (isFriends && linkPeer != null) {
+            val checkBump = isFriends && linkPeer != null
+            while (cpuBudget > 0 && cpuDiv > 0) {
+                if (checkBump) {
                     pollFriendsBump(cpu.pc)
                 }
                 val c = cpu.step()
                 cpuBudget -= c
-                used += c.toLong() * cpuDiv.toLong()
+                val div = cpuDiv
+                if (div == 0) {
+                    cpuBudget = 0
+                    break
+                }
+                used += c.toLong() * div.toLong()
                 tickNow = stepStart + if (used < g.toLong()) used else g.toLong()
             }
         }
@@ -939,9 +975,13 @@ class T7ColorCore private constructor(
         dram.fill(0)
         io.fill(0)
         bank = 0
+        cpu.bankOff = bankOffset(0)
         porta = 0xFF
         portaLastRead = 0xFF
         portb = 0xFE
+        prevRawBtnMask = 0
+        btnHoldFrames.fill(0)
+        keyActTicks = 0L
         iflags = 0
         nmiflags = 0
         lcdWDiv8 = 6
@@ -952,6 +992,7 @@ class T7ColorCore private constructor(
         i2cScl = 0; i2cSdaIn = 0; i2cOut = 1; i2cState = I2C_IDLE
         i2cBit = 0; i2cShift = 0; i2cReading = 0; i2cNack = 0; i2cPtr = 0; i2cCount = 0
         sndW = 0; sndR = 0; sndPos = 0
+        sndLp = 0; sndHpX = 0; sndHpY = 0
         resamplePrev = 0; resampleCurr = 0
         tickNow = 0L; sndT = 0L; binEnd = SND_BIN; integ = 0L; dacLevel = 0
         pendingPcm = null
@@ -966,7 +1007,30 @@ class T7ColorCore private constructor(
     }
 
     private fun setButtons(mask: Int) {
-        buttonsMask = mask and 7
+        val raw = mask and 7
+        var effective = 0
+        for (bit in 0 until 3) {
+            val m = 1 shl bit
+            val down = (raw and m) != 0
+            val wasDown = (prevRawBtnMask and m) != 0
+            if (down && !wasDown) {
+                // Guarantee at least 6 frames (~100 ms) press hold so firmware debounce never drops quick taps
+                btnHoldFrames[bit] = 6
+            }
+            if (down) {
+                effective = effective or m
+                if (btnHoldFrames[bit] > 0) btnHoldFrames[bit]--
+            } else if (btnHoldFrames[bit] > 0) {
+                effective = effective or m
+                btnHoldFrames[bit]--
+            }
+        }
+        prevRawBtnMask = raw
+        if (effective != buttonsMask) {
+            // Suppress STOP mode for 1 s around any key press/release so firmware never misses edges
+            keyActTicks = FCPU
+        }
+        buttonsMask = effective
         var pa = 0xFF
         if ((buttonsMask and 1) != 0) pa = pa and 1.inv()
         if ((buttonsMask and 2) != 0) pa = pa and 2.inv()
@@ -984,10 +1048,16 @@ class T7ColorCore private constructor(
         setButtons(btnMask)
         val mult = rtcMult.coerceIn(1, 4)
         var ticks = (FCPU / 60L) * mult.toLong()
+        val deadlineNs = System.nanoTime() + 22_000_000L
+        var checkCountdown = 32
         while (ticks > 0L) {
             val g = idleGran(ticks)
             hwStep(g)
             ticks -= g.toLong()
+            if (--checkCountdown <= 0) {
+                checkCountdown = 32
+                if (System.nanoTime() >= deadlineNs) break
+            }
         }
         renderFrame(outPixels)
         pendingPcm = resampleAudio(OUT_AUDIO_RATE / 60)
@@ -1071,6 +1141,7 @@ class T7ColorCore private constructor(
         inp.readFully(io)
         inp.readFully(eeprom)
         bank = inp.readInt().coerceIn(0, numBanks - 1)
+        cpu.bankOff = bankOffset(bank)
         porta = inp.readInt(); portaLastRead = inp.readInt(); portb = inp.readInt()
         iflags = inp.readInt(); nmiflags = inp.readInt(); lcdWDiv8 = inp.readInt(); lcdH = inp.readInt()
         cpuBudget = inp.readInt()
@@ -1079,6 +1150,8 @@ class T7ColorCore private constructor(
         i2cScl = inp.readInt(); i2cSdaIn = inp.readInt(); i2cOut = inp.readInt(); i2cState = inp.readInt()
         i2cBit = inp.readInt(); i2cShift = inp.readInt(); i2cReading = inp.readInt(); i2cNack = inp.readInt()
         i2cPtr = inp.readInt(); i2cCount = inp.readInt()
+        sndLp = 0; sndHpX = 0; sndHpY = 0
+        prevRawBtnMask = 0; btnHoldFrames.fill(0); keyActTicks = 0L
         recalcClocks()
         true
     }.getOrDefault(false)

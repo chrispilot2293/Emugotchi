@@ -828,5 +828,235 @@ class BrickEmuUnitTest {
         st1.pn512.caTick()
         assertTrue("Peer NFC frame must stay queued while rxWait == 0", st1.link.hasNfcFrame())
     }
+
+    @Test
+    fun v352_audioEngineColorPcmUnclippedHeadroomAndSoftLimiter() {
+        val engine = AudioEngine()
+        // Submit clean 20,000-amplitude Color PCM (previously clipped hard at ±8191!)
+        val input = ShortArray(256) { if (it % 2 == 0) 20_000 else -20_000 }
+        engine.submitPcmSamples(input, 44_100)
+        val out = ShortArray(256)
+        engine.renderMixedChunk(DoubleArray(256), DoubleArray(256), out, 256)
+        val peak = out.maxOf { abs(it.toInt()) }
+        // At 0.85 gain, 20,000 * 0.85 = 17,000 (well above old 8191 hard clip!)
+        assertTrue("Expected unclipped Color PCM peak > 14000, got $peak", peak > 14_000)
+
+        // Submit hot 32,767 peaks -> soft-knee limiter keeps smoothly below ±32767 without wrap
+        val hot = ShortArray(128) { 32_767 }
+        engine.submitPcmSamples(hot, 44_100)
+        val hotOut = ShortArray(128)
+        engine.renderMixedChunk(DoubleArray(128), DoubleArray(128), hotOut, 128)
+        assertTrue(hotOut.all { it > 20_000 && it < 32_767 })
+
+        // Subsequent empty chunk should decay smoothly rather than snapping abruptly to 0 on sample 0
+        val tailOut = ShortArray(64)
+        engine.renderMixedChunk(DoubleArray(64), DoubleArray(64), tailOut, 64)
+        assertTrue("Expected smooth underrun decay on first sample", tailOut[0] > 10_000)
+        assertTrue("Expected tail to decay toward 0", tailOut[63] < tailOut[0] / 4)
+    }
+
+    @Test
+    fun v352_pixFreeRtosNvicSvcPendSvPspAnd512KbSram() {
+        val bus = com.brickemupy.android.cores.capybara.MemoryBus()
+        val periph = com.brickemupy.android.cores.capybara.Peripherals()
+        val cpu = com.brickemupy.android.cores.capybara.CortexM3Cpu()
+
+        // Verify 512 KB SRAM window (0x1800_0000..0x1807_FFFF) required by Tamagotchi Pix
+        val hiSramAddr = 0x1807_FFF0
+        bus.writeU32(hiSramAddr, 0xCAFE_BABE.toInt(), periph, cpu.nvic)
+        assertEquals(0xCAFE_BABE.toInt(), bus.readU32(hiSramAddr, periph, cpu.nvic))
+
+        // Set up vector table in PRAM at 0x0000:
+        // Initial SP = 0x1800_1000, Reset = 0x0101, SVCall (vec 11) = 0x0201, PendSV (vec 14) = 0x0301
+        bus.writeU32(0x00, 0x1800_1000, periph, cpu.nvic)
+        bus.writeU32(0x04, 0x0101, periph, cpu.nvic)
+        bus.writeU32(11 * 4, 0x0201, periph, cpu.nvic)
+        bus.writeU32(14 * 4, 0x0301, periph, cpu.nvic)
+
+        // Program at 0x0100: SVC #0 (0xDF00), NOP (0xBF00)
+        bus.pram.writeU8(0x0100, 0x00)
+        bus.pram.writeU8(0x0101, 0xDF)
+        bus.pram.writeU8(0x0102, 0x00)
+        bus.pram.writeU8(0x0103, 0xBF)
+        // SVCall handler at 0x0200: BX LR (0x4770)
+        bus.pram.writeU8(0x0200, 0x70)
+        bus.pram.writeU8(0x0201, 0x47)
+        // PendSV handler at 0x0300: BX LR (0x4770)
+        bus.pram.writeU8(0x0300, 0x70)
+        bus.pram.writeU8(0x0301, 0x47)
+
+        cpu.reset(bus, periph)
+        // Run in Thread mode using PSP (FreeRTOS task)
+        cpu.regs.psp = 0x1800_2000
+        cpu.regs.control = 2
+        val svcStep = cpu.step(bus, periph)
+        assertTrue("SVC must succeed, got $svcStep", com.brickemupy.android.cores.capybara.StepCode.isOk(svcStep))
+        assertTrue(cpu.nvic.svcPending)
+
+        // Next step enters SVCall handler with EXC_RETURN = 0xFFFF_FFFD (Thread + PSP)
+        cpu.step(bus, periph)
+        assertEquals(0x0200, cpu.regs.pc)
+        assertEquals(0xFFFF_FFFD.toInt(), cpu.regs.lr)
+        assertTrue(cpu.regs.isHandlerMode)
+
+        // BX LR + EXC_RETURN restores Thread mode + PSP cleanly
+        cpu.step(bus, periph)
+        cpu.step(bus, periph)
+        assertFalse(cpu.regs.isHandlerMode)
+        assertTrue(cpu.regs.usePsp())
+        assertEquals(0x0102, cpu.regs.pc)
+
+        // PendSV triggered via ICSR (0xE000_ED04 bit 28) is masked by BASEPRI when priority >= basepri
+        cpu.nvic.writeReg(0xE000_ED20.toInt(), 0x00F0_0000) // SHPR3: PendSV prio = 0xF0
+        cpu.nvic.writeReg(0xE000_ED04.toInt(), 1 shl 28)    // PENDSVSET
+        cpu.regs.basepri = 0x80                             // masks 0xF0
+        cpu.step(bus, periph)                               // executes NOP at 0x0102 (PendSV masked!)
+        assertEquals(0x0104, cpu.regs.pc)
+        assertTrue(cpu.nvic.pendsvPending)
+
+        // Clear BASEPRI -> PendSV fires immediately
+        cpu.regs.basepri = 0
+        cpu.nvic.enAttente = true
+        cpu.step(bus, periph)
+        assertEquals(0x0300, cpu.regs.pc)
+        assertFalse(cpu.nvic.pendsvPending)
+    }
+
+    @Test
+    fun v352_fourU_no0x300392OverrideAndNoNfcIrqStorm() {
+        val st = com.brickemupy.android.cores.s1c33.S1C33State(com.brickemupy.android.cores.s1c33.S1C33Devices.FOUR_U_PLUS)
+        val periph = com.brickemupy.android.cores.s1c33.S1C33Periph(st)
+
+        // Verify 0x300392 is NOT artificially overridden to 0x20 (which caused random 4U freezes!)
+        st.ioram[0x392] = 0x00
+        assertEquals(0x00, periph.read8(0x300392))
+        st.ioram[0x392] = 0x5A
+        assertEquals(0x5A, periph.read8(0x300392))
+
+        // Verify PN512 caTick()/rfNetPoll() does NOT spam onFieldEdge while waiting for rxWait
+        var edgeCount = 0
+        st.pn512.onFieldEdge = { edgeCount++ }
+        st.link.enqueueNfcFrame(byteArrayOf(0x06, 0x00, 0x01, 0x02))
+        st.pn512.rxWait = 0
+        repeat(50) { st.pn512.caTick() }
+        assertEquals("caTick/rfNetPoll must never spam field edge IRQs while rxWait == 0", 0, edgeCount)
+
+        // When rxWait == 1, direct rfDeliver stages the peer frame (4 bytes + 2 CRC) into PN512 air buffer cleanly
+        st.pn512.rxWait = 1
+        st.pn512.rfDeliver(byteArrayOf(0x06, 0x00, 0x01, 0x02))
+        assertEquals(0, st.pn512.rxWait)
+        assertEquals(6, st.pn512.airN)
+        assertEquals(1, st.pn512.rfRcvd)
+    }
+
+    @Test
+    fun v352_plusColorToIdAndIdlGpioIrBridge() {
+        val stIdl = com.brickemupy.android.cores.s1c33.S1C33State(com.brickemupy.android.cores.s1c33.S1C33Devices.IDL)
+        val periphIdl = com.brickemupy.android.cores.s1c33.S1C33Periph(stIdl)
+
+        // Incoming Plus Color GPIO-IR mark pulls BOTH P0.4 (0x10) and P0.5 (0x20) low on iD L
+        stIdl.ioram[0x380] = 0xFF.toByte()
+        stIdl.irgRxMarking = 1
+        val p0 = periphIdl.read8(0x300380)
+        assertEquals(0, p0 and 0x10)
+        assertEquals(0, p0 and 0x20)
+
+        // Outgoing iD L IR_CTL (0x300B13) carrier pulse (ON -> cycles -> OFF) emits a GPIO-IR mark event for Plus Color
+        stIdl.irgTxEvents = 0
+        periphIdl.write8(0x300B13, 0x80)
+        stIdl.cycles += 2000L
+        periphIdl.write8(0x300B13, 0x00)
+        assertTrue("IR_CTL carrier pulse should emit GPIO-IR mark event", stIdl.irgTxEvents > 0)
+    }
+
+    @Test
+    fun v352_t7StrictMemoryMapButtonHoldLatchAndStopSuppression() {
+        // Build a minimal valid 128 KiB Tama-Go ROM with reset vector 0xC000 -> JMP 0xC000
+        val rom = ByteArray(4 * 0x8000) { 0xEA.toByte() } // NOPs
+        rom[0x0000] = 0x4C.toByte() // JMP $C000
+        rom[0x0001] = 0x00.toByte()
+        rom[0x0002] = 0xC0.toByte()
+        rom[0x3FFC] = 0x00.toByte() // Reset vector lo
+        rom[0x3FFD] = 0xC0.toByte() // Reset vector hi
+        val core = com.brickemupy.android.cores.t7.T7ColorCore.createFromBytes("tamago", rom)!!
+
+        // Strict memory map: unmapped $3100 must read 0xFF and NOT alias to $3000 (R_BANK)
+        core.write(0x3000, 0x01)
+        assertEquals(1, core.bank)
+        core.write(0x3100, 0x02) // out-of-range write must be ignored!
+        assertEquals(1, core.bank)
+        assertEquals(0xFF, core.read(0x3100))
+
+        // Nibble helper ($3080 -> $3082 hi, $3083 lo, $308A swap)
+        core.write(0x3080, 0xA5)
+        assertEquals(0x0A, core.read(0x3082))
+        assertEquals(0x05, core.read(0x3083))
+        assertEquals(0x5A, core.read(0x308A))
+
+        // Button debounce minimum-hold latch: a single 1-frame tap stays asserted across subsequent frames
+        val fb = IntArray(core.panelWidth * core.panelHeight)
+        core.stepFrame(btnMask = 1, rtcMult = 1, stayAwake = false, wallRelSec = 0.0, outPixels = fb)
+        assertEquals(0xFE, core.read(0x3012)) // bit 0 low (A pressed)
+        // Release on frame 2 -> hold latch keeps A pressed so firmware debounce catches it!
+        core.stepFrame(btnMask = 0, rtcMult = 1, stayAwake = false, wallRelSec = 0.016, outPixels = fb)
+        assertEquals(0xFE, core.read(0x3012))
+        // During active key window, STOP write (R_CLKCTL = 7) keeps CPU awake instead of halting
+        core.write(0x3001, 0x07)
+        assertNotEquals(0x07, core.read(0x3001) and 0x07)
+    }
+
+    @Test
+    fun v352_smartUnspExtendedOpCycles() {
+        val mem = IntArray(0x1000)
+        // 0x0100: 0xFF80 (EXTOP), 0x0009 (Ext Register ADD R8 += R9 -> aluop=0, ra=8, rb=9)
+        // 0x0102: 0xE040 (Exxx bitop TST R0, #0)
+        // 0x0103: 0xF165 (NOP)
+        mem[0x0100] = 0xFF80
+        mem[0x0101] = 0x0109 // bit8=1 -> ra=8, rb=9, (ximm & 0x01F0)>>4 = 0x10
+        mem[0x0102] = 0xE040
+        mem[0x0103] = 0xF165
+        val cpu = com.brickemupy.android.cores.smart.UnspCpu(
+            busRead = { a -> if (a in mem.indices) mem[a] else 0 },
+            busWrite = { a, v -> if (a in mem.indices) mem[a] = v and 0xFFFF },
+            vecRead = { 0x0100 }
+        )
+        cpu.reset()
+        cpu.speedPercent = 100
+        cpu.r[8] = 10
+        cpu.r[9] = 32
+        val ran = cpu.run(6) // 4 cycles for EXTOP + 3 cycles for Exxx bitop -> finishes after 2 ops
+        assertEquals(42, cpu.r[8])
+        assertTrue("Extended ops must consume real cycles (got $ran)", ran >= 7)
+        assertEquals("PC must advance cleanly past EXTOP + Exxx without infinite 0-cycle spinning", 0x0103, cpu.lpc())
+    }
+
+    @Test
+    fun v352_paradisePramCountdownFastForwardAndFastXipReadU32() {
+        val bus = com.brickemupy.android.cores.capybara.MemoryBus()
+        val periph = com.brickemupy.android.cores.capybara.Peripherals()
+        val cpu = com.brickemupy.android.cores.capybara.CortexM3Cpu()
+
+        // Place Paradise PRAM countdown loop at 0x0100: SUBS r0,#1 (40 1E); NOP (00 BF); BPL -4 (FC D5)
+        val seq = byteArrayOf(0x40, 0x1E, 0x00, 0xBF.toByte(), 0xFC.toByte(), 0xD5.toByte())
+        for (i in seq.indices) bus.pram.writeU8(0x0100 + i, seq[i].toInt() and 0xFF)
+        cpu.nvic.enAttente = false
+        cpu.regs.pc = 0x0100
+        cpu.regs.r[0] = 100
+        val startCycles = cpu.cycles
+        val steps = cpu.stepCountdown(bus, periph, 1000)
+        assertTrue("stepCountdown should fast-forward iterations (got $steps)", steps >= 300)
+        assertEquals(0, cpu.regs.r[0])
+        assertTrue(cpu.cycles - startCycles >= 400L)
+
+        // Verify direct XIP & Flash 32-bit LE reads match byte storage
+        periph.xip.base = 0x1000
+        bus.flash.data[0x1004] = 0x78
+        bus.flash.data[0x1005] = 0x56
+        bus.flash.data[0x1006] = 0x34
+        bus.flash.data[0x1007] = 0x12
+        assertEquals(0x1234_5678, bus.readU32(0x1000_0004, periph, cpu.nvic))
+        assertEquals(0x1234_5678, bus.readU32(0x6000_1004, periph, cpu.nvic))
+    }
 }
+
 

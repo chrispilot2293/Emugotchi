@@ -61,6 +61,9 @@ class CapybaraColorCore private constructor(
 
     private fun finishInit(savPath: String?) {
         periph.fuses.deviceKey = loadReport.resolvedKey
+        if (loadReport.xipBase != 0) {
+            periph.xip.base = loadReport.xipBase
+        }
         bus.flash.freezeReference()
 
         if (isPix) {
@@ -107,6 +110,9 @@ class CapybaraColorCore private constructor(
     }
 
     override fun reset() {
+        if (loadReport.xipBase != 0) {
+            periph.xip.base = loadReport.xipBase
+        }
         cpu.reset(bus, periph)
         periph.uart.reinitialiser()
         periph.timers.buzzerRegs.fill(0)
@@ -518,20 +524,32 @@ class CapybaraColorCore private constructor(
 
     private fun runChunk(): Int {
         actualiserAttenteTe()
+        val pb = bus.pixBoard
+        val te = attenteTe
         var executed = 0
         while (executed < INSTRUCTIONS_PER_CHUNK) {
             if (periph.snsys.reveilDemande && reveilMateriel()) {
                 executed++
                 continue
             }
-            if (attentePossible()) {
+            val pc = cpu.regs.pc
+            // Fast-forward Paradise PRAM busy-wait countdown loops (SUBS r0,#1; NOP; BPL -4) in O(1)
+            if (pc in 1 until MemoryMap.PRAM_SIZE) {
+                val cdSteps = cpu.stepCountdown(bus, periph, INSTRUCTIONS_PER_CHUNK - executed)
+                if (cdSteps > 0) {
+                    executed += cdSteps
+                    continue
+                }
+            }
+            if (periph.snsys.powerDownRequested || periph.pmu.deepSleepActive || veilleWfiVu >= 0 ||
+                (te != null && te.boucle(pc) >= 0)
+            ) {
                 val skipped = sauterUneAttente()
                 if (skipped != 0) {
                     executed += 16
                     continue
                 }
             }
-            val pb = bus.pixBoard
             if (pb != null && (cpu.cycles and 0x3FFL) < 8L) {
                 pb.tick(cpu.cycles)
             }

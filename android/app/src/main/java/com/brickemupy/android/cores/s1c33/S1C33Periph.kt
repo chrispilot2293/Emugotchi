@@ -253,17 +253,34 @@ class S1C33Periph(private val s: S1C33State) {
         irRaise(4)
     }
 
+    // Track IR_CTL carrier gating / UART burst bridging for iD/iDL -> Plus Color compatibility
+    private var irCarrierStartCyc: Long = 0L
+    private var irCarrierActive: Boolean = false
+    private var irCarrierHadUartByte: Boolean = false
+
     private fun irTxByte(byte: Int) {
         s.irTxSymbols++
+        irCarrierHadUartByte = true
         if (s.dev.nfcPn512) {
             s.pn512.hostByte(byte)
         } else {
             val peer = s.linkPeer
             if (peer != null) {
                 val mclk = s.activeMclkHz()
-                s.link.txByteUs = (irByteCycles() * 1_000_000.0 / mclk).toInt()
+                val byteCyc = irByteCycles()
+                s.link.txByteUs = (byteCyc * 1_000_000.0 / mclk).toInt()
                 s.link.bytesTx++
                 peer.receiveIrBytes(byteArrayOf(byte.toByte()))
+                // If an iD/iDL sends a high-rate UART burst train in TMGC+C mode, mirror its optical
+                // envelope into irgTxBurst so a linked Plus Color / Hexagontchi demodulator sees it.
+                if (s.dev.supportsGpioIr && !s.dev.irGpio) {
+                    if (s.irgTxBurst == 0) {
+                        s.irgTxBurst = 1
+                        s.irgTxStart = s.cycles
+                        s.irActiveAt = s.emuSecs
+                    }
+                    s.irgTxLastEdge = s.cycles + (byteCyc ushr 1).coerceAtLeast(1L)
+                }
             }
         }
         setIob(irStat, iob(irStat) and 0x20.inv())
@@ -405,6 +422,19 @@ class S1C33Periph(private val s: S1C33State) {
                 if (onNow != onBefore) {
                     s.irEdges++
                     s.irLastEdgeCyc = s.cycles
+                    if (s.dev.supportsGpioIr && !s.dev.irGpio) {
+                        if (onNow) {
+                            irCarrierActive = true
+                            irCarrierStartCyc = s.cycles
+                            irCarrierHadUartByte = false
+                        } else if (irCarrierActive) {
+                            irCarrierActive = false
+                            // Direct carrier-gated pulse (no UART byte sent): forward mark to linked +C
+                            if (!irCarrierHadUartByte && s.cycles > irCarrierStartCyc) {
+                                emitGpioIrMark(irCarrierStartCyc, s.cycles)
+                            }
+                        }
+                    }
                 }
             }
             if (a == irData0) irTxByte(v)
@@ -458,18 +488,17 @@ class S1C33Periph(private val s: S1C33State) {
         if (a == 0x300380) {
             val p06 = if (s.debugStrap == s.dev.debugStrapHigh) 0x40 else 0x00
             var v = (0x07 or p06) and (s.btnMask and 7).inv()
-            if (s.dev.irGpio || s.dev.supportsGpioIr) {
+            if (s.dev.irGpio) {
                 val rb = 1 shl s.dev.irGpioRxBit
                 v = v or rb
                 if (s.irgRxMarking != 0) v = v and rb.inv()
+            } else if (s.dev.supportsGpioIr) {
+                // iD / iD L poll P0.4 (0x10) for IR light on STAND BY and P0.5 (0x20) in +C mode
+                val mask = (1 shl 4) or (1 shl s.dev.irGpioRxBit)
+                v = v or mask
+                if (s.irgRxMarking != 0) v = v and mask.inv()
             }
             return v and 0xFF
-        }
-        if (s.dev.nfcPn512 && a == 0x300392) {
-            val v = iob(a)
-            val irqActive = ((s.pn512.reg[S1C33Pn512.R_DIVIRQ].toInt() and
-                s.pn512.reg[S1C33Pn512.R_DIVIEN].toInt() and 0x03) != 0)
-            return ((v and 0x10.inv()) or (if (irqActive) 0 else 0x10)) and 0xFF
         }
         if (a == irRxData) {
             val v = iob(a)
@@ -863,34 +892,40 @@ class S1C33Periph(private val s: S1C33State) {
         return (us * mclk / 1e6).toLong()
     }
 
-    private fun irgTick() {
+    private fun emitGpioIrMark(startCyc: Long, endCyc: Long) {
         val mclk = s.activeMclkHz()
+        val markc = (endCyc - startCyc).coerceAtLeast(0L)
+        val hasPrev = s.irgTxPrevEnd != 0L
+        val markUs = ((markc.toDouble() * 1e6 / mclk).toLong()).coerceIn(0L, 65535L).toInt()
+        val gapUs = if (hasPrev) {
+            val gapc = (startCyc - s.irgTxPrevEnd).coerceAtLeast(0L)
+            ((gapc.toDouble() * 1e6 / mclk).toLong()).coerceIn(0L, 65535L).toInt()
+        } else {
+            65535
+        }
+        s.irgTxPrevEnd = endCyc
+        s.irgTxEvents++
+        s.irActiveAt = s.emuSecs
+        val peer = s.linkPeer
+        if (peer != null) {
+            s.link.txByteUs = markUs
+            val pkt = byteArrayOf(
+                gapUs.toByte(),
+                (gapUs ushr 8).toByte(),
+                markUs.toByte(),
+                (markUs ushr 8).toByte()
+            )
+            s.link.bytesTx += 4L
+            peer.receiveGpioIrBytes(pkt)
+        }
+    }
+
+    private fun irgTick() {
         if (s.irgTxBurst != 0 && (s.cycles - s.irgTxLastEdge) > irgUs2Cyc(IRG_CLOSE_US)) {
-            val markc = s.irgTxLastEdge - s.irgTxStart
-            val hasPrev = s.irgTxPrevEnd != 0L
-            val markUs = ((markc.toDouble() * 1e6 / mclk).toLong()).coerceIn(0L, 65535L).toInt()
-            val gapUs = if (hasPrev) {
-                val gapc = s.irgTxStart - s.irgTxPrevEnd
-                ((gapc.toDouble() * 1e6 / mclk).toLong()).coerceIn(0L, 65535L).toInt()
-            } else {
-                65535
-            }
-            s.irgTxPrevEnd = s.irgTxLastEdge
+            val startCyc = s.irgTxStart
+            val endCyc = s.irgTxLastEdge
             s.irgTxBurst = 0
-            s.irgTxEvents++
-            s.irActiveAt = s.emuSecs
-            val peer = s.linkPeer
-            if (peer != null) {
-                s.link.txByteUs = markUs
-                val pkt = byteArrayOf(
-                    gapUs.toByte(),
-                    (gapUs ushr 8).toByte(),
-                    markUs.toByte(),
-                    (markUs ushr 8).toByte()
-                )
-                s.link.bytesTx += 4L
-                peer.receiveGpioIrBytes(pkt)
-            }
+            emitGpioIrMark(startCyc, endCyc)
         }
 
         while (s.irgRxHave == 0 && s.link.irgRxPending()) {
@@ -913,6 +948,10 @@ class S1C33Periph(private val s: S1C33State) {
                 s.irgRxMarking = 1
                 s.irActiveAt = s.emuSecs
                 s.irgRxEvents++
+                // Wake iD / iD L STAND BY IR light-detect interrupt (vector 68) on incoming +C marks
+                if (s.dev.supportsGpioIr && !s.dev.irGpio) {
+                    setIob(0x300287, iob(0x300287) or 0x08)
+                }
             }
             if (s.irgRxMarking != 0 && s.cycles >= s.irgRxUntil) {
                 s.irgRxMarking = 0

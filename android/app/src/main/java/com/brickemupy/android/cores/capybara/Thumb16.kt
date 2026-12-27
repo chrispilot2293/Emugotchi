@@ -42,8 +42,7 @@ object Thumb16 {
                         val rd = (w ushr 8) and 0x7
                         val imm = (w and 0xFF) shl 2
                         val addr = ((regs.pc + 2) and -4) + imm
-                        val value = bus.readU32(addr, periph, nvic)
-                        regs.setReg(rd, value)
+                        regs.r[rd] = bus.readU32(addr, periph, nvic)
                         2
                     }
                 }
@@ -58,9 +57,9 @@ object Thumb16 {
                 val imm = (w and 0xFF) shl 2
                 val addr = regs.getSp() + imm
                 if (isLdr) {
-                    regs.setReg(rd, bus.readU32(addr, periph, nvic))
+                    regs.r[rd] = bus.readU32(addr, periph, nvic)
                 } else {
-                    bus.writeU32(addr, regs.getReg(rd), periph, nvic)
+                    bus.writeU32(addr, regs.r[rd], periph, nvic)
                 }
                 2
             }
@@ -70,7 +69,7 @@ object Thumb16 {
                 val rd = (w ushr 8) and 0x7
                 val imm = (w and 0xFF) shl 2
                 val base = if (isSp) regs.getSp() else ((regs.pc + 2) and -4)
-                regs.setReg(rd, base + imm)
+                regs.r[rd] = base + imm
                 1
             }
             0xB -> {
@@ -89,8 +88,14 @@ object Thumb16 {
             }
             0xC -> execLdmStm(w, regs, bus, periph, nvic)
             0xD -> {
-                // Conditional branch: 1101 cond imm8
+                // Conditional branch / SVC: 1101 cond imm8
                 val cond = (w ushr 8) and 0xF
+                if (cond == 0xF) {
+                    // SVC: synchronous exception taken before the next instruction (Pix FreeRTOS)
+                    nvic.svcPending = true
+                    nvic.enAttente = true
+                    return 1
+                }
                 if (cond >= 0xE) {
                     return StepCode.undefined(w)
                 }
@@ -125,7 +130,7 @@ object Thumb16 {
         val imm5 = (w ushr 6) and 0x1F
         val rm = (w ushr 3) and 0x7
         val rd = w and 0x7
-        val rmVal = regs.getReg(rm)
+        val rmVal = regs.r[rm]
 
         val res = when (op) {
             0 -> {
@@ -154,7 +159,7 @@ object Thumb16 {
                 }
             }
         }
-        regs.setReg(rd, res)
+        regs.r[rd] = res
         regs.setNz(res)
         return 1
     }
@@ -168,12 +173,12 @@ object Thumb16 {
         when (op) {
             0 -> {
                 // MOVS rd, #imm8
-                regs.setReg(rd, imm8)
+                regs.r[rd] = imm8
                 regs.setNz(imm8)
             }
             1 -> {
                 // CMP rn, #imm8
-                val rnVal = regs.getReg(rd)
+                val rnVal = regs.r[rd]
                 val res = rnVal - imm8
                 val borrow = (rnVal.toLong() and 0xFFFF_FFFFL) < imm8L
                 regs.setNz(res)
@@ -182,20 +187,20 @@ object Thumb16 {
             }
             2 -> {
                 // ADDS rd, #imm8
-                val rdVal = regs.getReg(rd)
+                val rdVal = regs.r[rd]
                 val sum = (rdVal.toLong() and 0xFFFF_FFFFL) + imm8L
                 val res = sum.toInt()
-                regs.setReg(rd, res)
+                regs.r[rd] = res
                 regs.setNz(res)
                 regs.setFlagC((sum ushr 32) != 0L)
                 regs.setFlagV((((rdVal xor imm8).inv() and (rdVal xor res)) < 0))
             }
             3 -> {
                 // SUBS rd, #imm8
-                val rdVal = regs.getReg(rd)
+                val rdVal = regs.r[rd]
                 val res = rdVal - imm8
                 val borrow = (rdVal.toLong() and 0xFFFF_FFFFL) < imm8L
-                regs.setReg(rd, res)
+                regs.r[rd] = res
                 regs.setNz(res)
                 regs.setFlagC(!borrow)
                 regs.setFlagV((((rdVal xor imm8) and (rdVal xor res)) < 0))
@@ -209,25 +214,25 @@ object Thumb16 {
         val isImm = (w and 0x0400) != 0
         val rn = (w ushr 3) and 0x7
         val rd = w and 0x7
-        val val1 = regs.getReg(rn)
+        val val1 = regs.r[rn]
         val val2 = if (isImm) {
             (w ushr 6) and 0x7
         } else {
-            regs.getReg((w ushr 6) and 0x7)
+            regs.r[(w ushr 6) and 0x7]
         }
 
         val v1L = val1.toLong() and 0xFFFF_FFFFL
         val v2L = val2.toLong() and 0xFFFF_FFFFL
         if (isSub) {
             val res = val1 - val2
-            regs.setReg(rd, res)
+            regs.r[rd] = res
             regs.setNz(res)
             regs.setFlagC(v1L >= v2L)
             regs.setFlagV((((val1 xor val2) and (val1 xor res)) < 0))
         } else {
             val sum = v1L + v2L
             val res = sum.toInt()
-            regs.setReg(rd, res)
+            regs.r[rd] = res
             regs.setNz(res)
             regs.setFlagC((sum ushr 32) != 0L)
             regs.setFlagV((((val1 xor val2).inv() and (val1 xor res)) < 0))
@@ -239,8 +244,8 @@ object Thumb16 {
         val op = (w ushr 6) and 0xF
         val rm = (w ushr 3) and 0x7
         val rdn = w and 0x7
-        val valM = regs.getReg(rm)
-        val valDn = regs.getReg(rdn)
+        val valM = regs.r[rm]
+        val valDn = regs.r[rdn]
         val carryIn = regs.flagC()
 
         var cOut = carryIn
@@ -316,7 +321,7 @@ object Thumb16 {
         }
 
         if (writesBack) {
-            regs.setReg(rdn, res)
+            regs.r[rdn] = res
         }
         regs.setNz(res)
         regs.setFlagC(cOut)
@@ -372,17 +377,17 @@ object Thumb16 {
         val rm = (w ushr 6) and 0x7
         val rn = (w ushr 3) and 0x7
         val rd = w and 0x7
-        val addr = regs.getReg(rn) + regs.getReg(rm)
+        val addr = regs.r[rn] + regs.r[rm]
 
         when (op) {
-            0 -> bus.writeU32(addr, regs.getReg(rd), periph, nvic) // STR
-            1 -> bus.writeU16(addr, regs.getReg(rd) and 0xFFFF, periph, nvic) // STRH
-            2 -> bus.writeU8(addr, regs.getReg(rd) and 0xFF, periph, nvic) // STRB
-            3 -> regs.setReg(rd, bus.readU8(addr, periph, nvic).toByte().toInt()) // LDRSB
-            4 -> regs.setReg(rd, bus.readU32(addr, periph, nvic)) // LDR
-            5 -> regs.setReg(rd, bus.readU16(addr, periph, nvic)) // LDRH
-            6 -> regs.setReg(rd, bus.readU8(addr, periph, nvic)) // LDRB
-            7 -> regs.setReg(rd, bus.readU16(addr, periph, nvic).toShort().toInt()) // LDRSH
+            0 -> bus.writeU32(addr, regs.r[rd], periph, nvic) // STR
+            1 -> bus.writeU16(addr, regs.r[rd] and 0xFFFF, periph, nvic) // STRH
+            2 -> bus.writeU8(addr, regs.r[rd] and 0xFF, periph, nvic) // STRB
+            3 -> regs.r[rd] = bus.readU8(addr, periph, nvic).toByte().toInt() // LDRSB
+            4 -> regs.r[rd] = bus.readU32(addr, periph, nvic) // LDR
+            5 -> regs.r[rd] = bus.readU16(addr, periph, nvic) // LDRH
+            6 -> regs.r[rd] = bus.readU8(addr, periph, nvic) // LDRB
+            7 -> regs.r[rd] = bus.readU16(addr, periph, nvic).toShort().toInt() // LDRSH
         }
         return 2
     }
@@ -400,18 +405,18 @@ object Thumb16 {
         val rn = (w ushr 3) and 0x7
         val rd = w and 0x7
         val imm = if (isByte) imm5 else (imm5 shl 2)
-        val addr = regs.getReg(rn) + imm
+        val addr = regs.r[rn] + imm
 
         if (isByte) {
             if (isLdr) {
-                regs.setReg(rd, bus.readU8(addr, periph, nvic))
+                regs.r[rd] = bus.readU8(addr, periph, nvic)
             } else {
-                bus.writeU8(addr, regs.getReg(rd) and 0xFF, periph, nvic)
+                bus.writeU8(addr, regs.r[rd] and 0xFF, periph, nvic)
             }
         } else if (isLdr) {
-            regs.setReg(rd, bus.readU32(addr, periph, nvic))
+            regs.r[rd] = bus.readU32(addr, periph, nvic)
         } else {
-            bus.writeU32(addr, regs.getReg(rd), periph, nvic)
+            bus.writeU32(addr, regs.r[rd], periph, nvic)
         }
         return 2
     }
@@ -427,12 +432,12 @@ object Thumb16 {
         val imm5 = ((w ushr 6) and 0x1F) shl 1
         val rn = (w ushr 3) and 0x7
         val rd = w and 0x7
-        val addr = regs.getReg(rn) + imm5
+        val addr = regs.r[rn] + imm5
 
         if (isLdr) {
-            regs.setReg(rd, bus.readU16(addr, periph, nvic))
+            regs.r[rd] = bus.readU16(addr, periph, nvic)
         } else {
-            bus.writeU16(addr, regs.getReg(rd) and 0xFFFF, periph, nvic)
+            bus.writeU16(addr, regs.r[rd] and 0xFFFF, periph, nvic)
         }
         return 2
     }
@@ -460,7 +465,7 @@ object Thumb16 {
             val imm5 = (w ushr 3) and 0x1F
             val rn = w and 0x7
             val imm = (i shl 6) or (imm5 shl 1)
-            val value = regs.getReg(rn)
+            val value = regs.r[rn]
             if ((isCbnz && value != 0) || (!isCbnz && value == 0)) {
                 regs.pc = regs.pc + 2 + imm
                 return 2
@@ -473,14 +478,14 @@ object Thumb16 {
             val op = (w ushr 6) and 3
             val rm = (w ushr 3) and 7
             val rd = w and 7
-            val rmVal = regs.getReg(rm)
+            val rmVal = regs.r[rm]
             val res = when (op) {
                 0 -> rmVal.toShort().toInt()
                 1 -> rmVal.toByte().toInt()
                 2 -> rmVal and 0xFFFF
                 else -> rmVal and 0xFF
             }
-            regs.setReg(rd, res)
+            regs.r[rd] = res
             return 1
         }
 
@@ -489,14 +494,14 @@ object Thumb16 {
             val op = (w ushr 6) and 3
             val rm = (w ushr 3) and 7
             val rd = w and 7
-            val rmVal = regs.getReg(rm)
+            val rmVal = regs.r[rm]
             val res = when (op) {
                 0 -> Integer.reverseBytes(rmVal)
                 1 -> ((rmVal and 0x00FF_00FF) shl 8) or ((rmVal and 0xFF00_FF00.toInt()) ushr 8)
                 3 -> (((rmVal and 0xFF) shl 8) or ((rmVal ushr 8) and 0xFF)).toShort().toInt()
                 else -> return StepCode.undefined(w)
             }
-            regs.setReg(rd, res)
+            regs.r[rd] = res
             return 1
         }
 
@@ -504,6 +509,7 @@ object Thumb16 {
         if ((w and 0xFFE0) == 0xB660) {
             val isDisable = (w and 0x0010) != 0
             regs.primask = if (isDisable) 1 else 0
+            if (!isDisable) nvic.enAttente = true
             return 1
         }
 
@@ -520,7 +526,7 @@ object Thumb16 {
             for (i in 7 downTo 0) {
                 if ((list and (1 shl i)) != 0) {
                     sp -= 4
-                    bus.writeU32(sp, regs.getReg(i), periph, nvic)
+                    bus.writeU32(sp, regs.r[i], periph, nvic)
                 }
             }
             regs.setSp(sp)
@@ -535,7 +541,7 @@ object Thumb16 {
 
             for (i in 0 until 8) {
                 if ((list and (1 shl i)) != 0) {
-                    regs.setReg(i, bus.readU32(sp, periph, nvic))
+                    regs.r[i] = bus.readU32(sp, periph, nvic)
                     sp += 4
                 }
             }
@@ -561,20 +567,20 @@ object Thumb16 {
         val isLdm = (w and 0x0800) != 0
         val rn = (w ushr 8) and 0x7
         val list = w and 0xFF
-        var addr = regs.getReg(rn)
+        var addr = regs.r[rn]
 
         for (i in 0 until 8) {
             if ((list and (1 shl i)) != 0) {
                 if (isLdm) {
-                    regs.setReg(i, bus.readU32(addr, periph, nvic))
+                    regs.r[i] = bus.readU32(addr, periph, nvic)
                 } else {
-                    bus.writeU32(addr, regs.getReg(i), periph, nvic)
+                    bus.writeU32(addr, regs.r[i], periph, nvic)
                 }
                 addr += 4
             }
         }
         if (!isLdm || (list and (1 shl rn)) == 0) {
-            regs.setReg(rn, addr)
+            regs.r[rn] = addr
         }
         return 2
     }

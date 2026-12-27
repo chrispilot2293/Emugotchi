@@ -139,9 +139,12 @@ class SmartColorCore(
     // Misc
     private var spi0T: Long = 0L
     private var halted: Boolean = false
+    private var touchRawMask: Int = 0
+    private val touchHold = IntArray(4)
     private var touchInternal: Int = 0
     private var homePressed: Boolean = false
     private var poweredOff: Boolean = false
+    private var activeTimersMask: Int = 0
 
     // Dirty flash sectors bitmap
     private val dirty = ByteArray(NSECT / 8)
@@ -208,6 +211,7 @@ class SmartColorCore(
             }
             rom = flash.copyOf()
         }
+        cpu.attachFastMemory(ram, flash, flen, flashMask)
 
         // Default wall clock to current local epoch
         val cal = Calendar.getInstance()
@@ -259,7 +263,8 @@ class SmartColorCore(
         val b = if (flashMask != 0) {
             (woff shl 1) and flashMask
         } else {
-            ((woff.toLong() and 0xFFFFFFFFL) * 2L % flen.toLong()).toInt()
+            val raw = woff shl 1
+            if (raw >= 0 && raw < flen) raw else ((woff.toLong() and 0xFFFFFFFFL) * 2L % flen.toLong()).toInt()
         }
         val b1 = if (b + 1 < flen) b + 1 else 0
         return (flash[b].toInt() and 0xFF) or ((flash[b1].toInt() and 0xFF) shl 8)
@@ -282,13 +287,26 @@ class SmartColorCore(
         else -> 0L
     }
 
+    private fun refreshActiveTimersMask() {
+        var m = 0
+        for (n in 0 until 8) {
+            if ((tctl[n] and 0x2000) != 0 && tdiv(n) != 0L) {
+                m = m or (1 shl n)
+            }
+        }
+        activeTimersMask = m
+    }
+
     private fun timersRun() {
         val now = cpu.cycles
         val last = tlast
         tlast = now
         if (now == last) return
-        for (n in 0 until 8) {
-            if ((tctl[n] and 0x2000) == 0) continue
+        var m = activeTimersMask
+        if (m == 0) return
+        while (m != 0) {
+            val n = Integer.numberOfTrailingZeros(m)
+            m = m and (m - 1)
             val dv = tdiv(n)
             if (dv == 0L) continue
             val k = (now * 256L) / dv
@@ -311,7 +329,10 @@ class SmartColorCore(
 
     private fun timerNext(): Long {
         var best = Long.MAX_VALUE
-        for (n in 0 until 8) {
+        var m = activeTimersMask
+        while (m != 0) {
+            val n = Integer.numberOfTrailingZeros(m)
+            m = m and (m - 1)
             if ((tctl[n] and 0x6000) != 0x6000) continue
             val dv = tdiv(n)
             if (dv == 0L) continue
@@ -705,7 +726,11 @@ class SmartColorCore(
                 return
             }
             0x78AB -> { io[0x8AB] = (old and v.inv()).toShort(); return }
-            0x7810 -> { bank = v; return }
+            0x7810 -> {
+                bank = v
+                cpu.bankWordOffset = 0x1F7000 + (bank and 0x3F) * 0x200000
+                return
+            }
             0x7B41 -> { spifcCmd(v); return }
             0x7B45 -> { spifcTx(v); return }
             0x7B46 -> {
@@ -767,6 +792,7 @@ class SmartColorCore(
                 tcnt[n] = tpre[n]
             }
             tctl[n] = (o and 0x8000) or (v and 0x7FFF)
+            refreshActiveTimersMask()
             if (n == 1) toneUpdate()
             return
         }
@@ -852,6 +878,7 @@ class SmartColorCore(
     override fun reset() {
         val savedCyc = cpu.cycles
         val savedTouch = touchInternal
+        val savedTouchRaw = touchRawMask
         val savedHome = homePressed
 
         ram.fill(0)
@@ -859,7 +886,9 @@ class SmartColorCore(
         pal.fill(0)
         spr.fill(0)
         bank = 0
+        cpu.bankWordOffset = 0x1F7000
         tctl.fill(0); tpre.fill(0); tcnt.fill(0)
+        activeTimersMask = 0
         tbctl.fill(0); tbnext.fill(0)
         dmap[0].fill(0); dmap[1].fill(0)
         tftKick = false
@@ -879,11 +908,12 @@ class SmartColorCore(
         cpu.numregs = 16
         cpu.iso = 20
         cpu.vectorbase = 0xFFF0
-        cpu.speedPercent = 84
+        cpu.speedPercent = 88
         cpu.reset()
         cpu.cycles = savedCyc
 
         tlast = savedCyc
+        touchRawMask = savedTouchRaw
         touchInternal = savedTouch
         homePressed = savedHome
         nextVb = savedCyc + VB_CYC
@@ -894,8 +924,33 @@ class SmartColorCore(
     }
 
     override fun setTouchState(touchMask: Int) {
-        // Convert UI bitmask (UL=1, UR=2, LL=4, LR=8) -> internal CTS pad bits (UL=1, UR=2, LR=4, LL=8)
-        touchInternal = (touchMask and 3) or ((touchMask and 4) shl 1) or ((touchMask and 8) ushr 1)
+        touchRawMask = touchMask and 0xF
+        // Also immediately reflect press bits so poweredOff wake & CTS see it on the same frame
+        val combined = touchRawMask or currentHeldTouchBits()
+        touchInternal = (combined and 3) or ((combined and 4) shl 1) or ((combined and 8) ushr 1)
+    }
+
+    private fun currentHeldTouchBits(): Int {
+        var held = 0
+        for (i in 0 until 4) {
+            if (touchHold[i] > 0) held = held or (1 shl i)
+        }
+        return held
+    }
+
+    private fun updateTouchHoldForFrame() {
+        // Upstream core.c: Smart scans CTS pads in turn and misses touches shorter than ~10 frames; hold >= 12 frames.
+        var combined = touchRawMask
+        for (i in 0 until 4) {
+            val bit = 1 shl i
+            if ((touchRawMask and bit) != 0) {
+                touchHold[i] = 12
+            } else if (touchHold[i] > 0) {
+                touchHold[i]--
+                combined = combined or bit
+            }
+        }
+        touchInternal = (combined and 3) or ((combined and 4) shl 1) or ((combined and 8) ushr 1)
     }
 
     override fun stepFrame(
@@ -905,6 +960,7 @@ class SmartColorCore(
         wallRelSec: Double,
         outPixels: IntArray
     ): ByteArray {
+        updateTouchHoldForFrame()
         // Home button: mapped to bit 0 (btnHome) or bit 1 (B fallback)
         val home = (btnMask and 3) != 0
         if (home && !homePressed && (io[0x86F].toInt() and 4) != 0) {
@@ -931,7 +987,9 @@ class SmartColorCore(
             return ByteArray(0)
         }
 
-        cpu.speedPercent = 84
+        // Calibrated with accurate u'nSP 2.0 extended opcode cycle costs for true 1x hardware speed
+        cpu.speedPercent = 88
+        val linked = linkPeer != null
         while (cpu.cycles < end) {
             spuRun()
             timersRun()
@@ -960,7 +1018,23 @@ class SmartColorCore(
                 cpu.cycles = t
                 continue
             }
-            cpu.run(256)
+            // During acoustic sound linking, stay at fine 256-cycle slices; otherwise run up to next event (max 1024 cycles)
+            // so SPI-flash menu transitions avoid redundant per-256-cycle peripheral polling overhead.
+            val slice = if (linked) {
+                256
+            } else {
+                var nextEv = spuNext()
+                if (end < nextEv) nextEv = end
+                if (ctsDone != 0L && ctsDone < nextEv) nextEv = ctsDone
+                if (micNext != 0L && micNext < nextEv) nextEv = micNext
+                val tNext = timerNext()
+                if (tNext < nextEv) nextEv = tNext
+                for (i in 0 until 3) {
+                    if (tbnext[i] != 0L && (tbctl[i] and 0x2000) != 0 && tbnext[i] < nextEv) nextEv = tbnext[i]
+                }
+                (nextEv - cpu.cycles).coerceIn(256L, 1024L).toInt()
+            }
+            cpu.run(slice)
         }
         nextVb += VB_CYC
         vblank()
@@ -969,9 +1043,19 @@ class SmartColorCore(
         return ByteArray(0)
     }
 
+    private fun softLimitSmart(v: Int): Int {
+        // Linear up to ±18000 for crisp, loud OKI ADPCM voices; smooth asymptotic knee up to ±30000 (zero hard clipping)
+        val knee = 18000
+        if (v in -knee..knee) return v
+        val sign = if (v < 0) -1 else 1
+        val excess = (if (v < 0) -v else v) - knee
+        val headroom = 12000
+        val compressed = (excess * headroom) / (excess + headroom)
+        return sign * (knee + compressed)
+    }
+
     private fun resamplePcm() {
         val step = ((70312.5 * 65536.0) / AUDIO_OUT_RATE.toDouble()).toLong()
-        var nonZero = false
         for (i in 0 until AUDIO_SAMPLES_PER_FRAME) {
             var acc = 0
             var cnt = 0
@@ -984,15 +1068,15 @@ class SmartColorCore(
                 }
                 cnt++
             }
-            // Boost Smart's low-headroom GPL SPU output by 4x with clean saturation clamping
-            val sample = if (cnt > 0) ((acc * 4) / cnt).coerceIn(-32767, 32767) else 0
-            if (sample != 0) nonZero = true
+            // Boost Smart's quiet OKI ADPCM / GPL SPU output by 6x with smooth soft-knee limiting (loud + zero clipping)
+            val sample = if (cnt > 0) softLimitSmart((acc * 6) / cnt) else 0
             pcmFrameOut[i] = sample.toShort()
         }
         while (((sndW - sndR) and 8191) > 4096) {
             sndR = (sndR + 1) and 8191
         }
-        hasPcmReady = nonZero
+        // Always emit continuous PCM frames so AudioTrack never underruns or clicks on silent gaps between notes
+        hasPcmReady = true
     }
 
     override fun drainPcmSamples(): Pair<ShortArray, Int>? {
@@ -1147,7 +1231,9 @@ class SmartColorCore(
         for (i in pal.indices) pal[i] = inp.readShort()
         for (i in spr.indices) spr[i] = inp.readShort()
         bank = inp.readInt()
+        cpu.bankWordOffset = 0x1F7000 + (bank and 0x3F) * 0x200000
         for (i in 0 until 8) { tctl[i] = inp.readInt(); tpre[i] = inp.readInt(); tcnt[i] = inp.readInt() }
+        refreshActiveTimersMask()
         tlast = inp.readLong()
         for (i in 0 until 3) { tbctl[i] = inp.readInt(); tbnext[i] = inp.readLong() }
         for (c in 0 until 2) {

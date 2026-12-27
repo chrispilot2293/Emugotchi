@@ -14,13 +14,14 @@ object MemoryMap {
     const val ICACHE_BASE: Int = 0x1000_0000
     const val ICACHE_END: Int = 0x100F_FFFF
     const val SRAM_BASE: Int = 0x1800_0000
-    const val SRAM_END: Int = 0x1801_FFFF
+    const val SRAM_END: Int = 0x1807_FFFF
     const val MAILBOX_BASE: Int = 0x2000_0000
     const val MAILBOX_END: Int = 0x2000_0FFF
     const val FLASH_BASE: Int = 0x6000_0000
     const val FLASH_END: Int = 0x6FFF_FFFF
 
-    const val SRAM_SIZE: Int = 128 * 1024
+    const val PRAM_SIZE: Int = 64 * 1024
+    const val SRAM_SIZE: Int = 512 * 1024
     const val MAILBOX_SIZE: Int = 4 * 1024
     const val PAGE_FLASH: Int = 0x1000
 
@@ -461,6 +462,28 @@ class MemoryBus {
                 ((d[addr + 1].toInt() and 0xFF) shl 8) or
                 ((d[addr + 2].toInt() and 0xFF) shl 16) or
                 ((d[addr + 3].toInt() and 0xFF) shl 24)
+        }
+        if ((addr ushr 20) == 0x100) {
+            val o = periph.xip.flashOffset(addr - MemoryMap.ICACHE_BASE)
+            val d = flash.data
+            if (o >= 0 && o + 3 < d.size) {
+                return (d[o].toInt() and 0xFF) or
+                    ((d[o + 1].toInt() and 0xFF) shl 8) or
+                    ((d[o + 2].toInt() and 0xFF) shl 16) or
+                    ((d[o + 3].toInt() and 0xFF) shl 24)
+            }
+            return 0
+        }
+        if ((addr ushr 28) == 6) {
+            val o = addr - MemoryMap.FLASH_BASE
+            val d = flash.data
+            if (o >= 0 && o + 3 < d.size) {
+                return (d[o].toInt() and 0xFF) or
+                    ((d[o + 1].toInt() and 0xFF) shl 8) or
+                    ((d[o + 2].toInt() and 0xFF) shl 16) or
+                    ((d[o + 3].toInt() and 0xFF) shl 24)
+            }
+            return 0
         }
         if (MemoryMap.isBitbandAlias(addr)) {
             val target = MemoryMap.bitbandTargetByte(addr)

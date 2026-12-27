@@ -82,7 +82,8 @@ class CapybaraAudio {
     private fun localiserLesVoix(sram: ByteArray) {
         val candidates = ArrayList<Int>(16)
         var o = 0
-        val limit = sram.size - 16
+        // Paradise voice table always resides in the original 128 KB SRAM window
+        val limit = minOf(sram.size, 128 * 1024) - 16
         while (o <= limit) {
             val w = (sram[o].toInt() and 0xFF) or
                 ((sram[o + 1].toInt() and 0xFF) shl 8) or
@@ -294,7 +295,7 @@ class CapybaraAudio {
 
     companion object {
         const val SAMPLE_RATE: Int = 44_100
-        private const val SQUARE_AMP: Short = 5900 // ~0.18 full scale matching audio.rs
+        private const val SQUARE_AMP: Short = 9600 // clean headroom with AudioEngine soft-limiter
         private const val MAX_PCM_BUFFER: Int = SAMPLE_RATE * 2
         private const val SON_EN_COURS: Int = 0x1801_4284
         private const val TAILLE_VOIX: Int = 0x34

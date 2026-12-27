@@ -243,11 +243,11 @@ class S1C33ColorCore private constructor(
                     if (pcmEnv < 1.0) pcmEnv = (pcmEnv + rampStep).coerceAtMost(1.0)
                     pcmPhase += phaseInc
                     if (pcmPhase >= 1.0) pcmPhase -= 1.0
-                    val raw = if (pcmPhase < 0.5) 7200.0 else -7200.0
+                    val raw = if (pcmPhase < 0.5) 12000.0 else -12000.0
                     buf[n++] = (raw * pcmEnv).toInt().toShort()
                 } else if (pcmEnv > 0.0) {
                     pcmEnv = (pcmEnv - rampStep).coerceAtLeast(0.0)
-                    val raw = if (pcmPhase < 0.5) 7200.0 else -7200.0
+                    val raw = if (pcmPhase < 0.5) 12000.0 else -12000.0
                     buf[n++] = (raw * pcmEnv).toInt().toShort()
                 } else {
                     buf[n++] = 0
@@ -328,9 +328,16 @@ class S1C33ColorCore private constructor(
             periph.nfcFieldEdge()
             return
         }
-        // Live peer-to-peer NFC RF frame from another S1C33ColorCore
-        state.link.enqueueNfcFrame(data, addCrc = true)
-        periph.nfcFieldEdge()
+        // Live peer-to-peer NFC RF frame from another S1C33ColorCore:
+        // Deliver immediately when PN512 is actively listening (matches tamaemu in-process pn512_rf_deliver);
+        // otherwise queue briefly for the peer's next lockstep slice and fire a single field-edge wake.
+        val pn = state.pn512
+        if (pn.rxWait != 0 && pn.fifoN == 0 && pn.airR >= pn.airN) {
+            pn.rfDeliver(data, data.size)
+        } else {
+            state.link.enqueueNfcFrame(data, addCrc = true)
+            periph.nfcFieldEdge()
+        }
     }
 
     private fun isTamagoHeader(data: ByteArray): Boolean {

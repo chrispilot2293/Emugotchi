@@ -88,14 +88,63 @@ class UnspCpu(
     // Reusable output fields for doBasicAluOps (avoids IntArray/Pair allocations)
     private var aluLres: Int = 0
 
+    // Optional direct fast-path backing arrays for Smart (eliminates virtual bus calls on RAM & SPI flash)
+    private var fastRam: ShortArray? = null
+    private var fastRamWords: Int = 0
+    private var fastFlash: ByteArray? = null
+    private var fastFlen: Int = 0
+    private var fastFlashMask: Int = 0
+    @JvmField var bankWordOffset: Int = 0x1F7000
+
+    fun attachFastMemory(ram: ShortArray, flash: ByteArray, flen: Int, flashMask: Int) {
+        fastRam = ram
+        fastRamWords = ram.size
+        fastFlash = flash
+        fastFlen = flen
+        fastFlashMask = flashMask
+        bankWordOffset = 0x1F7000
+    }
+
     fun lpc(): Int = ((r[REG_SR] and 0x3F) shl 16) or (r[REG_PC] and 0xFFFF)
 
     private fun lregI(reg: Int): Int = ((r[REG_SR] shl 6) and 0x3F0000) or (r[reg] and 0xFFFF)
 
-    private fun read16(addr: Int): Int = bus.read(addr and 0x3FFFFF) and 0xFFFF
+    private fun readFlashWordFast(flash: ByteArray, woff: Int): Int {
+        val fl = fastFlen
+        val mask = fastFlashMask
+        val b = if (mask != 0) {
+            (woff shl 1) and mask
+        } else {
+            val raw = woff shl 1
+            if (raw >= 0 && raw < fl) raw else ((woff.toLong() and 0xFFFFFFFFL) * 2L % fl.toLong()).toInt()
+        }
+        val b1 = if (b + 1 < fl) b + 1 else 0
+        return (flash[b].toInt() and 0xFF) or ((flash[b1].toInt() and 0xFF) shl 8)
+    }
+
+    private fun read16(addr: Int): Int {
+        val a = addr and 0x3FFFFF
+        val flash = fastFlash
+        if (flash != null) {
+            if (a < fastRamWords) return fastRam!![a].toInt() and 0xFFFF
+            if (a >= 0x200000) return readFlashWordFast(flash, a - 0x200000 + bankWordOffset)
+            if (a >= 0x9000) return readFlashWordFast(flash, a - 0x9000)
+            if (a < 0x7000 || a >= 0x8000) return 0
+        }
+        return bus.read(a) and 0xFFFF
+    }
 
     private fun write16(addr: Int, value: Int) {
-        bus.write(addr and 0x3FFFFF, value and 0xFFFF)
+        val a = addr and 0x3FFFFF
+        val ram = fastRam
+        if (ram != null) {
+            if (a < fastRamWords) {
+                ram[a] = value.toShort()
+                return
+            }
+            if (a < 0x7000 || a >= 0x8000) return
+        }
+        bus.write(a, value and 0xFFFF)
     }
 
     private fun addLpc(offset: Int) {
@@ -572,6 +621,7 @@ class UnspCpu(
 
     private fun executeExxxGroup(op: Int) {
         if ((op and 0xF1C8) == 0xE000) {
+            icount -= 3
             val bitop = (op and 0x0030) ushr 4
             val rd = (op and 0x0E00) ushr 9
             val rs = op and 0x0007
@@ -585,6 +635,7 @@ class UnspCpu(
             return
         }
         if ((op and 0xF1C0) == 0xE040) {
+            icount -= 3
             val bitop = (op and 0x0030) ushr 4
             val rd = (op and 0x0E00) ushr 9
             val offset = op and 0x000F
@@ -599,6 +650,7 @@ class UnspCpu(
         if ((op and 0xF1C0) == 0xE180 || (op and 0xF1C0) == 0xE1C0 ||
             (op and 0xF1C8) == 0xE100 || (op and 0xF1C8) == 0xE140
         ) {
+            icount -= 6
             val bitop = (op and 0x0030) ushr 4
             val rd = (op and 0x0E00) ushr 9
             val useImm = (op and 0x0080) != 0
@@ -624,10 +676,12 @@ class UnspCpu(
             return
         }
         if ((op and 0xF180) == 0xE080) {
+            icount -= 2
             badOp++
             return
         }
         if ((op and 0xF188) == 0xE108) {
+            icount -= 3
             val rd = (op and 0x0E00) ushr 9
             val shiftOp = (op and 0x0070) ushr 4
             val rs = op and 0x0007
@@ -655,16 +709,17 @@ class UnspCpu(
             }
             return
         }
+        icount -= 2
         badOp++
     }
 
     private fun executeFxxx000Group(op: Int) {
         if (iso >= 12) {
-            if ((op and 0xFFC0) == 0xFE00) { setDs(op and 0x3F); return }
-            if ((op and 0xF1F8) == 0xF020) { r[op and 7] = getDs(); return }
-            if ((op and 0xF1F8) == 0xF028) { setDs(r[op and 7]); return }
-            if ((op and 0xF1F8) == 0xF030) { r[op and 7] = getFr(); return }
-            if ((op and 0xF1F8) == 0xF038) { setFr(r[op and 7]); return }
+            if ((op and 0xFFC0) == 0xFE00) { icount -= 2; setDs(op and 0x3F); return }
+            if ((op and 0xF1F8) == 0xF020) { icount -= 2; r[op and 7] = getDs(); return }
+            if ((op and 0xF1F8) == 0xF028) { icount -= 2; setDs(r[op and 7]); return }
+            if ((op and 0xF1F8) == 0xF030) { icount -= 2; r[op and 7] = getFr(); return }
+            if ((op and 0xF1F8) == 0xF038) { icount -= 2; setFr(r[op and 7]); return }
         }
         val opa = (op ushr 9) and 7
         val opb = op and 7
@@ -687,6 +742,7 @@ class UnspCpu(
             return
         }
         if ((op and 0xF3C0) == 0xF240 && iso >= 20) {
+            icount -= 7
             val bitop = (op and 0x0030) ushr 4
             val offset = op and 0x000F
             val d = (op and 0x0400) ushr 10
@@ -702,6 +758,7 @@ class UnspCpu(
             }
             return
         }
+        icount -= 2
         badOp++
     }
 
@@ -737,6 +794,7 @@ class UnspCpu(
             r[REG_R3] = (lres and 0xFFFFL).toInt()
             return
         }
+        icount -= 2
         badOp++
     }
 
@@ -798,6 +856,7 @@ class UnspCpu(
     }
 
     private fun executeMuls(rd: Int, rs: Int, size: Int, rdSigned: Boolean) {
+        icount -= 4 + size * 2
         val rdv = r[rd]
         val rsv = r[rs]
         var lres = 0L
@@ -852,6 +911,7 @@ class UnspCpu(
         addLpc(1)
         when ((ximm and 0x01F0) ushr 4) {
             0x00, 0x10 -> {
+                icount -= 4
                 val aluop = (ximm ushr 12) and 15
                 val rb = ximm and 15
                 val ra = ((ximm and 0x0E00) ushr 9) or ((ximm and 0x0100) ushr 5)
@@ -866,6 +926,7 @@ class UnspCpu(
                 var size = (ximm and 0x7000) ushr 12
                 var rx = (ximm and 0x0E00) ushr 9
                 if (size == 0) size = 8
+                icount -= 4 + size * 2
                 if ((ximm and 0x8000) != 0) {
                     while (size-- > 0) {
                         pushReg(r[(rx and 7) + 8], rb)
@@ -879,6 +940,7 @@ class UnspCpu(
                 }
             }
             0x04, 0x14 -> {
+                icount -= 5
                 val imm16 = read16(lpc())
                 addLpc(1)
                 val aluop = (ximm ushr 12) and 15
@@ -890,6 +952,7 @@ class UnspCpu(
                 }
             }
             0x06, 0x16 -> {
+                icount -= 7
                 val imm16 = read16(lpc())
                 addLpc(1)
                 val aluop = (ximm ushr 12) and 15
@@ -901,6 +964,7 @@ class UnspCpu(
                 }
             }
             0x07, 0x17 -> {
+                icount -= 7
                 val imm16 = read16(lpc())
                 addLpc(1)
                 val aluop = (ximm ushr 12) and 15
@@ -911,6 +975,7 @@ class UnspCpu(
                 }
             }
             0x08, 0x09, 0x0A, 0x0B -> {
+                icount -= 6
                 val aluop = (ximm ushr 12) and 15
                 val ry = (ximm and 7) + 8
                 val rx = ((ximm and 0x0E00) ushr 9) + 8
@@ -948,6 +1013,7 @@ class UnspCpu(
                 }
             }
             0x18, 0x19, 0x1A, 0x1B -> {
+                icount -= 4
                 val aluop = (ximm ushr 12) and 15
                 val rx = ((ximm and 0x0E00) ushr 9) + 8
                 val imm6 = ximm and 0x3F
@@ -957,6 +1023,7 @@ class UnspCpu(
                 }
             }
             0x0C, 0x0D, 0x0E, 0x0F -> {
+                icount -= 6
                 val aluop = (ximm ushr 12) and 15
                 val rx = ((ximm and 0x0E00) ushr 9) + 8
                 val imm6 = ximm and 0x3F
@@ -967,6 +1034,7 @@ class UnspCpu(
                 }
             }
             0x1C, 0x1D, 0x1E, 0x1F -> {
+                icount -= 5
                 val aluop = (ximm ushr 12) and 15
                 val rx = ((ximm and 0x0E00) ushr 9) + 8
                 val a6 = ximm and 0x3F
@@ -975,7 +1043,10 @@ class UnspCpu(
                     r[rx] = aluLres and 0xFFFF
                 }
             }
-            else -> badOp++
+            else -> {
+                icount -= 2
+                badOp++
+            }
         }
     }
 

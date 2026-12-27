@@ -276,9 +276,10 @@ class S1C33Pn512(private val s: S1C33State) {
     private fun rfNetPoll() {
         if (s.nfcVPeer != null) return
         if (!s.link.hasNfcFrame()) return
-        // Wake sleeping peer receiver when RF activity arrives, without discarding the frame prematurely
-        onFieldEdge?.invoke()
-        s.link.dropExpiredNfcFrames(maxAgeMs = 300L)
+        // Drop stale frames that missed the live RF receive window so they cannot desync the handshake;
+        // do NOT fire onFieldEdge here on every 256-cycle tick (that caused an infinite IRQ storm freeze!).
+        s.link.dropExpiredNfcFrames(maxAgeMs = 12L)
+        if (!s.link.hasNfcFrame()) return
         if (rxWait == 0 || fifoN != 0 || airR < airN) return
         val len = s.link.dequeueNfcFrame(netRxScratch, netRxCrcScratch)
         if (len > 0) {

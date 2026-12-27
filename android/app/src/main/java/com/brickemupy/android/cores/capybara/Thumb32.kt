@@ -314,9 +314,25 @@ object Thumb32 {
                 in 0..3 -> regs.xpsr = (regs.xpsr and 0x07FF_FFFF) or (value and 0xF800_0000.toInt())
                 8 -> regs.msp = value and -4
                 9 -> regs.psp = value and -4
-                16 -> regs.primask = value and 1
-                17, 18 -> regs.basepri = value and 0xFF
-                19 -> regs.faultmask = value and 1
+                16 -> {
+                    regs.primask = value and 1
+                    if (regs.primask == 0) nvic.enAttente = true
+                }
+                17 -> {
+                    regs.basepri = value and 0xFF
+                    nvic.enAttente = true
+                }
+                18 -> {
+                    val v = value and 0xFF
+                    if (v != 0 && (regs.basepri == 0 || v < regs.basepri)) {
+                        regs.basepri = v
+                    }
+                    nvic.enAttente = true
+                }
+                19 -> {
+                    regs.faultmask = value and 1
+                    nvic.enAttente = true
+                }
                 20 -> regs.control = value and 3
             }
             return 2

@@ -1423,7 +1423,7 @@ class GameRepository(private val context: Context) {
                 instanceFollowRedirects = false
                 connectTimeout = 25_000
                 readTimeout = 45_000
-                setRequestProperty("User-Agent", "Emugotchi/3.5.1 (Android)")
+                setRequestProperty("User-Agent", "Emugotchi/3.5.2 (Android)")
             }
             val code = c.responseCode
             if (code in 300..399) {
@@ -1543,7 +1543,7 @@ class GameRepository(private val context: Context) {
 
                 val metaJson = buildJsonObject {
                     put("app", JsonPrimitive("Emugotchi"))
-                    put("version", JsonPrimitive("3.5.1"))
+                    put("version", JsonPrimitive("3.5.2"))
                     put("exportedAtMs", JsonPrimitive(System.currentTimeMillis()))
                     put("filesCount", JsonPrimitive(count))
                 }.toString()

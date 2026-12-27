@@ -9,19 +9,20 @@
   <img src="docs/screenshots/wearos-clock-sync.png" width="215" alt="Device Clock Sync and Wear OS Watch Companion settings" />
 </p>
 
-## What This Android Fork Adds (v3.5.1)
+## What This Android Fork Adds (v3.5.2)
 
 - **Every Tamagotchi Generation in 100% Pure Kotlin (ART)**:
-  - **NEW Santaclautch Tamagotchi** (`E0C6200` with TamaNest `TNX128` 128 KiB banking & clock sync) and **Tamagotchi TamaOtch** (with shake sensor & clock sync), plus English-patched vintage JP exclusives (**Angel, Umino, Morino, Mothra, Genjintch, TamaOtch, Santaclautch**) and custom-game/patched **P1** (Card Match, Oyajitchi EN Patch, Bill & JP Grave Restored) & **P2 V1/V2** (Slots, EN Patches).
-  - **Tamagotchi M!x** (`S1C33L27` — Dream V1/V2, Spacey, Melody, Sanrio, Gift Version, 20th Anniversary Ver.) with fixed live display refresh after egg/hatch and live **M!x ↔ M!x** & **ON/Meets ↔ M!x** IR linking.
-  - **Tamagotchi Friends & TamaTown Tama-Go** (`T7 6502` — optimized zero-boxing bus, smooth linear-interpolated 44.1 kHz audio, and **Friends ↔ Friends NFC/BUMP** linking).
-  - **Tamagotchi Pix** (Wave 1, Wave 2, Party on Sonix Cortex-M3 + `PixBoard` 128×128 sprite engine & PCF8563 RTC).
-  - **Tamagotchi Smart** (Japanese, English Patch, NiziU Ver. on `u'nSP 2.0 + GPL951` — fast ROM boot, cropped PPU rendering, 4× boosted SPU audio, 4-corner capacitive touch & swipe LCD, and acoustic **Smart ↔ Smart Sound Link**).
-  - **Full Virtual Linking with Exact Hardware Compatibility**: Lockstep 32-slice interleaved **Plus Color ↔ iD / iD L** GPIO-IR linking, **4U / 4U+ ↔ 4U / 4U+** PN512 NFC linking, **P's ↔ P's / iD L** IR linking, **ON / Meets ↔ M!x / ON / Meets** IR linking, **Connection V3 ↔ V3**, **Uratama ↔ Uratama**, and **Digimon** 2-prong linking.
-  - **Tamagotchi Paradise** (`SONIX_CM3` Cortex-M3 — WFI fast-forward speedup, swipe UP/DOWN on the SVG zoom dial to Zoom In/Out, tap to click, and **long-press the dial** to open the **Tamagotchi Lab** menu).
+  - **Clean, Unclipped Color Audio Engine**: Full-headroom Color PCM mixing with smooth soft-knee limiting and smooth underrun decay across every color model (**+Color through Paradise**), eliminating audio clipping and clicks.
+  - **Tamagotchi Pix Boot & FreeRTOS Cortex-M3 Support**: Full 512 KB SRAM, `SVC`/`PendSV`/`BASEPRI`/PSP `EXC_RETURN` support, and automatic XIP base initialization for Sonix **Pix Wave 2 & Pix Party** ROMs (with clear guidance if an unsupported GeneralPlus Wave 1 dump is selected).
+  - **4U & 4U+ Stability + PN512 NFC Linking**: Fixed random 4U/4U+ freezes (removed invalid `0x300392` register override) and fixed NFC connection freezes by eliminating the `rfNetPoll` IRQ storm and delivering frames directly when listening.
+  - **Plus Color ↔ iD / iD L Infrared Linking**: Fixed `P0.4`/`P0.5` IR input mapping, vector 68 IR wake, and `IR_CTL`/`IR_DATA0` carrier bridging for seamless cross-generation linking (alongside confirmed-working `+C↔+C/Hexagon`, `iD↔iDL`, `iDL↔P's`, and `M!x↔Meets/M!x`).
+  - **TamaTown Tama-Go & Tamagotchi Friends (`T7 6502`)**: Direct fast-path RAM/ROM execution, strict memory map, 6-frame button debounce hold latch + 1-second active-key STOP suppression (eliminating dropped taps and freezes), and clean filtered 44.1 kHz audio.
+  - **Tamagotchi Smart (`u'nSP 2.0 + GPL951`)**: Accurate u'nSP 2.0 extended opcode cycle accounting (fixes fast gameplay), fast direct flash execution & dynamic event slicing for snappy menu transitions, 12-frame capacitive touch hold, and 6× soft-limited continuous SPU audio.
+  - **Tamagotchi Paradise (`SONIX_CM3`)**: O(1) PRAM countdown fast-forward (`stepCountdown`), direct 32-bit XIP/Flash reads, direct low-register Thumb-16 indexing, swipe UP/DOWN on the SVG zoom dial to Zoom In/Out, tap to click, and **long-press the dial** to open the **Tamagotchi Lab** menu.
+  - **Santaclautch & Vintage Expansions**: Santaclautch (`E0C6200` `TNX128`), TamaOtch, English-patched vintage JP exclusives, and custom-game/patched P1 (Card Match, Oyajitchi EN Patch, Bill & JP Grave Restored) & P2 V1/V2 (Slots, EN Patches).
 - **Animated SVG Tile Grid Library**: The Tamagotchi library displays crisp vector SVG preview tiles for every device; tapping a tile smoothly stretch-expands it with spring animation to reveal all editions and concurrent sessions (`+ Start New Tama`) each represented by its exact SVG shell (with Digimon & other categories cleanly collapsed by default).
 - **Accurate ON / Meets Editions**: Official English **Magic ON (EN)**, **Fairy ON (EN)**, and **Wonder Garden ON (EN)** plus Japanese and clearly labeled **Meets (EN Patch)** editions.
-- **First-Run Setup Wizard & Updated Archive.org ROM Pack Auto-Installer**: Downloads, unzips, and automatically attaches all Tamagotchi ROMs (including the new English-patched vintage exclusives, Santaclautch, TamaOtch, P1 Card Match, and P2 Slots) from `tamaroms-update/tamaroms.zip` — booting straight into **Tamagotchi P1 (JP)**.
+- **First-Run Setup Wizard & Updated Archive.org ROM Pack Auto-Installer**: Downloads, unzips, and automatically attaches all Tamagotchi ROMs from `tamaroms-update/tamaroms.zip` — booting straight into **Tamagotchi P1 (JP)**.
 - **Foldable/Tablet Side-by-Side Dual-Device Linking, Portable Save Backup (`.zip`), P's VDP, Frameless Home Screen Widgets & Wear OS Companion**: Create concurrent sessions, back up/restore all saves across devices, attach `.png`/`.vdp` Deco Pierces, place Frameless SVG Widgets with live audio, and mirror/play on Wear OS watches + the **Emugotchi Live** WFF Watch Face.
 
 ---
@@ -30,7 +31,7 @@
 
 ### 1. Install on Android Phone or Tablet
 1. Download the latest signed APK:
-   - **[Emugotchi-Android-v3.5.1-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.1-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
+   - **[Emugotchi-Android-v3.5.2-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.2-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
    - Verification checksums: **[SHA256SUMS.txt](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/SHA256SUMS.txt)**
 2. Open the downloaded `.apk` file on your Android device.
 3. If prompted, allow **Install unknown apps** for your browser or file manager, then tap **Install**.
@@ -45,7 +46,7 @@ Because Emugotchi is distributed directly as an APK rather than through Google P
    - Tap **Pair new device** on your watch, enter (or auto-scan) the IP, Pairing Port, and 6-digit Pairing Code, then enter the main Wireless debugging Connection Port to push, install, and launch both the **Emugotchi** Wear OS app and **Emugotchi Live** Watch Face directly on your watch.
 3. By default, the watch launches in **Live Phone Mirror** mode, or you can switch to **Standalone Watch** mode in the watch menu to play synced Classic & Color ROMs offline from local watch storage.
 
-*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v3.5.1-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.1-signed.apk)** and **[Emugotchi-WatchFace-v3.5.1-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.1-signed.apk)** directly.)*
+*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v3.5.2-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.2-signed.apk)** and **[Emugotchi-WatchFace-v3.5.2-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.2-signed.apk)** directly.)*
 
 ### 3. Add a Live Home Screen Widget
 1. Long-press an empty space on your Android home screen and open **Widgets**.

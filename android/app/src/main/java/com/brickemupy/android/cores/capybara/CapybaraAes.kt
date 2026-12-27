@@ -435,7 +435,8 @@ data class LoadReport(
     val bootable: Boolean,
     val entrySp: Int,
     val entryPc: Int,
-    val resolvedKey: Int?
+    val resolvedKey: Int?,
+    val xipBase: Int = 0
 )
 
 /**
@@ -492,13 +493,14 @@ object FirmwareLoader {
             return LoadReport(buffer.size, ImageKind.SONIX, image.wasEncrypted, false, 0, 0, key)
         }
 
+        val xipBase = xipRegionBase(table)
         bus.pram.load(image.flash, src, end - src)
         installBootInfo(bus, table)
 
         val entrySp = bus.pram.readU32(0)
         val entryPc = bus.pram.readU32(4)
         val reset = entryPc and -2
-        val spInRam = (entrySp in 0x1800_0000..0x1804_0000) || (entrySp in 0x2000_0000..0x2004_0000)
+        val spInRam = (entrySp in 0x1800_0000..0x1808_0000) || (entrySp in 0x2000_0000..0x2004_0000)
         val bootable = (entrySp and 3) == 0 &&
             spInRam &&
             (entryPc and 1) != 0 &&
@@ -520,7 +522,7 @@ object FirmwareLoader {
             }
             bus.pram.clear()
         }
-        return LoadReport(buffer.size, ImageKind.SONIX, image.wasEncrypted, bootable, entrySp, entryPc, key)
+        return LoadReport(buffer.size, ImageKind.SONIX, image.wasEncrypted, bootable, entrySp, entryPc, key, xipBase)
     }
 
     private fun loadRaw(bus: MemoryBus, buffer: ByteArray): LoadReport {
@@ -530,7 +532,7 @@ object FirmwareLoader {
         }
         val sp = SonixLoadTable.rd32Le(buffer, 0)
         val pc = SonixLoadTable.rd32Le(buffer, 4)
-        val spInRam = (sp in 0x1800_0000..0x1804_0000) || (sp in 0x2000_0000..0x2002_0000)
+        val spInRam = (sp in 0x1800_0000..0x1808_0000) || (sp in 0x2000_0000..0x2002_0000)
         if (!spInRam || (pc and 1) == 0) {
             return LoadReport(buffer.size, ImageKind.UNKNOWN, false, false, 0, 0, null)
         }

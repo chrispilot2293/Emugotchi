@@ -220,7 +220,7 @@ class AudioEngine {
             SAMPLE_RATE,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(CHUNK_SAMPLES * 4)
+        ).coerceAtLeast(CHUNK_SAMPLES * 8)
 
         val track = AudioTrack.Builder()
             .setAudioAttributes(
@@ -245,29 +245,11 @@ class AudioEngine {
         track.play()
 
         audioThread = Thread({
-            val mixBuf = DoubleArray(CHUNK_SAMPLES)
+            val classicBuf = DoubleArray(CHUNK_SAMPLES)
+            val pcmInBuf = DoubleArray(CHUNK_SAMPLES)
             val pcmBuf = ShortArray(CHUNK_SAMPLES)
             while (running.get()) {
-                mixBuf.fill(0.0)
-                if (channels.isNotEmpty()) {
-                    // Always advance channels even when muted so queues never go stale
-                    for (ch in channels.values) {
-                        ch.mixInto(mixBuf, CHUNK_SAMPLES)
-                    }
-                }
-                mixPcmInto(mixBuf, CHUNK_SAMPLES)
-                if (!muted && volume > 0.001f) {
-                    val vol = volume.toDouble()
-                    for (i in 0 until CHUNK_SAMPLES) {
-                        // Match desktop audio_engine.py hard-clip at BASE_SOUND_LEVEL so both
-                        // SQUARENESS_FACTOR=5 sine waves and amplitude=1.0 SPLB32 toggles match loudness
-                        val clipped = mixBuf[i].coerceIn(-BASE_SOUND_LEVEL, BASE_SOUND_LEVEL)
-                        val scaled = (clipped * vol).coerceIn(-32767.0, 32767.0)
-                        pcmBuf[i] = scaled.toInt().toShort()
-                    }
-                } else {
-                    pcmBuf.fill(0)
-                }
+                renderMixedChunk(classicBuf, pcmInBuf, pcmBuf, CHUNK_SAMPLES)
                 val written = runCatching {
                     track.write(pcmBuf, 0, CHUNK_SAMPLES, AudioTrack.WRITE_BLOCKING)
                 }.getOrDefault(-1)
@@ -280,22 +262,75 @@ class AudioEngine {
         }
     }
 
+    /**
+     * Mixes classic oscillator channels (hard-clipped at BASE_SOUND_LEVEL to match desktop
+     * piezo square-wave loudness) separately from raw 16-bit color PCM streams (clean full-scale
+     * headroom with smooth soft-knee limiting only near full scale, eliminating clipping across
+     * all color models from Plus Color through Paradise/Smart/Tama-Go).
+     */
+    internal fun renderMixedChunk(
+        classicBuf: DoubleArray,
+        pcmInBuf: DoubleArray,
+        outPcm: ShortArray,
+        size: Int = outPcm.size
+    ) {
+        classicBuf.fill(0.0, 0, size)
+        pcmInBuf.fill(0.0, 0, size)
+        if (channels.isNotEmpty()) {
+            // Always advance channels even when muted so queues never go stale
+            for (ch in channels.values) {
+                ch.mixInto(classicBuf, size)
+            }
+        }
+        mixPcmInto(pcmInBuf, size)
+        if (!muted && volume > 0.001f) {
+            val vol = volume.toDouble()
+            for (i in 0 until size) {
+                // Classic channels preserve exact desktop BASE_SOUND_LEVEL piezo clipping;
+                // Color PCM streams keep full dynamic range with soft-knee limiting above +-24576.
+                val classic = classicBuf[i].coerceIn(-BASE_SOUND_LEVEL, BASE_SOUND_LEVEL)
+                val combined = (classic + pcmInBuf[i]) * vol
+                outPcm[i] = softLimitSample(combined)
+            }
+        } else {
+            outPcm.fill(0, 0, size)
+        }
+    }
+
+    private fun softLimitSample(sample: Double): Short {
+        val knee = 24576.0
+        val maxVal = 32767.0
+        val out = when {
+            sample > knee -> {
+                val excess = (sample - knee) / (maxVal - knee)
+                knee + (maxVal - knee) * (excess / (1.0 + excess))
+            }
+            sample < -knee -> {
+                val excess = (-sample - knee) / (maxVal - knee)
+                -(knee + (maxVal - knee) * (excess / (1.0 + excess)))
+            }
+            else -> sample
+        }
+        return out.coerceIn(-32767.0, 32767.0).toInt().toShort()
+    }
+
     private val pcmLock = Any()
     private val pcmRing = ShortArray(32768)
     private var pcmReadPos = 0
     private var pcmWritePos = 0
     private var pcmCount = 0
+    private var lastPcmOut = 0.0
 
     /**
      * Submits raw 16-bit mono PCM samples (resampling linearly to 44.1 kHz if needed)
-     * for Kotlin color cores (S1C33 TamaEmu, ON/Meets Nijiiro, and Tamagotchi Paradise).
+     * for Kotlin color cores (S1C33 TamaEmu, ON/Meets Nijiiro, T7, Smart, and Paradise).
      */
     fun submitPcmSamples(samples: ShortArray, srcSampleRate: Int = SAMPLE_RATE) {
         if (samples.isEmpty() || srcSampleRate <= 0) return
         synchronized(pcmLock) {
             val mask = pcmRing.size - 1
-            // Keep latency tight (< ~180 ms) while allowing burst absorption without dropouts
-            val maxQueued = 8192
+            // Allow ~270 ms burst absorption without dropouts; trim smoothly if backlog grows
+            val maxQueued = 12288
             if (srcSampleRate == SAMPLE_RATE) {
                 for (s in samples) {
                     if (pcmCount >= maxQueued) {
@@ -329,14 +364,26 @@ class AudioEngine {
 
     private fun mixPcmInto(buffer: DoubleArray, size: Int) {
         synchronized(pcmLock) {
-            if (pcmCount == 0) return
             val mask = pcmRing.size - 1
             val n = min(size, pcmCount)
+            var last = lastPcmOut
             for (i in 0 until n) {
-                buffer[i] += pcmRing[pcmReadPos].toDouble() * 0.55
+                val s = pcmRing[pcmReadPos].toDouble() * 0.85
+                buffer[i] = s
+                last = s
                 pcmReadPos = (pcmReadPos + 1) and mask
             }
             pcmCount -= n
+            // Smooth exponential decay on underrun tail instead of hard jump to 0 (prevents clicks/pops)
+            if (n < size && (last > 1.0 || last < -1.0)) {
+                for (i in n until size) {
+                    last *= 0.90
+                    buffer[i] = last
+                }
+            } else if (n < size) {
+                last = 0.0
+            }
+            lastPcmOut = last
         }
     }
 

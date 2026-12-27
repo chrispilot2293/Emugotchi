@@ -174,7 +174,20 @@ class TamaColorSession {
             val hint = when (deviceKey.lowercase()) {
                 "on_meets", "on", "meets", "gpbt03" -> "Verify the 8 MB Tamagotchi ON / Meets ROM dump."
                 "paradise", "sonix", "sonix_cm3", "capybara" -> "Verify the Sonix Tamagotchi Paradise flash dump."
-                "pix", "sonix_pix" -> "Verify the 4 MB / 8 MB Tamagotchi Pix flash dump."
+                "pix", "sonix_pix" -> {
+                    val hdr = runCatching {
+                        java.io.FileInputStream(romPath).use { fis ->
+                            val b = ByteArray(16)
+                            val n = fis.read(b)
+                            if (n > 0) String(b, 0, n, Charsets.US_ASCII) else ""
+                        }
+                    }.getOrDefault("")
+                    if (hdr.startsWith("PGps")) {
+                        "This Pix Wave 1 dump uses a GeneralPlus chip that is not supported yet. Please select Tamagotchi Pix Wave 2 or Pix Party (Sonix SNC7320A)."
+                    } else {
+                        "Verify the 8 MB Sonix SNC7320A Tamagotchi Pix Wave 2 or Pix Party flash dump."
+                    }
+                }
                 "tamago", "tama_go", "friends", "t7", "t7_6502" -> "Verify the 640 KB Tama-Go or 768 KB Friends ROM dump."
                 "smart", "unsp_smart", "gpl951" -> "Verify the Tamagotchi Smart SPI flash dump (GP-SPIF-HEADER--)."
                 "mix" -> "Verify the 8 MB Tamagotchi M!x flash dump."

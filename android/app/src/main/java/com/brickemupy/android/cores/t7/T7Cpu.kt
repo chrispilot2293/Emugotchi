@@ -4,6 +4,8 @@ package com.brickemupy.android.cores.t7
 interface T7Bus {
     fun read(addr: Int): Int
     fun write(addr: Int, v: Int)
+    fun readIo(reg: Int): Int = read(0x3000 or (reg and 0xFF))
+    fun writeIo(reg: Int, v: Int) = write(0x3000 or (reg and 0xFF), v)
 }
 
 /**
@@ -31,10 +33,64 @@ class T7Cpu(
     var p: Int = FLAG_I or FLAG_U
     var pc: Int = 0
 
+    // Optional direct fast-path backing arrays (bypasses virtual T7Bus calls for RAM/DRAM/ROM)
+    private var fastRam: ByteArray? = null
+    private var fastDram: ByteArray? = null
+    private var fastRom: ByteArray? = null
+    private var fastRomLen: Int = 0
+    private var fastStaticOff: Int = 0
+    @JvmField var bankOff: Int = 0
+
+    fun attachFastMemory(ram: ByteArray, dram: ByteArray, rom: ByteArray, staticOff: Int, initialBankOff: Int) {
+        fastRam = ram
+        fastDram = dram
+        fastRom = rom
+        fastRomLen = rom.size
+        fastStaticOff = staticOff
+        bankOff = initialBankOff
+    }
+
     private var extraCycles: Int = 0
 
-    private fun rd(addr: Int): Int = bus.read(addr and 0xFFFF) and 0xFF
-    private fun wr(addr: Int, v: Int) = bus.write(addr and 0xFFFF, v and 0xFF)
+    private fun rd(addr: Int): Int {
+        val a = addr and 0xFFFF
+        val rom = fastRom
+        if (rom != null) {
+            if (a < 0x0600) return fastRam!![a].toInt() and 0xFF
+            if (a >= 0xC000) {
+                val off = fastStaticOff + (a - 0xC000)
+                return if (off < fastRomLen) rom[off].toInt() and 0xFF else 0xFF
+            }
+            if (a >= 0x4000) {
+                val off = bankOff + (a - 0x4000)
+                return if (off < fastRomLen) rom[off].toInt() and 0xFF else 0xFF
+            }
+            if (a in 0x1000 until 0x1200) return fastDram!![a - 0x1000].toInt() and 0xFF
+            if (a in 0x3000 until 0x3100) return bus.readIo(a and 0xFF) and 0xFF
+            return 0xFF
+        }
+        return bus.read(a) and 0xFF
+    }
+
+    private fun wr(addr: Int, v: Int) {
+        val a = addr and 0xFFFF
+        val rom = fastRom
+        if (rom != null) {
+            if (a < 0x0600) {
+                fastRam!![a] = v.toByte()
+                return
+            }
+            if (a in 0x1000 until 0x1200) {
+                fastDram!![a - 0x1000] = v.toByte()
+                return
+            }
+            if (a in 0x3000 until 0x3100) {
+                bus.writeIo(a and 0xFF, v and 0xFF)
+            }
+            return
+        }
+        bus.write(a, v and 0xFF)
+    }
 
     private fun rd16(addr: Int): Int = rd(addr) or (rd(addr + 1) shl 8)
 
@@ -44,13 +100,19 @@ class T7Cpu(
     }
 
     private fun push(v: Int) {
-        wr(0x100 or s, v)
+        val ram = fastRam
+        if (ram != null) {
+            ram[0x100 or s] = v.toByte()
+        } else {
+            bus.write(0x100 or s, v and 0xFF)
+        }
         s = (s - 1) and 0xFF
     }
 
     private fun pop(): Int {
         s = (s + 1) and 0xFF
-        return rd(0x100 or s)
+        val ram = fastRam
+        return if (ram != null) ram[0x100 or s].toInt() and 0xFF else bus.read(0x100 or s) and 0xFF
     }
 
     private fun setNz(v: Int) {
@@ -59,15 +121,27 @@ class T7Cpu(
     }
 
     private fun fetch(): Int {
-        val v = rd(pc)
-        pc = (pc + 1) and 0xFFFF
-        return v
+        val pcur = pc
+        pc = (pcur + 1) and 0xFFFF
+        val rom = fastRom
+        if (rom != null) {
+            if (pcur >= 0xC000) {
+                val off = fastStaticOff + (pcur - 0xC000)
+                return if (off < fastRomLen) rom[off].toInt() and 0xFF else 0xFF
+            }
+            if (pcur >= 0x4000) {
+                val off = bankOff + (pcur - 0x4000)
+                return if (off < fastRomLen) rom[off].toInt() and 0xFF else 0xFF
+            }
+            if (pcur < 0x0600) return fastRam!![pcur].toInt() and 0xFF
+        }
+        return rd(pcur)
     }
 
     private fun fetch16(): Int {
-        val v = rd16(pc)
-        pc = (pc + 2) and 0xFFFF
-        return v
+        val lo = fetch()
+        val hi = fetch()
+        return lo or (hi shl 8)
     }
 
     fun reset() {

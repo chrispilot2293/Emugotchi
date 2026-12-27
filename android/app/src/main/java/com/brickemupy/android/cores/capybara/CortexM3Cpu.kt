@@ -183,22 +183,35 @@ class CortexM3Cpu {
             return StepCode.HALT
         }
 
-        // Pending exceptions (Thread mode, PRIMASK == 0)
+        // SVC is synchronous: taken right after the instruction.
+        if (nvic.svcPending) {
+            nvic.svcPending = false
+            enterException(Nvic.SVCALL_EXCEPTION, bus, periph)
+            return 1
+        }
+        // Pending exceptions (Thread mode, PRIMASK == 0, honoring BASEPRI priorities)
         if (nvic.enAttente && !regs.isHandlerMode && regs.primask == 0) {
-            if (nvic.systickPending) {
+            val bp = regs.basepri
+            if (nvic.systickPending && !nvic.masked(Nvic.SYSTICK_EXCEPTION, bp)) {
                 nvic.systickPending = false
                 enterException(Nvic.SYSTICK_EXCEPTION, bus, periph)
                 return 1
             }
-            val irq = nvic.getHighestPendingIrq()
+            val irq = nvic.bestPendingIrq(bp)
             if (irq >= 0) {
                 enterException(irq + 16, bus, periph)
                 return 1
             }
-            nvic.enAttente = false
+            if (nvic.pendsvPending && !nvic.masked(Nvic.PENDSV_EXCEPTION, bp)) {
+                nvic.pendsvPending = false
+                enterException(Nvic.PENDSV_EXCEPTION, bus, periph)
+                return 1
+            }
+            if (!nvic.anythingPending()) {
+                nvic.enAttente = false
+            }
         }
 
-        bus.currentPc = pc
         val packed = bus.fetchPairPacked(pc, periph)
         val w1: Int
         val w2Read: Int
@@ -271,6 +284,69 @@ class CortexM3Cpu {
             }
             else -> result
         }
+    }
+
+    /**
+     * Execute complete iterations of the PRAM `SUBS r0, r0, #1; NOP; BPL -4`
+     * (`40 1E 00 BF FC D5`) delay loop in O(1) time (ported from capybara `step_countdown`).
+     * Falls back to regular stepping across peripheral tick boundaries.
+     */
+    fun stepCountdown(bus: MemoryBus, periph: Peripherals, budget: Int): Int {
+        val pc = regs.pc
+        if (budget < 3 || pc <= 0 || pc + 6 > MemoryMap.PRAM_SIZE) return 0
+        val d = bus.pram.data
+        if (d[pc] != 0x40.toByte() ||
+            d[pc + 1] != 0x1E.toByte() ||
+            d[pc + 2] != 0x00.toByte() ||
+            d[pc + 3] != 0xBF.toByte() ||
+            d[pc + 4] != 0xFC.toByte() ||
+            d[pc + 5] != 0xD5.toByte()
+        ) {
+            return 0
+        }
+
+        var steps = 0
+        while (budget - steps >= 3 && regs.pc == pc) {
+            if (isHalted ||
+                nvic.resetRequested ||
+                regs.itstate != 0 ||
+                periph.snsys.reveilDemande ||
+                periph.dma.irqALever ||
+                (nvic.enAttente && !regs.isHandlerMode && regs.primask == 0)
+            ) {
+                break
+            }
+            val counter = regs.r[0]
+            if (counter <= 0) break // 0 or negative (unsigned > Int.MAX_VALUE) -> let interpreter exit loop
+            val beforeTick = (GRAIN_PERIPHERIQUES - 1 - cyclesEnAttente) / 4
+            val maxByBudget = (budget - steps) / 3
+            val rounds = minOf(counter, minOf(beforeTick, maxByBudget))
+            if (rounds > 0) {
+                val remaining = counter - rounds
+                regs.r[0] = remaining
+                regs.setNz(remaining)
+                regs.setFlagC(true)
+                regs.setFlagV(false)
+                val cycDelta = rounds * 4
+                cycles += cycDelta.toLong()
+                cyclesEnAttente += cycDelta
+                steps += rounds * 3
+            } else {
+                for (inst in 0 until 3) {
+                    if (regs.pc != pc + inst * 2 ||
+                        periph.snsys.reveilDemande ||
+                        (nvic.enAttente && !regs.isHandlerMode && regs.primask == 0)
+                    ) {
+                        return steps
+                    }
+                    if (!StepCode.isOk(step(bus, periph))) {
+                        return steps
+                    }
+                    steps++
+                }
+            }
+        }
+        return steps
     }
 
     fun finishExecution(cyc: Int, periph: Peripherals) {
@@ -387,6 +463,7 @@ class CortexM3Cpu {
     }
 
     private fun enterException(exceptionNum: Int, bus: MemoryBus, periph: Peripherals) {
+        val fromPsp = regs.usePsp()
         var sp = regs.getSp()
         val it = regs.itstate
         val stackedXpsr = (regs.xpsr and 0x0600_FC00.inv()) or
@@ -397,14 +474,14 @@ class CortexM3Cpu {
         sp -= 4; bus.writeU32(sp, stackedXpsr, periph, nvic)
         sp -= 4; bus.writeU32(sp, regs.pc, periph, nvic)
         sp -= 4; bus.writeU32(sp, regs.lr, periph, nvic)
-        sp -= 4; bus.writeU32(sp, regs.getReg(12), periph, nvic)
-        sp -= 4; bus.writeU32(sp, regs.getReg(3), periph, nvic)
-        sp -= 4; bus.writeU32(sp, regs.getReg(2), periph, nvic)
-        sp -= 4; bus.writeU32(sp, regs.getReg(1), periph, nvic)
-        sp -= 4; bus.writeU32(sp, regs.getReg(0), periph, nvic)
+        sp -= 4; bus.writeU32(sp, regs.r[12], periph, nvic)
+        sp -= 4; bus.writeU32(sp, regs.r[3], periph, nvic)
+        sp -= 4; bus.writeU32(sp, regs.r[2], periph, nvic)
+        sp -= 4; bus.writeU32(sp, regs.r[1], periph, nvic)
+        sp -= 4; bus.writeU32(sp, regs.r[0], periph, nvic)
         regs.setSp(sp)
 
-        regs.lr = 0xFFFF_FFF9.toInt() // Return to Thread mode with MSP
+        regs.lr = if (fromPsp) 0xFFFF_FFFD.toInt() else 0xFFFF_FFF9.toInt()
         regs.isHandlerMode = true
         regs.itstate = 0
 
@@ -416,7 +493,14 @@ class CortexM3Cpu {
     }
 
     private fun exceptionReturn(bus: MemoryBus, periph: Peripherals) {
-        var sp = regs.getSp()
+        val excReturn = regs.pc or 1
+        val usePsp = (excReturn and 0xF) == 0xD
+        if (usePsp) {
+            regs.control = regs.control or 2
+        } else {
+            regs.control = regs.control and 2.inv()
+        }
+        var sp = if (usePsp) regs.psp else regs.msp
         val r0 = bus.readU32(sp, periph, nvic); sp += 4
         val r1 = bus.readU32(sp, periph, nvic); sp += 4
         val r2 = bus.readU32(sp, periph, nvic); sp += 4
@@ -426,16 +510,16 @@ class CortexM3Cpu {
         val ret = bus.readU32(sp, periph, nvic); sp += 4
         val xpsr = bus.readU32(sp, periph, nvic); sp += 4
 
-        regs.setReg(0, r0)
-        regs.setReg(1, r1)
-        regs.setReg(2, r2)
-        regs.setReg(3, r3)
-        regs.setReg(12, r12)
+        regs.r[0] = r0
+        regs.r[1] = r1
+        regs.r[2] = r2
+        regs.r[3] = r3
+        regs.r[12] = r12
         regs.lr = lr
         regs.xpsr = xpsr
         regs.itstate = (((xpsr ushr 25) and 0x3) or (((xpsr ushr 10) and 0x3F) shl 2)) and 0xFF
-        regs.isHandlerMode = false
-        regs.setSp(sp)
+        regs.isHandlerMode = (excReturn and 0xF) == 0x1
+        if (usePsp) regs.psp = sp else regs.msp = sp
         regs.pc = ret and -2
     }
 
@@ -456,7 +540,7 @@ class CortexM3Cpu {
     }
 
     companion object {
-        const val GRAIN_PERIPHERIQUES: Int = 256
+        const val GRAIN_PERIPHERIQUES: Int = 512
 
         fun isThumb32(w: Int): Boolean {
             val top = w and 0xF800
