@@ -89,6 +89,8 @@ data class EmulatorUiState(
     val availableShells: List<DeviceShellOption> = emptyList(),
     val activeShellSpec: String = "",
     val activeVdpName: String? = null,
+    val active4uNfcName: String? = null,
+    val active4uTouchSpot: Boolean = false,
     val linkedPeerGame: BrickGameEntry? = null,
     val linkedPeerScene: BrickSvgScene? = null,
     val prefsLoaded: Boolean = false,
@@ -464,7 +466,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                                             loadingStatusText = if (pct in 1..99) "$msg ($pct%)" else msg
                                         )
                                     }
-                                }
+                                },
+                                biosPath = prepared.resolvedBiosPath
                             )
                             isColorSessionActive = started
                             if (started) {
@@ -1371,6 +1374,103 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    // --- Tamagotchi 4U / 4U+ NFC, BUMP & Touch Card (TamaNest tn4u) ---
+    fun trigger4uBump() {
+        val active = _uiState.value.activeGame ?: return
+        if (!active.is4uTama) return
+        viewModelScope.launch(Dispatchers.IO) {
+            colorSession.sendNfcPayload(com.brickemupy.android.cores.s1c33.S1C33Tn4u.CMD_BUMP)
+        }
+        _uiState.update {
+            it.copy(
+                statusMessage = if (it.linkedPeerGame != null) {
+                    "4U NFC BUMP signal sent to linked device"
+                } else {
+                    "4U BUMP requested (keep Tamagotchi awake on home room)"
+                }
+            )
+        }
+    }
+
+    fun toggle4uTouchSpot() {
+        val active = _uiState.value.activeGame ?: return
+        if (!active.is4uTama) return
+        val next = !_uiState.value.active4uTouchSpot
+        viewModelScope.launch(Dispatchers.IO) {
+            colorSession.sendNfcPayload(
+                if (next) com.brickemupy.android.cores.s1c33.S1C33Tn4u.CMD_SPOT_ON
+                else com.brickemupy.android.cores.s1c33.S1C33Tn4u.CMD_SPOT_OFF
+            )
+        }
+        _uiState.update {
+            it.copy(
+                active4uTouchSpot = next,
+                active4uNfcName = if (next) null else it.active4uNfcName,
+                statusMessage = if (next) "4U Touch Spot active" else "4U Touch Spot off"
+            )
+        }
+    }
+
+    fun stage4uNfcFile(uri: Uri) {
+        val active = _uiState.value.activeGame ?: return
+        if (!active.is4uTama) return
+        viewModelScope.launch {
+            try {
+                val (name, bytes) = withContext(Dispatchers.IO) {
+                    val cr = getApplication<android.app.Application>().contentResolver
+                    val displayName = cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "nfc_card.bin"
+                    val data = cr.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("Unable to read selected NFC file")
+                    displayName to data
+                }
+                val isTc01 = com.brickemupy.android.cores.s1c33.S1C33Tn4u.isTc01TouchCard(bytes)
+                val isNdef = com.brickemupy.android.cores.s1c33.S1C33Tn4u.isValidNdef(bytes)
+                val isTamago = bytes.size >= 0x60 &&
+                    bytes[0] == 'T'.code.toByte() && bytes[1] == 'A'.code.toByte() &&
+                    bytes[2] == 'M'.code.toByte() && bytes[3] == 'A'.code.toByte() &&
+                    bytes[4] == 'G'.code.toByte() && bytes[5] == 'O'.code.toByte()
+                if (!isTc01 && !isNdef && !isTamago) {
+                    _uiState.update {
+                        it.copy(errorMessage = "Unrecognized 4U NFC file. Select a TamaNest TC01 Touch Card, TAMAGO download item, or NDEF file.")
+                    }
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
+                    colorSession.sendNfcPayload(bytes)
+                }
+                val kind = when {
+                    isTc01 -> "Touch Card"
+                    isNdef -> "NDEF Peer"
+                    else -> "4U App Item"
+                }
+                _uiState.update {
+                    it.copy(
+                        active4uNfcName = "$kind: $name",
+                        active4uTouchSpot = false,
+                        statusMessage = "Staged $kind ($name) — open Touch Spot / 4U App on your Tamagotchi"
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = "Could not load 4U NFC file: ${e.message}") }
+            }
+        }
+    }
+
+    fun clear4uNfc() {
+        viewModelScope.launch(Dispatchers.IO) {
+            colorSession.sendNfcPayload(com.brickemupy.android.cores.s1c33.S1C33Tn4u.CMD_CLEAR)
+        }
+        _uiState.update {
+            it.copy(
+                active4uNfcName = null,
+                active4uTouchSpot = false,
+                statusMessage = "Cleared staged 4U NFC / Touch Card"
+            )
+        }
+    }
+
     // --- Multi-Session Support ("Start New Tama") ---
     fun startNewTamaSession(baseEntry: BrickGameEntry, customLabel: String? = null) {
         viewModelScope.launch {
@@ -1474,7 +1574,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                                 initialStateBytes = peerSavedState,
                                 autoSync = prefs.autoSyncClock,
                                 initialStayAwake = prefs.keepColorDisplayAwake,
-                                cb = createPeerColorCallbacks()
+                                cb = createPeerColorCallbacks(),
+                                biosPath = prepared.resolvedBiosPath
                             )
                             isPeerColorSessionActive = ok
                             if (ok) {
@@ -1603,7 +1704,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         triggerHaptic(_uiState.value.prefs.globalControls.hapticStrength)
     }
 
-    // --- Onboarding Wizard & Archive.org ROM Pack ---
+    // --- Onboarding Wizard & ROM Pack Downloader ---
     fun completeOnboarding() {
         viewModelScope.launch {
             settingsStore.setOnboardingCompleted(true)
@@ -1620,18 +1721,33 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun downloadArchiveRomPack(completeOnboardingAfter: Boolean = false) {
+    fun setCustomRomPackUrl(url: String) {
+        viewModelScope.launch {
+            settingsStore.setCustomRomPackUrl(url)
+        }
+    }
+
+    fun downloadArchiveRomPack(
+        completeOnboardingAfter: Boolean = false,
+        customUrlOverride: String? = null
+    ) {
         if (_uiState.value.romPackDownloadInProgress) return
         viewModelScope.launch {
+            val effectiveCustomUrl = (customUrlOverride ?: _uiState.value.prefs.customRomPackUrl).trim()
+            if (customUrlOverride != null) {
+                settingsStore.setCustomRomPackUrl(effectiveCustomUrl)
+            }
             _uiState.update {
                 it.copy(
                     romPackDownloadInProgress = true,
                     romPackDownloadPercent = 1,
-                    romPackDownloadStatus = "Starting download from Archive.org…"
+                    romPackDownloadStatus = "Downloading ROM pack…"
                 )
             }
             try {
-                val result = repository.downloadAndInstallArchiveRomPack { pct, msg ->
+                val result = repository.downloadAndInstallArchiveRomPack(
+                    customUrl = effectiveCustomUrl.ifEmpty { null }
+                ) { pct, msg ->
                     _uiState.update {
                         it.copy(
                             romPackDownloadPercent = pct,
@@ -1640,18 +1756,22 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
                 settingsStore.setRomOverrides(result.matchedOverrides)
+                if (result.matchedBiosOverrides.isNotEmpty()) {
+                    settingsStore.setBiosOverrides(result.matchedBiosOverrides)
+                }
                 if (completeOnboardingAfter) {
                     settingsStore.setOnboardingCompleted(true)
                 }
                 val updatedPrefs = settingsStore.stateFlow.first()
                 val updatedCatalog = repository.loadCatalog(updatedPrefs)
+                val biosMsg = if (result.matchedBiosOverrides.isNotEmpty()) " + Color BIOS" else ""
                 _uiState.update {
                     it.copy(
                         catalog = updatedCatalog,
                         romPackDownloadInProgress = false,
                         romPackDownloadPercent = 100,
                         romPackDownloadStatus = "",
-                        statusMessage = "Installed ${result.extractedFilesCount} ROMs across ${result.matchedDevicesCount} Tamagotchi devices!"
+                        statusMessage = "Installed ${result.extractedFilesCount} ROMs$biosMsg across ${result.matchedDevicesCount} devices!"
                     )
                 }
                 // Auto-boot Tamagotchi P1 JP (or reload active game if it was waiting for a ROM)
@@ -1670,7 +1790,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     it.copy(
                         romPackDownloadInProgress = false,
                         romPackDownloadStatus = "",
-                        statusMessage = "ROM pack download failed: ${e.message ?: "Check internet connection"}"
+                        statusMessage = "ROM pack download failed: ${e.message ?: "Check internet connection or set a custom URL"}"
                     )
                 }
             }

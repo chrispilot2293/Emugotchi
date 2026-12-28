@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 380" width="540" height="380">
+  <defs>
+    <linearGradient id="penBody" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2c5fa8"/>
+      <stop offset="50%" stop-color="#1e437a"/>
+      <stop offset="100%" stop-color="#132b52"/>
+    </linearGradient>
+    <linearGradient id="penTrim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#d8e1eb"/>
+      <stop offset="100%" stop-color="#8b98a8"/>
+    </linearGradient>
+    <linearGradient id="penBtn" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffd966"/>
+      <stop offset="100%" stop-color="#d49b1a"/>
+    </linearGradient>
+    <linearGradient id="penScreenOff" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#18212b"/>
+      <stop offset="100%" stop-color="#0b1016"/>
+    </linearGradient>
+  </defs>
+  <!-- Top 2-prong battle/Jogres connector -->
+  <rect x="218" y="8" width="104" height="20" rx="5" fill="#2b2f35" stroke="#16181c" stroke-width="2"/>
+  <rect x="238" y="12" width="18" height="12" rx="2" fill="#e0c066"/>
+  <rect x="284" y="12" width="18" height="12" rx="2" fill="#e0c066"/>
+  <!-- Pendulum Color sculpted chassis -->
+  <rect x="24" y="24" width="492" height="332" rx="38" fill="url(#penBody)" stroke="#0d1e3b" stroke-width="4"/>
+  <!-- Metallic silver inner frame -->
+  <rect x="52" y="48" width="436" height="284" rx="24" fill="none" stroke="url(#penTrim)" stroke-width="12"/>
+  <rect x="64" y="60" width="412" height="260" rx="14" fill="#17202b" stroke="#0c1117" stroke-width="2"/>
+  <text x="86" y="96" fill="#e6edf3" font-family="sans-serif" font-size="14" font-weight="bold" letter-spacing="1.4">DIGIMON PENDULUM</text>
+  <text x="292" y="96" fill="#ffcf40" font-family="sans-serif" font-size="14" font-weight="bold" letter-spacing="1.8">COLOR</text>
+  <!-- Left Pendulum Shake sensor button (btnNfc) -->
+  <g id="btnNfc" transform="translate(106, 208)">
+    <rect x="-28" y="-44" width="56" height="88" rx="14" fill="#233142" stroke="#5b728e" stroke-width="2"/>
+    <text x="0" y="-4" text-anchor="middle" fill="#ffd966" font-family="sans-serif" font-size="11" font-weight="bold">SHAKE</text>
+    <text x="0" y="14" text-anchor="middle" fill="#9fb6d1" font-family="sans-serif" font-size="10">HOLD</text>
+  </g>
+  <!-- Square 96x96 Color LCD Bezel & Reflector -->
+  <rect x="156" y="112" width="192" height="192" rx="10" fill="#10151c" stroke="#4d6078" stroke-width="2.5"/>
+  <rect id="reflector" x="168" y="124" width="168" height="168" rx="4" fill="url(#penScreenOff)" stroke="#080b0f" stroke-width="2"/>
+  <!-- Right vertical 3-button column (A/B/C) -->
+  <g id="btnTop" transform="translate(410, 146)">
+    <circle cx="0" cy="0" r="24" fill="#121922"/>
+    <circle cx="0" cy="0" r="19" fill="url(#penBtn)" stroke="#8c630c" stroke-width="1.5"/>
+    <text x="0" y="5" text-anchor="middle" fill="#2c2105" font-family="sans-serif" font-size="13" font-weight="bold">A</text>
+  </g>
+  <g id="btnCenter" transform="translate(410, 208)">
+    <circle cx="0" cy="0" r="24" fill="#121922"/>
+    <circle cx="0" cy="0" r="19" fill="url(#penBtn)" stroke="#8c630c" stroke-width="1.5"/>
+    <text x="0" y="5" text-anchor="middle" fill="#2c2105" font-family="sans-serif" font-size="13" font-weight="bold">B</text>
+  </g>
+  <g id="btnBottom" transform="translate(410, 270)">
+    <circle cx="0" cy="0" r="24" fill="#121922"/>
+    <circle cx="0" cy="0" r="19" fill="url(#penBtn)" stroke="#8c630c" stroke-width="1.5"/>
+    <text x="0" y="5" text-anchor="middle" fill="#2c2105" font-family="sans-serif" font-size="13" font-weight="bold">C</text>
+  </g>
+</svg>

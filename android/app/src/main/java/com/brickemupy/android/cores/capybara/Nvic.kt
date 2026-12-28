@@ -254,7 +254,7 @@ class Nvic {
         out.write(shpr)
     }
 
-    fun readState(inp: DataInputStream) {
+    fun readState(inp: DataInputStream, includeExtended: Boolean = true) {
         for (i in 0 until 8) iser[i] = inp.readInt()
         for (i in 0 until 8) icer[i] = inp.readInt()
         for (i in 0 until 8) ispr[i] = inp.readInt()
@@ -267,7 +267,7 @@ class Nvic {
         resetRequested = inp.readBoolean()
         systickPending = inp.readBoolean()
         enAttente = inp.readBoolean()
-        if (inp.available() >= 2 + ipr.size + shpr.size) {
+        if (includeExtended) {
             pendsvPending = inp.readBoolean()
             svcPending = inp.readBoolean()
             inp.readFully(ipr)

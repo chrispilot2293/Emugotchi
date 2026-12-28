@@ -94,6 +94,11 @@ class S1C33ColorCore private constructor(
     }
 
     override val supportsLockstepSlices: Boolean = true
+    override val needsFineLockstepSlices: Boolean
+        get() = state.dev.irGpio || state.dev.supportsGpioIr && (
+            state.irgTxBurst != 0 || state.irgRxHave != 0 || state.irgRxMarking != 0 ||
+                state.link.irgRxPending() || (state.emuSecs - state.irActiveAt) < 1.5
+            )
     private var sliceFrameStartCyc: Long = 0L
 
     override fun beginSlicedFrame() {
@@ -127,7 +132,8 @@ class S1C33ColorCore private constructor(
                 state.a0ram[sleepOff] = 0
             }
             val elapsed = state.cycles - state.lastTick
-            if (elapsed >= 256L) {
+            val tickQuantum = if (state.irgTxBurst != 0 || state.irgRxHave != 0 || state.irgRxMarking != 0) 32L else 256L
+            if (elapsed >= tickQuantum) {
                 periph.tick(elapsed.toInt())
                 state.lastTick = state.cycles
                 periph.buttons(mask)
@@ -285,6 +291,11 @@ class S1C33ColorCore private constructor(
                     periph.nfcFieldEdge()
                     peer.receiveNfcPayload(byteArrayOf(0xFF.toByte(), 0x42, 0x55, 0x4D, 0x50))
                 }
+            } else if (on && !state.tn4u.cardArmed && !state.tn4u.peerArmed && state.nfcVPeer == null) {
+                // Trigger TamaNest native 4U/4U+ BUMP (passive RF-ON/RF-OFF field sequence in home room)
+                // AND arm Touch Spot probe if currently on Touch Spot screen
+                state.tn4u.requestBump()
+                state.pn512.probeSet(true)
             } else {
                 state.pn512.probeSet(on)
             }
@@ -317,13 +328,55 @@ class S1C33ColorCore private constructor(
 
     override fun receiveNfcPayload(data: ByteArray) {
         if (!state.dev.nfcPn512 || data.isEmpty()) return
+        // Control commands from 4U/4U+ UI sheet
+        if (data.contentEquals(S1C33Tn4u.CMD_BUMP)) {
+            val peer = state.linkPeer
+            if (peer != null) {
+                periph.nfcFieldEdge()
+                peer.receiveNfcPayload(byteArrayOf(0xFF.toByte(), 0x42, 0x55, 0x4D, 0x50))
+            } else {
+                state.tn4u.requestBump()
+            }
+            return
+        }
+        if (data.contentEquals(S1C33Tn4u.CMD_SPOT_ON)) {
+            state.tn4u.clearAll()
+            state.nfcVPeer = null
+            state.pn512.probeSet(true)
+            return
+        }
+        if (data.contentEquals(S1C33Tn4u.CMD_SPOT_OFF)) {
+            state.pn512.probeSet(false)
+            return
+        }
+        if (data.contentEquals(S1C33Tn4u.CMD_CLEAR)) {
+            state.tn4u.clearAll()
+            state.nfcVPeer = null
+            state.pn512.probeSet(false)
+            return
+        }
         // Virtual BUMP field-wake signal from linked peer 4U / 4U+
         if (data.size == 5 && data[0] == 0xFF.toByte() && data[1] == 0x42.toByte() && data[2] == 0x55.toByte()) {
             periph.nfcFieldEdge()
             return
         }
+        // TamaNest TC01 Touch Card binary -> stage ISO 14443-4 / APDU card target
+        if (S1C33Tn4u.isTc01TouchCard(data)) {
+            state.nfcVPeer = null
+            state.pn512.probeSet(false)
+            state.tn4u.stageTouchCard(data)
+            return
+        }
+        // Raw NDEF message -> stage TamaNest NFC-DEP/LLCP 1.1 SNEP peer
+        if (data.size >= 16 && S1C33Tn4u.isValidNdef(data)) {
+            state.nfcVPeer = null
+            state.pn512.probeSet(false)
+            state.tn4u.stageNdefPeer(data)
+            return
+        }
         // TAMAGO item download blob -> arm in-process 4U phone NFC-DEP/LLCP/SNEP target
         if (data.size >= 0x60 && isTamagoHeader(data)) {
+            state.tn4u.clearAll()
             state.nfcVPeer = S1C33NfcPeer(data)
             periph.nfcFieldEdge()
             return

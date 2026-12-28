@@ -265,11 +265,26 @@ class S1C33Pn512(private val s: S1C33State) {
             val copy = frame.copyOf(len)
             s.link.nfcFramesTx++
             peer.receiveNfcPayload(copy)
+        } else if (s.tn4u.cardArmed || s.tn4u.peerArmed) {
+            val resp = s.tn4u.exchangeRadio(frame, len)
+            if (resp != null && resp.isNotEmpty()) {
+                val addCrc = !(len == 1 && ((frame[0].toInt() and 0xFF) == 0x26 || (frame[0].toInt() and 0xFF) == 0x52)) &&
+                    !(len == 2 && (frame[1].toInt() and 0xFF) == 0x20)
+                touchtagSay(resp, resp.size, if (addCrc) 1 else 0)
+            }
         } else if (vpeer != null) {
             vpeer.rfIn(s, frame, len)
         } else {
             // Local touch spot only answers when no live 4U/4U+ peer or virtual phone owns the field
             touchtagHear(frame, len)
+        }
+    }
+
+    /** Raises a PN512 passive RF-field edge interrupt (edge = 2 RF-ON, 1 RF-OFF) per TamaNest tn4u. */
+    fun fieldIrq(edge: Int) {
+        reg[R_DIVIRQ] = ((reg[R_DIVIRQ].toInt() and 0xFF) or edge).toByte()
+        if ((reg[R_DIVIEN].toInt() and edge) != 0) {
+            onFieldEdge?.invoke()
         }
     }
 
@@ -385,6 +400,8 @@ class S1C33Pn512(private val s: S1C33State) {
             CMD_MFAUTHENT -> {}
             CMD_SOFTRESET -> {
                 reset()
+                s.tn4u.resetRadioLink()
+                s.tn4u.resetPeerLink()
                 return
             }
         }
@@ -454,11 +471,15 @@ class S1C33Pn512(private val s: S1C33State) {
             R_FIFOLEVEL -> fifoN and 0xFF
             R_STATUS1 -> {
                 val crcZero = ((reg[R_CRCMSB].toInt() and 0xFF) == 0 && (reg[R_CRCLSB].toInt() and 0xFF) == 0)
-                0x20 or if (crcZero) 0x40 else 0
+                0x20 or (if (crcZero) 0x40 else 0) or (if (s.tn4u.fieldOn) 0x84 else 0)
             }
             R_STATUS2 -> {
-                val cmd = reg[R_COMMAND].toInt() and 0x0F
-                if (cmd == CMD_TRANSCEIVE || cmd == CMD_RECEIVE) 0x05 else 0x00
+                if (s.tn4u.cardArmed && s.tn4u.cardPps && fifoN > 0) {
+                    0x01
+                } else {
+                    val cmd = reg[R_COMMAND].toInt() and 0x0F
+                    if (cmd == CMD_TRANSCEIVE || cmd == CMD_RECEIVE) 0x05 else 0x00
+                }
             }
             else -> reg[a].toInt() and 0xFF
         }
@@ -499,6 +520,7 @@ class S1C33Pn512(private val s: S1C33State) {
                 onFieldEdge?.invoke()
             }
         }
+        s.tn4u.tick()
         s.nfcVPeer?.tick(s)
         if (tagOutN != 0 && s.cycles >= tagOutAt) {
             val len = tagOutN

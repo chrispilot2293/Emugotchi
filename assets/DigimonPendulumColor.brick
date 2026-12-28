@@ -1,0 +1,42 @@
+{
+    "id": "c0700002-d3c0-4a02-b002-000000000002",
+    "core": "GPCE4_PENC",
+    "clock": 96000000,
+    "face_path": "./assets/DigimonPendulumColor.svg",
+    "credits": "Digimon Pendulum Color GPCE4 u'nSP 2.0 Kotlin core ported from WavieGotchi/TamaNest",
+    "mask_options": {
+        "rom_path": "./assets/DigimonPendulumColorV1.bin",
+        "tamaemu_device": "penc"
+    },
+    "buttons": {
+        "btnTop": {
+            "hot_keys": [
+                65,
+                16777234
+            ]
+        },
+        "btnCenter": {
+            "hot_keys": [
+                83,
+                32,
+                16777220
+            ]
+        },
+        "btnBottom": {
+            "hot_keys": [
+                68,
+                16777236
+            ]
+        },
+        "btnNfc": {
+            "hot_keys": [
+                88
+            ]
+        }
+    },
+    "display": {
+        "motion_blur": 0.0,
+        "ghost_segments": 0.0,
+        "shadow": 0
+    }
+}

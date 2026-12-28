@@ -531,16 +531,16 @@ class CortexM3Cpu {
         out.writeInt(cyclesEnAttente)
     }
 
-    fun readState(inp: DataInputStream) {
+    fun readState(inp: DataInputStream, includeExtendedNvic: Boolean = true) {
         regs.readState(inp)
-        nvic.readState(inp)
+        nvic.readState(inp, includeExtendedNvic)
         cycles = inp.readLong()
         isHalted = inp.readBoolean()
         cyclesEnAttente = inp.readInt()
     }
 
     companion object {
-        const val GRAIN_PERIPHERIQUES: Int = 512
+        const val GRAIN_PERIPHERIQUES: Int = 256
 
         fun isThumb32(w: Int): Boolean {
             val top = w and 0xF800

@@ -718,8 +718,11 @@ fun ControlsScreen(
             }
         }
 
-        // Save States Backup, Archive.org ROM Pack & Setup Wizard Card
+        // Save States Backup, ROM Pack Downloader & Setup Wizard Card
         item {
+            var customPackUrl by remember(uiState.prefs.customRomPackUrl) {
+                mutableStateOf(uiState.prefs.customRomPackUrl)
+            }
             Card(
                 shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow)
@@ -760,6 +763,19 @@ fun ControlsScreen(
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
+                    androidx.compose.material3.OutlinedTextField(
+                        value = customPackUrl,
+                        onValueChange = {
+                            customPackUrl = it
+                            viewModel.setCustomRomPackUrl(it)
+                        },
+                        enabled = !uiState.romPackDownloadInProgress,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Custom ROM Pack URL (optional)") },
+                        placeholder = { Text("Leave blank to use default ROM pack") }
+                    )
+
                     if (uiState.romPackDownloadInProgress) {
                         LinearProgressIndicator(
                             progress = { (uiState.romPackDownloadPercent / 100f).coerceIn(0f, 1f) },
@@ -772,13 +788,18 @@ fun ControlsScreen(
                         )
                     } else {
                         FilledTonalButton(
-                            onClick = { viewModel.downloadArchiveRomPack(completeOnboardingAfter = false) },
+                            onClick = {
+                                viewModel.downloadArchiveRomPack(
+                                    completeOnboardingAfter = false,
+                                    customUrlOverride = customPackUrl
+                                )
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             shape = MaterialTheme.shapes.large
                         ) {
                             Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Download Tamagotchi ROM Pack (Archive.org)")
+                            Text("Download ROM Pack")
                         }
                     }
 

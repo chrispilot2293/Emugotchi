@@ -1,0 +1,36 @@
+{
+    "id": "c0000003-dev1-4a03-9003-000000000003",
+    "core": "TNX9_DEVIL",
+    "clock": 1048576,
+    "face_path": "./assets/shells/Tamagotchi_Devilgotch_Black.svg",
+    "credits": "Devilgotchi Kotlin core ported from WavieGotchi/TamaNest",
+    "mask_options": {
+        "rom_path": "./assets/TamagotchiDevilgotchi.bin"
+    },
+    "buttons": {
+        "btnLeft": {
+            "hot_keys": [
+                65,
+                16777234
+            ]
+        },
+        "btnCenter": {
+            "hot_keys": [
+                83,
+                32,
+                16777220
+            ]
+        },
+        "btnRight": {
+            "hot_keys": [
+                68,
+                16777236
+            ]
+        }
+    },
+    "display": {
+        "motion_blur": 0.6,
+        "ghost_segments": 0.02,
+        "shadow": 5
+    }
+}

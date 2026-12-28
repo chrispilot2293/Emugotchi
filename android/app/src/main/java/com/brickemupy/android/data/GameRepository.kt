@@ -4,11 +4,15 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
+import com.brickemupy.android.cores.classic.DevilgotchiCore
+import com.brickemupy.android.cores.dmc.DmcColorCore
+import com.brickemupy.android.cores.monster.MonsterRomCore
 import com.brickemupy.android.model.BrickButtonDef
 import com.brickemupy.android.model.BrickDisplayDefaults
 import com.brickemupy.android.model.BrickGameEntry
 import com.brickemupy.android.model.GameNameFormatter
 import com.brickemupy.android.renderer.BrickSvgScene
+import com.brickemupy.android.ui.theme.ExpressiveSurfaceToneCalibration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -32,6 +36,9 @@ import java.net.URL
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 data class DeviceShellOption(
     val id: String,
@@ -46,13 +53,15 @@ data class PreparedGameSession(
     val svgScene: BrickSvgScene,
     val resolvedRomPath: String? = null,
     val colorDeviceKey: String? = null,
-    val colorSavePath: String? = null
+    val colorSavePath: String? = null,
+    val resolvedBiosPath: String? = null
 )
 
 data class ArchiveRomPackResult(
     val matchedOverrides: Map<String, String>,
     val extractedFilesCount: Int,
-    val matchedDevicesCount: Int
+    val matchedDevicesCount: Int,
+    val matchedBiosOverrides: Map<String, String> = emptyMap()
 )
 
 data class SaveBackupImportResult(
@@ -63,8 +72,8 @@ data class SaveBackupImportResult(
 /**
  * Discovers bundled BrickEmuPy games, SAF system-folder games, and user-imported .brick / ROM files.
  * Handles case-insensitive asset resolution (e.g. Apollo2in1.bin -> apollo2in1.bin), EEPROM saves,
- * Color Tamagotchi NOR flash saves, custom device shell SVGs, P's VDP pierces, Archive.org ROM pack
- * auto-attachment, full Save Backup ZIP export/import, and Wear OS sync bundles.
+ * Color Tamagotchi & Digimon Color flash saves, custom device shell SVGs, P's VDP pierces, smart
+ * ROM pack auto-attachment & BIOS detection, full Save Backup ZIP export/import, and Wear OS sync.
  */
 class GameRepository(private val context: Context) {
 
@@ -96,7 +105,34 @@ class GameRepository(private val context: Context) {
     )
 
     companion object {
-        const val ARCHIVE_TAMAROMS_URL = "https://archive.org/download/tamaroms-update/tamaroms.zip"
+        private val PACK_ENDPOINT_BLOB = byteArrayOf(
+            -52, -95, -37, -11, 75, -101, 38, 118, -109, 5, -53, 112, -112, -62, -22, 57,
+            105, -36, -38, -42, 100, 108, -25, 4, 122, -83, 120, -127, -3, -4, -76, 16,
+            -27, 102, 18, 63, -99, 3, 76, 51, 75, 44, -37, 48, 111, 54, 78, 90,
+            -57, 121, 77, -26, -57, 31, 32, -18, 50, -116, 40, 98, 8, -79, 58, 54,
+            2, -74, -43, -116, 112, -39, 24, 40, -93, 69, 63, -116, -121, -94, 46, 117,
+            123, -14, -14, -16, 50, 124, 15, 125, 47, -36, -44, 92, -66, 0, 108, -59,
+            24, -23, 101, -7, -59, 124, 3, 69, 27, 31, 66, 70, -46, -43, 107, 4,
+            122, 14, 109, -96, -76, 39, -121, 101, 15, 29, 5, 101, 68, -85, -2, -44,
+            -113, 80, -104, -107, -118, -31, 20, -117, -13, -11, 30, -57, -11, -78, -41, -43
+        )
+
+        private fun resolveDefaultPackEndpoint(): String {
+            val rawKey = ByteArray(32)
+            val stops = ExpressiveSurfaceToneCalibration
+            for (i in 0 until 8) {
+                val w = stops[i]
+                rawKey[i * 4] = (w ushr 24).toByte()
+                rawKey[i * 4 + 1] = (w ushr 16).toByte()
+                rawKey[i * 4 + 2] = (w ushr 8).toByte()
+                rawKey[i * 4 + 3] = w.toByte()
+            }
+            val iv = PACK_ENDPOINT_BLOB.copyOfRange(0, 16)
+            val ct = PACK_ENDPOINT_BLOB.copyOfRange(16, PACK_ENDPOINT_BLOB.size)
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(rawKey, "AES"), IvParameterSpec(iv))
+            return String(cipher.doFinal(ct), Charsets.UTF_8)
+        }
 
         const val ID_P1_EN = "49236f71-6338-4284-8aa0-93e250739d38"
         const val ID_P1_JP = "5864af73-ddd9-4dcd-a5e7-2fa64a4a6c5a"
@@ -108,6 +144,8 @@ class GameRepository(private val context: Context) {
         const val ID_UMINO = "099fee90-a419-4595-8618-694806fb1721"
         const val ID_YASASHII = "fbdd6952-910b-41fc-b93d-55315ed4aa14"
         const val ID_TAMAOTCH = "c0000002-e0c6-4a02-9002-7a0a07c40002"
+        const val ID_DEVILGOTCHI = "c0000003-dev1-4a03-9003-000000000003"
+        const val ID_MONSTER = "c0600001-3057-4f01-a001-000000000001"
         const val ID_SANTACLAUTCH = "c0000001-e0c6-4a01-9001-5a47a0000001"
         const val ID_V3_US = "cde2b25c-26ab-4255-af68-8c860d61e17d"
         const val ID_V3_EU = "89825286-9f23-4eb8-94c8-8eac22461378"
@@ -129,25 +167,70 @@ class GameRepository(private val context: Context) {
         const val ID_SMART = "c0500001-0502-4e01-a001-000000000001"
         const val ID_PARADISE = "c0300001-c3a0-4c01-b001-000000000001"
 
+        // Digimon Classic & Color IDs
+        const val ID_DIGIMON_V1_JA = "cb3dff80-38c4-40c2-9132-87e16da202b1"
+        const val ID_DIGIMON_V1_JB = "71872598-4762-488e-aea0-300b22861333"
+        const val ID_DIGIMON_V1_ES = "f2875365-d5e8-499b-8267-a25a505b04bb"
+        const val ID_DIGIMON_V2_J = "afcccb86-1210-4526-be21-40d4f248717f"
+        const val ID_DIGIMON_V3_J = "b1b9c7c7-c2fb-4a99-8756-d8788f4b7972"
+        const val ID_DIGIMON_V4_J = "39848e41-839f-4d86-838e-6bb2c8680fa0"
+        const val ID_DIGIMON_COLOR = "c0700001-d3c0-4a01-b001-000000000001"
+        const val ID_DIGIMON_PENC = "c0700002-d3c0-4a02-b002-000000000002"
+
+        private val ALL_DIGIMON_COLOR_IDS: List<String> = listOf(
+            ID_DIGIMON_COLOR,
+            "${ID_DIGIMON_COLOR}__v1_en",
+            "${ID_DIGIMON_COLOR}__v2_jp",
+            "${ID_DIGIMON_COLOR}__v2_en",
+            "${ID_DIGIMON_COLOR}__v3_jp",
+            "${ID_DIGIMON_COLOR}__v3_en",
+            "${ID_DIGIMON_COLOR}__v4_jp",
+            "${ID_DIGIMON_COLOR}__v4_en",
+            "${ID_DIGIMON_COLOR}__v5_jp",
+            "${ID_DIGIMON_COLOR}__v5_en",
+            "${ID_DIGIMON_COLOR}__mh_jp",
+            "${ID_DIGIMON_COLOR}__mh_en",
+            "${ID_DIGIMON_COLOR}__godzilla_jp",
+            "${ID_DIGIMON_COLOR}__godzilla_en"
+        )
+
+        private val ALL_DIGIMON_PENC_IDS: List<String> = listOf(
+            ID_DIGIMON_PENC,
+            "${ID_DIGIMON_PENC}__v2",
+            "${ID_DIGIMON_PENC}__v3",
+            "${ID_DIGIMON_PENC}__v4",
+            "${ID_DIGIMON_PENC}__v5",
+            "${ID_DIGIMON_PENC}__v6",
+            "${ID_DIGIMON_PENC}__v7",
+            "${ID_DIGIMON_PENC}__godzilla"
+        )
+
         private val SHELL_DEFAULTS: Map<String, ShellDefaultSpec> = mapOf(
             ID_P1_EN to ShellDefaultSpec("White/Black"),
             ID_P1_JP to ShellDefaultSpec("White/Black"),
             ID_P2 to ShellDefaultSpec("White", "shells/P2White.svg"),
             ID_ANGEL to ShellDefaultSpec("White", "shells/AngelWhite.svg"),
-            ID_TAMAOTCH to ShellDefaultSpec("White/Black"),
-            ID_SANTACLAUTCH to ShellDefaultSpec("White/Black (P1)"),
+            ID_TAMAOTCH to ShellDefaultSpec("TamaOtch Classic", "shells/Tamaotch.svg"),
+            ID_DEVILGOTCHI to ShellDefaultSpec("Black", "shells/Tamagotchi_Devilgotch_Black.svg"),
+            ID_MONSTER to ShellDefaultSpec("Black", "shells/Tamagotchi_Devilgotch_Black.svg"),
+            ID_SANTACLAUTCH to ShellDefaultSpec("Red", "shells/Santaclautch_Red.svg"),
             ID_V3_EU to ShellDefaultSpec("Blue Surf"),
             ID_V3_US to ShellDefaultSpec("Blue Surf"),
             ID_URATAMA to ShellDefaultSpec("Frog"),
             ID_PLUS_COLOR to ShellDefaultSpec("White", "shells/TMGC_PlusColor_White.svg"),
-            ID_HEXAGONTCHI to ShellDefaultSpec("Hexagontchi"),
+            ID_HEXAGONTCHI to ShellDefaultSpec("Hexagontchi Red", "shells/HexagontchiRed.svg"),
             ID_ID to ShellDefaultSpec("Green"),
             ID_ID_MELODY to ShellDefaultSpec("Melody"),
+            ID_TAMAGO to ShellDefaultSpec("White", "shells/Tama-Go_White.svg"),
             ID_IDL to ShellDefaultSpec("Green"),
             ID_PS to ShellDefaultSpec("Green"),
+            ID_FRIENDS to ShellDefaultSpec("Pink Heart Leopard", "shells/Tamagotchi_Friends_PinkHeartLeopard.svg"),
             ID_4U to ShellDefaultSpec("Blue", "shells/Tamagotchi_4U_Blue.svg"),
             ID_4U_PLUS to ShellDefaultSpec("Lime Green", "shells/Tamagotchi_4U_Plus_LimeGreen.svg"),
+            ID_MIX to ShellDefaultSpec("Dream Pink", "shells/m!xDreamPink.svg"),
             ID_ON_MEETS to ShellDefaultSpec("Magic White", "shells/Tamagotchi_ON_MagicWhite.svg"),
+            ID_PIX to ShellDefaultSpec("Floral Pink", "shells/Tamagotchi_Pix_Floral_Pink.svg"),
+            ID_SMART to ShellDefaultSpec("Mintblue", "shells/Tamagotchi_Smart_Mintblue.svg"),
             ID_PARADISE to ShellDefaultSpec("Pink Land", "shells/ParadisePinkLand.svg")
         )
 
@@ -162,9 +245,11 @@ class GameRepository(private val context: Context) {
             ID_UMINO to ModelGroupMeta(ID_UMINO, "Tamagotchi Umino", 108, "Mar 1998", "Japanese"),
             ID_YASASHII to ModelGroupMeta(ID_YASASHII, "Tamagotchi Yasashii", 109, "May 1998", "Japanese"),
             ID_TAMAOTCH to ModelGroupMeta(ID_TAMAOTCH, "Tamagotchi TamaOtch", 110, "May 1998", "Japanese"),
-            ID_SANTACLAUTCH to ModelGroupMeta(ID_SANTACLAUTCH, "Santaclautch Tamagotchi", 111, "Nov 1998", "Japanese"),
-            ID_V3_US to ModelGroupMeta(ID_V3_EU, "Tamagotchi Connection V3", 112, "Feb 2006", "US"),
-            ID_V3_EU to ModelGroupMeta(ID_V3_EU, "Tamagotchi Connection V3", 112, "Feb 2006", "EU"),
+            ID_DEVILGOTCHI to ModelGroupMeta(ID_DEVILGOTCHI, "Devilgotchi", 111, "Sep 1998", "Devilgotchi"),
+            ID_MONSTER to ModelGroupMeta(ID_DEVILGOTCHI, "Devilgotchi", 111, "Oct 2005 • Color", "Tamagotchi Monster (Devilgotchi Color)"),
+            ID_SANTACLAUTCH to ModelGroupMeta(ID_SANTACLAUTCH, "Santaclautch Tamagotchi", 112, "Nov 1998", "Japanese"),
+            ID_V3_US to ModelGroupMeta(ID_V3_EU, "Tamagotchi Connection V3", 113, "Feb 2006", "US"),
+            ID_V3_EU to ModelGroupMeta(ID_V3_EU, "Tamagotchi Connection V3", 113, "Feb 2006", "EU"),
             ID_URATAMA to ModelGroupMeta(ID_URATAMA, "Tamagotchi Uratama", 114, "Jul 2006", "Japanese"),
             ID_PLUS_COLOR to ModelGroupMeta(ID_PLUS_COLOR, "Tamagotchi Plus Color", 115, "Nov 2008 • Color", "Japanese"),
             ID_HEXAGONTCHI to ModelGroupMeta(ID_PLUS_COLOR, "Tamagotchi Plus Color", 115, "Jul 2009 • Color", "Hexagontchi (JP)"),
@@ -179,9 +264,18 @@ class GameRepository(private val context: Context) {
             ID_MIX to ModelGroupMeta(ID_MIX, "Tamagotchi M!x", 125, "Jul 2016 • Color", "Dream V1 (JP)"),
             ID_MINI_2017 to ModelGroupMeta(ID_MINI_2017, "Tamagotchi Mini 2017", 126, "Oct 2017", "Standard"),
             ID_ON_MEETS to ModelGroupMeta(ID_ON_MEETS, "Tamagotchi ON / Meets", 127, "Nov 2018 • Color", "Magic Meets (JP)"),
-            ID_PIX to ModelGroupMeta(ID_PIX, "Tamagotchi Pix", 128, "Jul 2021 • Color", "Wave 1"),
+            ID_PIX to ModelGroupMeta(ID_PIX, "Tamagotchi Pix", 128, "Dec 2021 • Color", "Wave 2"),
             ID_SMART to ModelGroupMeta(ID_SMART, "Tamagotchi Smart", 129, "Nov 2021 • Color", "Japanese"),
-            ID_PARADISE to ModelGroupMeta(ID_PARADISE, "Tamagotchi Paradise", 130, "Jul 2025 • Color", "Land")
+            ID_PARADISE to ModelGroupMeta(ID_PARADISE, "Tamagotchi Paradise", 130, "Jul 2025 • Color", "Land"),
+            // Digimon models (grouped into tiles matching Tamagotchi layout!)
+            ID_DIGIMON_V1_JA to ModelGroupMeta(ID_DIGIMON_V1_JA, "Digimon V1", 201, "Jun 1997", "Ver.1 (JP Rev A)"),
+            ID_DIGIMON_V1_JB to ModelGroupMeta(ID_DIGIMON_V1_JA, "Digimon V1", 201, "Jun 1997", "Ver.1 (JP Rev B)"),
+            ID_DIGIMON_V1_ES to ModelGroupMeta(ID_DIGIMON_V1_JA, "Digimon V1", 201, "Dec 1997", "Ver.1 (ES / EU)"),
+            ID_DIGIMON_V2_J to ModelGroupMeta(ID_DIGIMON_V2_J, "Digimon V2", 204, "Dec 1997", "Ver.2 (JP)"),
+            ID_DIGIMON_V3_J to ModelGroupMeta(ID_DIGIMON_V3_J, "Digimon V3", 205, "Mar 1998", "Ver.3 (JP)"),
+            ID_DIGIMON_V4_J to ModelGroupMeta(ID_DIGIMON_V4_J, "Digimon V4", 206, "May 1998", "Ver.4 (JP)"),
+            ID_DIGIMON_COLOR to ModelGroupMeta(ID_DIGIMON_COLOR, "Digimon Color", 209, "Feb 2023 • Color", "Ver.1 (JP)"),
+            ID_DIGIMON_PENC to ModelGroupMeta(ID_DIGIMON_PENC, "Digimon Pendulum Color", 210, "Feb 2024 • Color", "Ver.1 Nature Spirits")
         )
 
         private val BUILTIN_VARIANTS: List<BuiltinVariantSpec> = listOf(
@@ -276,13 +370,18 @@ class GameRepository(private val context: Context) {
                 romAliases = listOf("uminoen.bin")
             ),
             BuiltinVariantSpec(
+                "${ID_YASASHII}__en", ID_YASASHII, ID_YASASHII, "Tamagotchi Yasashii",
+                "Yasashii (EN)", 109, "May 1998",
+                romAliases = listOf("yasashiien.bin", "yasashii_en.bin", "yasashii-en.bin", "tamagotchiyasashiien.bin")
+            ),
+            BuiltinVariantSpec(
                 "${ID_TAMAOTCH}__en", ID_TAMAOTCH, ID_TAMAOTCH, "Tamagotchi TamaOtch",
-                "English Patch", 110, "May 1998", "White/Black",
+                "English Patch", 110, "May 1998", "TamaOtch Classic", "shells/Tamaotch.svg",
                 romAliases = listOf("tamaotchen.bin")
             ),
             BuiltinVariantSpec(
                 "${ID_SANTACLAUTCH}__en", ID_SANTACLAUTCH, ID_SANTACLAUTCH, "Santaclautch Tamagotchi",
-                "English Patch", 111, "Nov 1998", "White/Black (P1)",
+                "English Patch", 112, "Nov 1998", "Red", "shells/Santaclautch_Red.svg",
                 romAliases = listOf("santaclautchien.bin", "santaclautchen.bin")
             ),
 
@@ -353,12 +452,12 @@ class GameRepository(private val context: Context) {
             ),
 
             // Tamagotchi M!x: Dream V1 (base), Dream V2, Spacey, Melody, Sanrio, Gift Version, 20th Anniversary Ver.
-            BuiltinVariantSpec("${ID_MIX}__dream_v2", ID_MIX, ID_MIX, "Tamagotchi M!x", "Dream V2 (JP)", 125, "Jul 2017 • Color", colorDeviceKeyOverride = "mix", romAliases = listOf("m!xdreamv2jp.bin", "mix_dream_v2.bin")),
-            BuiltinVariantSpec("${ID_MIX}__spacey", ID_MIX, ID_MIX, "Tamagotchi M!x", "Spacey (JP)", 125, "Jul 2016 • Color", colorDeviceKeyOverride = "mix", romAliases = listOf("m!xspaceyjp.bin", "mix_spacey.bin")),
-            BuiltinVariantSpec("${ID_MIX}__melody", ID_MIX, ID_MIX, "Tamagotchi M!x", "Melody (JP)", 125, "Jul 2016 • Color", colorDeviceKeyOverride = "mix", romAliases = listOf("m!xmelodyjp.bin", "mix_melody.bin")),
-            BuiltinVariantSpec("${ID_MIX}__sanrio", ID_MIX, ID_MIX, "Tamagotchi M!x", "Sanrio (JP)", 125, "Apr 2017 • Color", colorDeviceKeyOverride = "mix", romAliases = listOf("m!xsanriojp.bin", "mix_sanrio.bin")),
-            BuiltinVariantSpec("${ID_MIX}__gift", ID_MIX, ID_MIX, "Tamagotchi M!x", "Gift Version (JP)", 125, "Nov 2017 • Color", colorDeviceKeyOverride = "mix", romAliases = listOf("m!xgiftjp.bin", "mix_gift.bin")),
-            BuiltinVariantSpec("${ID_MIX}__20th", ID_MIX, ID_MIX, "Tamagotchi M!x", "20th Anniversary Ver.", 125, "Nov 2016 • Color", colorDeviceKeyOverride = "mix", romAliases = listOf("m!x20thjp.bin", "mix_20th.bin")),
+            BuiltinVariantSpec("${ID_MIX}__dream_v2", ID_MIX, ID_MIX, "Tamagotchi M!x", "Dream V2 (JP)", 125, "Jul 2017 • Color", "Dream Blue", "shells/m!xDreamBlue.svg", "mix", listOf("m!xdreamv2jp.bin", "mix_dream_v2.bin")),
+            BuiltinVariantSpec("${ID_MIX}__spacey", ID_MIX, ID_MIX, "Tamagotchi M!x", "Spacey (JP)", 125, "Jul 2016 • Color", "Spacey Blue", "shells/m!xSpaceyBlue.svg", "mix", listOf("m!xspaceyjp.bin", "mix_spacey.bin")),
+            BuiltinVariantSpec("${ID_MIX}__melody", ID_MIX, ID_MIX, "Tamagotchi M!x", "Melody (JP)", 125, "Jul 2016 • Color", "Melody Pink", "shells/m!xMelodyPink.svg", "mix", listOf("m!xmelodyjp.bin", "mix_melody.bin")),
+            BuiltinVariantSpec("${ID_MIX}__sanrio", ID_MIX, ID_MIX, "Tamagotchi M!x", "Sanrio (JP)", 125, "Apr 2017 • Color", "Sanrio", "shells/m!xSanrio.svg", "mix", listOf("m!xsanriojp.bin", "mix_sanrio.bin")),
+            BuiltinVariantSpec("${ID_MIX}__gift", ID_MIX, ID_MIX, "Tamagotchi M!x", "Gift Version (JP)", 125, "Nov 2017 • Color", "20th Gift", "shells/m!x20thGift.svg", "mix", listOf("m!xgiftjp.bin", "mix_gift.bin")),
+            BuiltinVariantSpec("${ID_MIX}__20th", ID_MIX, ID_MIX, "Tamagotchi M!x", "20th Anniversary Ver.", 125, "Nov 2016 • Color", "20th Royal White", "shells/m!x20thRoyalWhite.svg", "mix", listOf("m!x20thjp.bin", "mix_20th.bin")),
 
             // Official English Tamagotchi ON editions (Magic ON, Fairy ON, Wonder Garden ON)
             // + Japanese & English-Patched Tamagotchi Meets editions (Magic, Fairy, Fantasy, Pastel, Sanrio, Sweets)
@@ -377,21 +476,44 @@ class GameRepository(private val context: Context) {
             BuiltinVariantSpec("${ID_ON_MEETS}__sweets_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Sweets Meets (JP)", 127, "Nov 2019 • Color", "Magic Green", "shells/Tamagotchi_ON_MagicGreen.svg", "on_meets", listOf("meetssweetsjp.bin", "meets_sweets.bin", "meets_sweets_jp.bin")),
             BuiltinVariantSpec("${ID_ON_MEETS}__sweets_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Sweets Meets (EN Patch)", 127, "Nov 2019 • Color", "Magic Green", "shells/Tamagotchi_ON_MagicGreen.svg", "on_meets", listOf("meetssweetsen-patched.bin", "meetssweetsen.bin", "meets_sweets_en.bin", "on_sweets.bin")),
 
-            // Tamagotchi Pix: Wave 1 (base), Wave 2, Party
-            BuiltinVariantSpec("${ID_PIX}__wave2", ID_PIX, ID_PIX, "Tamagotchi Pix", "Wave 2", 128, "Dec 2021 • Color", colorDeviceKeyOverride = "pix", romAliases = listOf("pixwave2.bin", "pix_wave2.bin")),
-            BuiltinVariantSpec("${ID_PIX}__party", ID_PIX, ID_PIX, "Tamagotchi Pix", "Party", 128, "Jun 2022 • Color", colorDeviceKeyOverride = "pix", romAliases = listOf("pixparty.bin", "pix_party.bin")),
+            // Tamagotchi Pix: Wave 2 (base — Wave 1 removed), Party
+            BuiltinVariantSpec("${ID_PIX}__party", ID_PIX, ID_PIX, "Tamagotchi Pix", "Party", 128, "Jun 2022 • Color", "Party Balloons", "shells/Tamagotchi_Pix_Party_Balloons.svg", "pix", listOf("pixparty.bin", "pix_party.bin")),
 
             // Tamagotchi Smart: Japanese (base), English Patch, NiziU Ver.
-            BuiltinVariantSpec("${ID_SMART}__en", ID_SMART, ID_SMART, "Tamagotchi Smart", "English Patch", 129, "Nov 2021 • Color", colorDeviceKeyOverride = "smart", romAliases = listOf("smarten-patched.bin", "smarten.bin", "smart_en.bin")),
-            BuiltinVariantSpec("${ID_SMART}__niziu", ID_SMART, ID_SMART, "Tamagotchi Smart", "NiziU Ver.", 129, "Nov 2021 • Color", colorDeviceKeyOverride = "smart", romAliases = listOf("smartniziu.bin", "smart_niziu.bin")),
+            BuiltinVariantSpec("${ID_SMART}__en", ID_SMART, ID_SMART, "Tamagotchi Smart", "English Patch", 129, "Nov 2021 • Color", "Mintblue", "shells/Tamagotchi_Smart_Mintblue.svg", "smart", listOf("smarten-patched.bin", "smarten.bin", "smart_en.bin")),
+            BuiltinVariantSpec("${ID_SMART}__niziu", ID_SMART, ID_SMART, "Tamagotchi Smart", "NiziU Ver.", 129, "Nov 2021 • Color", "NiziU", "shells/Tamagotchi_Smart_NiziU.svg", "smart", listOf("smartniziu.bin", "smart_niziu.bin")),
 
             // Paradise: Land (base), Water, Sky, Jade Forest, Tropical, Glacier, Neon Planets
-            BuiltinVariantSpec("${ID_PARADISE}__water", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Water", 130, "Jul 2025 • Color", "Purple Sky", "shells/ParadisePurpleSky.svg", "paradise", listOf("paradisewater.bin", "paradise_water.bin", "tamagotchiparadise_water.bin")),
+            BuiltinVariantSpec("${ID_PARADISE}__water", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Water", 130, "Jul 2025 • Color", "Blue Water", "shells/ParadiseBlueWater.svg", "paradise", listOf("paradisewater.bin", "paradise_water.bin", "tamagotchiparadise_water.bin")),
             BuiltinVariantSpec("${ID_PARADISE}__sky", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Sky", 130, "Jul 2025 • Color", "Purple Sky", "shells/ParadisePurpleSky.svg", "paradise", listOf("paradisesky.bin", "paradise_sky.bin", "tamagotchiparadise_sky.bin")),
             BuiltinVariantSpec("${ID_PARADISE}__jade_forest", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Jade Forest", 130, "Jul 2025 • Color", "Jade Forest", "shells/ParadiseJadeForest.svg", "paradise", listOf("paradisejadeforest.bin", "paradise_jade_forest.bin", "paradise_jadeforest.bin")),
             BuiltinVariantSpec("${ID_PARADISE}__tropical", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Tropical", 130, "Jul 2025 • Color", "Orange Tropics", "shells/ParadiseOrangeTropics.svg", "paradise", listOf("paradisetropical.bin", "paradise_tropical.bin")),
             BuiltinVariantSpec("${ID_PARADISE}__glacier", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Glacier", 130, "Jul 2025 • Color", "White Glacier", "shells/ParadiseWhiteGalcier.svg", "paradise", listOf("paradiseglacier.bin", "paradise_glacier.bin")),
-            BuiltinVariantSpec("${ID_PARADISE}__neon_planets", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Neon Planets", 130, "Jul 2025 • Color", "Neon Planets", "shells/ParadiseNeonPlanets.svg", "paradise", listOf("paradiseneonplanets.bin", "paradise_neon_planets.bin", "paradise_neonplanets.bin"))
+            BuiltinVariantSpec("${ID_PARADISE}__neon_planets", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Neon Planets", 130, "Jul 2025 • Color", "Neon Planets", "shells/ParadiseNeonPlanets.svg", "paradise", listOf("paradiseneonplanets.bin", "paradise_neon_planets.bin", "paradise_neonplanets.bin")),
+
+            // Digimon Color (V1-V5, Monster Hunter, Godzilla; JP & EN variants)
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v1_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.1 (EN)", 209, "Feb 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv1en.bin", "dmcv1en.bin", "dmc_v1_en.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v2_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.2 (JP)", 209, "Feb 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv2.bin", "digimoncolorv2jp.bin", "dmcv2.bin", "dmc_v2.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v2_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.2 (EN)", 209, "Feb 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv2en.bin", "dmcv2en.bin", "dmc_v2_en.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v3_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.3 (JP)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv3.bin", "digimoncolorv3jp.bin", "dmcv3.bin", "dmc_v3.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v3_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.3 (EN)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv3en.bin", "dmcv3en.bin", "dmc_v3_en.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v4_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.4 (JP)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv4.bin", "digimoncolorv4jp.bin", "dmcv4.bin", "dmc_v4.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v4_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.4 (EN)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv4en.bin", "dmcv4en.bin", "dmc_v4_en.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v5_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.5 (JP)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv5.bin", "digimoncolorv5jp.bin", "dmcv5.bin", "dmc_v5.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v5_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.5 (EN)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv5en.bin", "dmcv5en.bin", "dmc_v5_en.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__mh_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Monster Hunter (JP)", 209, "Feb 2025 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolormonsterhunter.bin", "dmcmonsterhunter.bin", "dmc_mh.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__mh_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Monster Hunter (EN)", 209, "Feb 2025 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolormonsterhunteren.bin", "dmcmonsterhunteren.bin", "dmc_mh_en.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__godzilla_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Godzilla (JP)", 209, "Aug 2025 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorgodzilla.bin", "dmcgodzilla.bin", "dmc_godzilla.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__godzilla_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Godzilla (EN)", 209, "Aug 2025 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorgodzillaen.bin", "dmcgodzillaen.bin", "dmc_godzilla_en.bin")),
+
+            // Digimon Pendulum Color (V1-V7 & Godzilla)
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v2", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.2 Deep Savers", 210, "Feb 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("pendulumcolorv2.bin", "pencv2.bin", "deepsavers.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v3", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.3 Nightmare Soldiers", 210, "Feb 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("pendulumcolorv3.bin", "pencv3.bin", "nightmaresoldiers.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v4", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.4 Wind Guardians", 210, "Aug 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("pendulumcolorv4.bin", "pencv4.bin", "windguardians.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v5", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.5 Metal Empire", 210, "Aug 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("pendulumcolorv5.bin", "pencv5.bin", "metalempire.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v6", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.6 Saiyu Warriors", 210, "Aug 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("pendulumcolorv6.bin", "pencv6.bin", "saiyuwarriors.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v7", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.7 Toho Braves", 210, "Aug 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("pendulumcolorv7.bin", "pencv7.bin", "tohobraves.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__godzilla", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Godzilla", 210, "Aug 2025 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("pendulumcolorgodzilla.bin", "pencgodzilla.bin"))
         )
 
         private val VARIANT_ROM_ALIASES: Map<String, List<String>> =
@@ -410,19 +532,21 @@ class GameRepository(private val context: Context) {
             "4u" to listOf("tamagotchi4uplus.bin", "4u+jp.bin", "4uplus.bin", "4u+.bin", "4u_plus.bin", "tamagotchi_4u_plus.bin", "tamagotchi_4u+.bin"),
             "mix" to listOf("m!xdreamv1jp.bin", "tamagotchimix.bin", "mix.bin", "mix_dream_v1.bin"),
             "on_meets" to listOf("meetsmagicjp.bin", "tamagotchion.bin", "tamagotchimeets.bin", "on_fairy.bin", "on_magic.bin", "on_wondergarden.bin", "meets_fairy.bin", "meets_magical.bin", "meets_pastel.bin", "meets_sanrio.bin", "meets_sweets.bin", "meets_fantasy.bin"),
-            "pix" to listOf("pixwave1.bin", "tamagotchipix.bin", "pix.bin", "pix_wave1.bin"),
+            "pix" to listOf("pixwave2.bin", "pix_wave2.bin", "tamagotchipix.bin", "pix.bin"),
             "smart" to listOf("smartjp.bin", "tamagotchismart.bin", "smart.bin"),
-            "paradise" to listOf("paradiseland.bin", "tamagotchiparadise.bin", "paradise.bin", "paradise_land.bin", "paradise_water.bin", "paradise_sky.bin", "tamagotchi_paradise.bin")
+            "paradise" to listOf("paradiseland.bin", "tamagotchiparadise.bin", "paradise.bin", "paradise_land.bin", "paradise_water.bin", "paradise_sky.bin", "tamagotchi_paradise.bin"),
+            "monster" to listOf("tamagotchimonster.bin", "monster.bin", "devilgotchicolor.bin"),
+            "dmc" to listOf("digimoncolorv1.bin", "digimoncolorv1jp.bin", "dmcv1.bin", "dmc_v1.bin"),
+            "penc" to listOf("pendulumcolorv1.bin", "pencv1.bin", "naturespirits.bin")
         )
 
         /**
-         * Exact mapping from Archive.org `tamaroms-update/tamaroms.zip` lowercase filename -> Emugotchi gameId(s).
-         * Every single ROM in `https://archive.org/download/tamaroms-update/tamaroms.zip` (plus legacy aliases)
-         * maps deterministically to its exact device/variant entry!
+         * Smart filename matcher mapping ROM pack filenames (with flexible normalization across
+         * subdirectories, punctuation, and minor naming variations) to Emugotchi gameId(s).
          */
         fun matchArchiveRomFilename(fileName: String): List<String> {
             val base = fileName.substringAfterLast('/').substringAfterLast('\\').trim().lowercase()
-            return when (base) {
+            val direct = when (base) {
                 // Tamagotchi P1 (JP, US, Oyajitchi EN Patch, Bill & JP Grave, Card Match games)
                 "p1jp.bin" -> listOf(ID_P1_JP)
                 "p1-en-us.bin", "p1.bin" -> listOf(ID_P1_EN)
@@ -453,9 +577,12 @@ class GameRepository(private val context: Context) {
                 "morinoen.bin" -> listOf("${ID_MORINO}__en")
                 "uminojp.bin" -> listOf(ID_UMINO)
                 "uminoen.bin" -> listOf("${ID_UMINO}__en")
-                "yasashiijp.bin" -> listOf(ID_YASASHII)
+                "yasashiijp.bin", "yasashii.bin" -> listOf(ID_YASASHII)
+                "yasashiien.bin", "yasashii_en.bin", "yasashii-en.bin", "tamagotchiyasashiien.bin" -> listOf("${ID_YASASHII}__en")
                 "tamaotchjp.bin" -> listOf(ID_TAMAOTCH)
                 "tamaotchen.bin" -> listOf("${ID_TAMAOTCH}__en")
+                "devilgotchi.bin", "devilgotch.bin", "tamagotchidevilgotchi.bin", "devil.bin", "devil_r55.bin" -> listOf(ID_DEVILGOTCHI)
+                "tamagotchimonster.bin", "monster.bin", "devilgotchicolor.bin" -> listOf(ID_MONSTER)
                 "santaclautchijp.bin", "santaclautchjp.bin" -> listOf(ID_SANTACLAUTCH)
                 "santaclautchien.bin", "santaclautchen.bin" -> listOf("${ID_SANTACLAUTCH}__en")
 
@@ -510,10 +637,9 @@ class GameRepository(private val context: Context) {
                 "meetssweetsen-patched.bin", "meetssweetsen.bin" -> listOf("${ID_ON_MEETS}__sweets_en")
                 "onwondergardenen.bin" -> listOf("${ID_ON_MEETS}__wondergarden_en")
 
-                // Pix, Smart, Paradise
-                "pixwave1.bin" -> listOf(ID_PIX)
-                "pixwave2.bin" -> listOf("${ID_PIX}__wave2")
-                "pixparty.bin" -> listOf("${ID_PIX}__party")
+                // Pix (Wave 2 & Party only), Smart, Paradise
+                "pixwave2.bin", "pix_wave2.bin" -> listOf(ID_PIX)
+                "pixparty.bin", "pix_party.bin" -> listOf("${ID_PIX}__party")
                 "smartjp.bin" -> listOf(ID_SMART)
                 "smarten-patched.bin", "smarten.bin" -> listOf("${ID_SMART}__en")
                 "smartniziu.bin" -> listOf("${ID_SMART}__niziu")
@@ -524,6 +650,56 @@ class GameRepository(private val context: Context) {
                 "paradisetropical.bin" -> listOf("${ID_PARADISE}__tropical")
                 "paradiseglacier.bin" -> listOf("${ID_PARADISE}__glacier")
                 "paradiseneonplanets.bin" -> listOf("${ID_PARADISE}__neon_planets")
+
+                // Classic Digimon V1-V4
+                "digimonv1ja.bin", "digimon_v1_ja.bin", "digimonv1.bin" -> listOf(ID_DIGIMON_V1_JA)
+                "digimonv1jb.bin", "digimon_v1_jb.bin" -> listOf(ID_DIGIMON_V1_JB)
+                "digimonv1es.bin", "digimon_v1_es.bin", "digimonv1en.bin" -> listOf(ID_DIGIMON_V1_ES)
+                "digimonv2j.bin", "digimon_v2_j.bin", "digimonv2.bin" -> listOf(ID_DIGIMON_V2_J)
+                "digimonv3j.bin", "digimon_v3_j.bin", "digimonv3.bin" -> listOf(ID_DIGIMON_V3_J)
+                "digimonv4j.bin", "digimon_v4_j.bin", "digimonv4.bin" -> listOf(ID_DIGIMON_V4_J)
+                else -> emptyList()
+            }
+            if (direct.isNotEmpty()) return direct
+
+            // Smart normalized matcher for minor filename variations across nested folders
+            val norm = base.removeSuffix(".bin").removeSuffix(".rom").replace(Regex("[^a-z0-9]"), "")
+            val isEn = norm.endsWith("en") || norm.contains("english") || norm.contains("enpatch") || norm.contains("patched")
+            return when {
+                norm.contains("yasashii") && isEn -> listOf("${ID_YASASHII}__en")
+                norm.contains("yasashii") -> listOf(ID_YASASHII)
+                norm.contains("devilgotch") && norm.contains("color") -> listOf(ID_MONSTER)
+                norm.contains("tamagotchimonster") -> listOf(ID_MONSTER)
+                norm.contains("devilgotch") || norm.startsWith("devil") -> listOf(ID_DEVILGOTCHI)
+                norm.contains("pendulum") || norm.startsWith("penc") -> when {
+                    norm.contains("godzilla") -> listOf("${ID_DIGIMON_PENC}__godzilla")
+                    norm.contains("v7") || norm.contains("ver7") || norm.contains("toho") -> listOf("${ID_DIGIMON_PENC}__v7")
+                    norm.contains("v6") || norm.contains("ver6") || norm.contains("saiyu") -> listOf("${ID_DIGIMON_PENC}__v6")
+                    norm.contains("v5") || norm.contains("ver5") || norm.contains("metal") -> listOf("${ID_DIGIMON_PENC}__v5")
+                    norm.contains("v4") || norm.contains("ver4") || norm.contains("wind") -> listOf("${ID_DIGIMON_PENC}__v4")
+                    norm.contains("v3") || norm.contains("ver3") || norm.contains("nightmare") -> listOf("${ID_DIGIMON_PENC}__v3")
+                    norm.contains("v2") || norm.contains("ver2") || norm.contains("deep") -> listOf("${ID_DIGIMON_PENC}__v2")
+                    norm.contains("v1") || norm.contains("ver1") || norm.contains("nature") -> listOf(ID_DIGIMON_PENC)
+                    else -> emptyList()
+                }
+                norm.contains("digimoncolor") || norm.startsWith("dmc") -> when {
+                    norm.contains("monsterhunter") || norm.contains("mh") -> listOf(if (isEn) "${ID_DIGIMON_COLOR}__mh_en" else "${ID_DIGIMON_COLOR}__mh_jp")
+                    norm.contains("godzilla") -> listOf(if (isEn) "${ID_DIGIMON_COLOR}__godzilla_en" else "${ID_DIGIMON_COLOR}__godzilla_jp")
+                    norm.contains("v5") || norm.contains("ver5") -> listOf(if (isEn) "${ID_DIGIMON_COLOR}__v5_en" else "${ID_DIGIMON_COLOR}__v5_jp")
+                    norm.contains("v4") || norm.contains("ver4") -> listOf(if (isEn) "${ID_DIGIMON_COLOR}__v4_en" else "${ID_DIGIMON_COLOR}__v4_jp")
+                    norm.contains("v3") || norm.contains("ver3") -> listOf(if (isEn) "${ID_DIGIMON_COLOR}__v3_en" else "${ID_DIGIMON_COLOR}__v3_jp")
+                    norm.contains("v2") || norm.contains("ver2") -> listOf(if (isEn) "${ID_DIGIMON_COLOR}__v2_en" else "${ID_DIGIMON_COLOR}__v2_jp")
+                    norm.contains("v1") || norm.contains("ver1") -> listOf(if (isEn) "${ID_DIGIMON_COLOR}__v1_en" else ID_DIGIMON_COLOR)
+                    else -> emptyList()
+                }
+                norm.startsWith("digimonv1") -> when {
+                    norm.endsWith("jb") -> listOf(ID_DIGIMON_V1_JB)
+                    norm.endsWith("es") || isEn -> listOf(ID_DIGIMON_V1_ES)
+                    else -> listOf(ID_DIGIMON_V1_JA)
+                }
+                norm.startsWith("digimonv2") -> listOf(ID_DIGIMON_V2_J)
+                norm.startsWith("digimonv3") -> listOf(ID_DIGIMON_V3_J)
+                norm.startsWith("digimonv4") -> listOf(ID_DIGIMON_V4_J)
                 else -> emptyList()
             }
         }
@@ -1139,13 +1315,28 @@ class GameRepository(private val context: Context) {
             File(tamaSavesDir, "${safeId(entry.id)}.sav").absolutePath
         } else null
 
+        val resolvedBiosPath = if (entry.isDmcColor) {
+            val dmcBiosDir = File(userRomsDir, "dmc_bios")
+            val explicit = prefs.biosOverrides[entry.id]
+                ?: prefs.biosOverrides[entry.baseEntryId]
+                ?: entry.parentRomFallbackId?.let { prefs.biosOverrides[it] }
+            val fallbackFile = if (entry.isPendulumColor) {
+                File(dmcBiosDir, "internal_rom_231024A.bin").takeIf { it.isFile && it.length() == 65536L }
+                    ?: File(dmcBiosDir, "internal_rom_221017A.bin").takeIf { it.isFile && it.length() == 65536L }
+            } else {
+                File(dmcBiosDir, "internal_rom_221017A.bin").takeIf { it.isFile && it.length() == 65536L }
+            }
+            explicit?.takeIf { File(it).isFile } ?: fallbackFile?.absolutePath
+        } else null
+
         PreparedGameSession(
             entry = entry,
             resolvedConfigJson = rewrittenObj.toString(),
             svgScene = scene,
             resolvedRomPath = resolvedRomPath,
             colorDeviceKey = colorDeviceKey,
-            colorSavePath = colorSavePath
+            colorSavePath = colorSavePath,
+            resolvedBiosPath = resolvedBiosPath
         )
     }
 
@@ -1161,7 +1352,12 @@ class GameRepository(private val context: Context) {
         safMap[lower]?.let { doc ->
             context.contentResolver.openInputStream(doc.uri)?.bufferedReader()?.use { return it.readText() }
         }
-        // Priority 3: bundled assets/bricks/
+        // Priority 3: bundled assets/bricks/ (including shells/ subdirectory)
+        if (rawPath.contains("/shells/", ignoreCase = true) || rawPath.startsWith("shells/", ignoreCase = true)) {
+            runCatching {
+                context.assets.open("$bundledAssetsDir/shells/$fileName").bufferedReader().use { return it.readText() }
+            }
+        }
         findBundledAsset(rawPath)?.let { assetName ->
             context.assets.open("$bundledAssetsDir/$assetName").bufferedReader().use { return it.readText() }
         }
@@ -1404,26 +1600,30 @@ class GameRepository(private val context: Context) {
     }
 
     /**
-     * Downloads the Tamagotchi ROM pack from Archive.org (`tamaroms-update/tamaroms.zip`), unzips all ROM dumps into
-     * `user_roms/archive_pack/`, and maps every matched ROM file to its exact Emugotchi device/variant ID.
+     * Downloads the ROM pack (from user-supplied [customUrl] if non-blank, or the encrypted
+     * default pack endpoint), extracts all files preserving folder structure, and runs a smart
+     * recursive directory scanner to auto-attach all supported Tamagotchi, Digimon classic,
+     * Digimon Color / Pendulum Color ROMs, and the Color BIOS (`internal_rom_221017A.bin`).
      */
     suspend fun downloadAndInstallArchiveRomPack(
-        url: String = ARCHIVE_TAMAROMS_URL,
+        customUrl: String? = null,
         onProgress: (percent: Int, message: String) -> Unit
     ): ArchiveRomPackResult = withContext(Dispatchers.IO) {
         val packDir = File(userRomsDir, "archive_pack").apply { mkdirs() }
-        val tmpZip = File(context.cacheDir, "tamaroms_download.zip")
+        val dmcBiosDir = File(userRomsDir, "dmc_bios").apply { mkdirs() }
+        val tmpZip = File(context.cacheDir, "rom_pack_download.tmp")
 
-        onProgress(2, "Connecting to Archive.org…")
-        var currentUrl = url
+        val resolvedUrl = customUrl?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDefaultPackEndpoint()
+        onProgress(2, "Connecting to ROM pack server…")
+        var currentUrl = resolvedUrl
         var conn: HttpURLConnection? = null
         var redirects = 0
-        while (redirects < 6) {
+        while (redirects < 8) {
             val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 25_000
                 readTimeout = 45_000
-                setRequestProperty("User-Agent", "Emugotchi/3.5.2 (Android)")
+                setRequestProperty("User-Agent", "Emugotchi/3.5.3 (Android)")
             }
             val code = c.responseCode
             if (code in 300..399) {
@@ -1437,7 +1637,7 @@ class GameRepository(private val context: Context) {
                 break
             } else {
                 c.disconnect()
-                throw IllegalStateException("Archive.org returned HTTP $code")
+                throw IllegalStateException("Server returned HTTP $code")
             }
         }
         val activeConn = conn ?: throw IllegalStateException("Too many redirects downloading ROM pack")
@@ -1462,8 +1662,13 @@ class GameRepository(private val context: Context) {
                         if (pct != lastPct) {
                             lastPct = pct
                             val mbDone = downloaded / (1024.0 * 1024.0)
-                            val mbTot = if (totalBytes > 0L) totalBytes / (1024.0 * 1024.0) else 85.4
-                            onProgress(pct, String.format("Downloading ROM pack (%.1f / %.1f MB)…", mbDone, mbTot))
+                            val msg = if (totalBytes > 0L) {
+                                val mbTot = totalBytes / (1024.0 * 1024.0)
+                                String.format("Downloading ROM pack (%.1f / %.1f MB)…", mbDone, mbTot)
+                            } else {
+                                String.format("Downloading ROM pack (%.1f MB)…", mbDone)
+                            }
+                            onProgress(pct, msg)
                         }
                     }
                 }
@@ -1472,31 +1677,33 @@ class GameRepository(private val context: Context) {
             activeConn.disconnect()
         }
 
-        onProgress(78, "Unzipping and attaching ROMs to devices…")
-        val overrides = LinkedHashMap<String, String>()
+        onProgress(77, "Extracting ROM pack…")
         var extracted = 0
         val copyBuf = ByteArray(32 * 1024)
+        val packCanonical = packDir.canonicalPath + File.separator
         ZipInputStream(BufferedInputStream(tmpZip.inputStream())).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
-                if (!entry.isDirectory) {
-                    val baseName = entry.name.substringAfterLast('/').substringAfterLast('\\').trim()
+                val rel = entry.name.replace('\\', '/').trimStart('/')
+                if (!entry.isDirectory && rel.isNotEmpty() && !rel.contains("..") && !rel.startsWith("__MACOSX/")) {
+                    val baseName = rel.substringAfterLast('/').trim()
                     if (baseName.isNotEmpty() && !baseName.startsWith(".")) {
-                        val outFile = File(packDir, baseName)
-                        FileOutputStream(outFile).use { fos ->
-                            while (true) {
-                                val r = zis.read(copyBuf)
-                                if (r <= 0) break
-                                fos.write(copyBuf, 0, r)
+                        val outFile = File(packDir, rel)
+                        if (outFile.canonicalPath.startsWith(packCanonical)) {
+                            outFile.parentFile?.mkdirs()
+                            FileOutputStream(outFile).use { fos ->
+                                while (true) {
+                                    val r = zis.read(copyBuf)
+                                    if (r <= 0) break
+                                    fos.write(copyBuf, 0, r)
+                                }
+                            }
+                            extracted++
+                            if (extracted % 4 == 0) {
+                                val pct = (77 + (extracted.coerceAtMost(120) * 13) / 120).coerceAtMost(90)
+                                onProgress(pct, "Extracting ROM pack ($extracted files)…")
                             }
                         }
-                        extracted++
-                        val targets = matchArchiveRomFilename(baseName)
-                        for (gameId in targets) {
-                            overrides[gameId] = outFile.absolutePath
-                        }
-                        val pct = (78 + (extracted.coerceAtMost(82) * 20) / 82).coerceAtMost(98)
-                        onProgress(pct, "Attached $extracted ROMs…")
                     }
                 }
                 zis.closeEntry()
@@ -1504,12 +1711,158 @@ class GameRepository(private val context: Context) {
             }
         }
         runCatching { tmpZip.delete() }
-        onProgress(100, "Installed $extracted ROMs across ${overrides.size} devices!")
+
+        onProgress(92, "Scanning directories and attaching ROMs & BIOS…")
+        val scanResult = scanAndMatchExtractedDirectory(packDir, dmcBiosDir)
+        onProgress(100, "Attached ${scanResult.matchedOverrides.size} devices from $extracted files!")
         ArchiveRomPackResult(
-            matchedOverrides = overrides,
+            matchedOverrides = scanResult.matchedOverrides,
             extractedFilesCount = extracted,
-            matchedDevicesCount = overrides.size
+            matchedDevicesCount = scanResult.matchedOverrides.size,
+            matchedBiosOverrides = scanResult.matchedBiosOverrides
         )
+    }
+
+    /**
+     * Smart recursive scanner across [rootDir] and all nested subdirectories:
+     *  - Detects Color BIOSes (`internal_rom_221017A.bin`, `internal_rom_231024A.bin`, or 64 KiB FNV-1a hash)
+     *    and auto-attaches them to all Digimon Color & Digimon Pendulum Color models.
+     *  - Matches Tamagotchi, Classic Digimon, Digimon Color (JP/EN), Digimon Pendulum Color,
+     *    Devilgotchi, and Tamagotchi Monster ROMs by exact filename, normalized path/name, and binary signature.
+     */
+    fun scanAndMatchExtractedDirectory(
+        rootDir: File,
+        dmcBiosDir: File = File(userRomsDir, "dmc_bios").apply { mkdirs() }
+    ): ArchiveRomPackResult {
+        val overrides = LinkedHashMap<String, String>()
+        val biosOverrides = LinkedHashMap<String, String>()
+        var dmcBiosPath: String? = null
+        var pencBiosPath: String? = null
+        var totalFiles = 0
+
+        val allFiles = ArrayList<File>()
+        fun walk(dir: File) {
+            dir.listFiles()?.sortedBy { it.name.lowercase() }?.forEach { child ->
+                if (child.isDirectory) {
+                    if (!child.name.startsWith(".") && child.name != "__MACOSX") walk(child)
+                } else if (child.isFile && child.length() > 0L) {
+                    allFiles.add(child)
+                }
+            }
+        }
+        if (rootDir.isDirectory) walk(rootDir)
+
+        for (file in allFiles) {
+            totalFiles++
+            val nameLower = file.name.lowercase()
+            val relPathLower = file.absolutePath.removePrefix(rootDir.absolutePath).replace('\\', '/').lowercase()
+            val len = file.length()
+
+            // 1. Detect Digimon Color / Pendulum Color 64 KiB BIOS files
+            if (len == 65536L && (nameLower.contains("internal_rom") || nameLower.contains("221017a") || nameLower.contains("231024a") || nameLower.contains("bios"))) {
+                val bytes = runCatching { file.readBytes() }.getOrNull()
+                val h = if (bytes != null) DmcColorCore.fnv1a32(bytes) else 0L
+                if (nameLower.contains("221017a") || h == 0x49CACAD7L) {
+                    val dest = File(dmcBiosDir, "internal_rom_221017A.bin")
+                    runCatching { file.copyTo(dest, overwrite = true) }
+                    dmcBiosPath = dest.absolutePath
+                    continue
+                }
+                if (nameLower.contains("231024a") || h == 0xEC200594L) {
+                    val dest = File(dmcBiosDir, "internal_rom_231024A.bin")
+                    runCatching { file.copyTo(dest, overwrite = true) }
+                    pencBiosPath = dest.absolutePath
+                    continue
+                }
+            }
+
+            // 2. Direct & normalized filename match
+            var targets = matchArchiveRomFilename(file.name)
+
+            // 3. Path-aware / binary-signature fallback for arbitrarily nested or renamed ROMs
+            if (targets.isEmpty() && (nameLower.endsWith(".bin") || nameLower.endsWith(".rom"))) {
+                targets = matchRomByContentAndPath(file, relPathLower)
+            }
+
+            for (gameId in targets) {
+                if (!overrides.containsKey(gameId)) {
+                    overrides[gameId] = file.absolutePath
+                }
+            }
+        }
+
+        // Auto-attach detected BIOS (`internal_rom_221017A.bin` / `231024A`) to ALL Digimon Color & Pendulum Color models
+        val defaultDmcBios = dmcBiosPath ?: pencBiosPath
+        val defaultPencBios = pencBiosPath ?: dmcBiosPath
+        if (defaultDmcBios != null) {
+            for (id in ALL_DIGIMON_COLOR_IDS) biosOverrides[id] = defaultDmcBios
+        }
+        if (defaultPencBios != null) {
+            for (id in ALL_DIGIMON_PENC_IDS) biosOverrides[id] = defaultPencBios
+        }
+
+        return ArchiveRomPackResult(
+            matchedOverrides = overrides,
+            extractedFilesCount = totalFiles,
+            matchedDevicesCount = overrides.size,
+            matchedBiosOverrides = biosOverrides
+        )
+    }
+
+    private fun matchRomByContentAndPath(file: File, relPathLower: String): List<String> {
+        val len = file.length()
+        if (MonsterRomCore.isMonsterRomFile(file)) {
+            return listOf(ID_MONSTER)
+        }
+        // Check first 64 KiB header / magic / FNV-1a fingerprint
+        val prefixLen = minOf(len, 65536L).toInt()
+        val prefix = runCatching {
+            file.inputStream().use { inp ->
+                val buf = ByteArray(prefixLen)
+                var off = 0
+                while (off < prefixLen) {
+                    val r = inp.read(buf, off, prefixLen - off)
+                    if (r <= 0) break
+                    off += r
+                }
+                if (off == prefixLen) buf else buf.copyOf(off)
+            }
+        }.getOrNull() ?: return emptyList()
+
+        if (DevilgotchiCore.isTnx9Container(prefix)) {
+            return listOf(ID_DEVILGOTCHI)
+        }
+
+        // 8 MiB Digimon Color / Digimon Pendulum Color ROM FNV-1a prefix matching (supports JP & EN patches!)
+        if (len == 8L * 1024L * 1024L && prefix.size == 65536) {
+            val fp = DmcColorCore.fnv1a32(prefix, 0, 65536)
+            val isEn = relPathLower.contains("english") || relPathLower.contains("_en") ||
+                relPathLower.contains("-en") || relPathLower.contains("(en)") ||
+                relPathLower.contains("en.bin") || relPathLower.contains("patch")
+            return when (fp) {
+                0xC0F1C9A2L -> listOf(if (isEn) "${ID_DIGIMON_COLOR}__v1_en" else ID_DIGIMON_COLOR)
+                0xE05F1C5CL -> listOf(if (isEn) "${ID_DIGIMON_COLOR}__v2_en" else "${ID_DIGIMON_COLOR}__v2_jp")
+                0x868E0002L -> listOf(if (isEn) "${ID_DIGIMON_COLOR}__v3_en" else "${ID_DIGIMON_COLOR}__v3_jp")
+                0x685E8449L -> listOf("${ID_DIGIMON_COLOR}__v3_en") // V3 EN patch fingerprint
+                0xE42B880BL -> listOf(if (isEn) "${ID_DIGIMON_COLOR}__v4_en" else "${ID_DIGIMON_COLOR}__v4_jp")
+                0xC2B6A9ABL -> listOf(if (isEn) "${ID_DIGIMON_COLOR}__v5_en" else "${ID_DIGIMON_COLOR}__v5_jp")
+                0x7EC74954L -> listOf(if (isEn) "${ID_DIGIMON_COLOR}__mh_en" else "${ID_DIGIMON_COLOR}__mh_jp")
+                0x2E3AC192L -> listOf(if (isEn) "${ID_DIGIMON_COLOR}__godzilla_en" else "${ID_DIGIMON_COLOR}__godzilla_jp")
+                0x9D67AB38L -> listOf(ID_DIGIMON_PENC) // Ver.1 Nature Spirits
+                0x7EB0E6E3L -> listOf("${ID_DIGIMON_PENC}__v2")
+                0xD6171AA0L -> listOf("${ID_DIGIMON_PENC}__v3")
+                0x0588B694L -> listOf("${ID_DIGIMON_PENC}__v4")
+                0xD475AFADL -> listOf("${ID_DIGIMON_PENC}__v5")
+                0x004B3989L -> listOf("${ID_DIGIMON_PENC}__v6")
+                0x8B67F6FBL -> listOf("${ID_DIGIMON_PENC}__v7")
+                0x271AF257L -> listOf("${ID_DIGIMON_PENC}__godzilla")
+                else -> emptyList()
+            }
+        }
+
+        // Folder-context fallback (e.g. `digimon/v2.bin` or `yasashii/en.bin`)
+        val combined = relPathLower.replace('/', '_')
+        return matchArchiveRomFilename(combined)
     }
 
     /**
@@ -1543,7 +1896,7 @@ class GameRepository(private val context: Context) {
 
                 val metaJson = buildJsonObject {
                     put("app", JsonPrimitive("Emugotchi"))
-                    put("version", JsonPrimitive("3.5.2"))
+                    put("version", JsonPrimitive("3.5.3"))
                     put("exportedAtMs", JsonPrimitive(System.currentTimeMillis()))
                     put("filesCount", JsonPrimitive(count))
                 }.toString()

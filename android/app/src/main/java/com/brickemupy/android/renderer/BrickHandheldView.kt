@@ -417,6 +417,17 @@ class BrickHandheldView(context: Context) : View(context) {
                     }
                 }
             }
+            // 4b. External port-driven button LED glows (e.g. Yasashii backlit care buttons)
+            if (!fullScreenLcdMode && s.lampSegments.isNotEmpty()) {
+                for (lamp in s.lampSegments) {
+                    val o = lamp.currentOpacity
+                    if (o <= 0.01f) continue
+                    val glowAlpha = (o * 96f).roundToInt().coerceIn(0, 120)
+                    if (glowAlpha > 0) {
+                        drawSegmentPrimitives(canvas, lamp, 0xFFFF5A5A.toInt(), glowAlpha)
+                    }
+                }
+            }
         }
 
         // 4. Optional peripheral svg_output elements (LEDs / indicators)

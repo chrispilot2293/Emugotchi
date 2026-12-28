@@ -72,6 +72,7 @@ class BrickSvgScene(
     val overlaySvgXml: String?,
     val svgOutputXmls: Map<String, String>,
     val segments: List<LcdSegment>,
+    val lampSegments: List<LcdSegment> = emptyList(),
     val buttonBounds: List<FaceplateButtonBounds>,
     val hasReflectorElement: Boolean,
     val lcdDisplayBounds: RectF,
@@ -1389,29 +1390,56 @@ class BrickSvgScene(
                 FaceplateButtonBounds(id, rect)
             }
 
+            // Separate Yasashii-style external port lamp overlays (VRAM bytes >= 160 whose bounds sit directly
+            // on top of interactive shell buttons, e.g. 160_0..166_0) from monochrome LCD segments so they
+            // never paint solid black circles over buttons or distort lcdDisplayBounds / ghost bitmaps.
+            val lcdSegments = ArrayList<LcdSegment>(segments.size)
+            val buttonLampSegments = ArrayList<LcdSegment>(8)
+            val filteredSegmentsBounds = RectF()
+            for (seg in segments) {
+                val isPortButtonLamp = seg.ramByte >= 160 && buttonRects.values.any { br ->
+                    RectF.intersects(seg.bounds, br) &&
+                        seg.bounds.width() >= br.width() * 0.55f &&
+                        seg.bounds.height() >= br.height() * 0.55f
+                }
+                if (isPortButtonLamp) {
+                    buttonLampSegments.add(seg)
+                } else {
+                    lcdSegments.add(seg)
+                    if (!seg.bounds.isEmpty) {
+                        if (filteredSegmentsBounds.isEmpty) {
+                            filteredSegmentsBounds.set(seg.bounds)
+                        } else {
+                            filteredSegmentsBounds.union(seg.bounds)
+                        }
+                    }
+                }
+            }
+
             // Determine clean LCD display bounding box for Full-Screen LCD Mode
+            val effectiveSegBounds = if (!filteredSegmentsBounds.isEmpty) filteredSegmentsBounds else allSegmentsBounds
             val lcdBounds = when {
                 !reflectorBounds.isEmpty -> {
                     val merged = RectF(reflectorBounds)
-                    if (!allSegmentsBounds.isEmpty) {
-                        merged.union(allSegmentsBounds)
+                    if (!effectiveSegBounds.isEmpty) {
+                        merged.union(effectiveSegBounds)
                     }
                     merged
                 }
-                !allSegmentsBounds.isEmpty -> {
-                    val padX = allSegmentsBounds.width() * 0.045f
-                    val padY = allSegmentsBounds.height() * 0.045f
+                !effectiveSegBounds.isEmpty -> {
+                    val padX = effectiveSegBounds.width() * 0.045f
+                    val padY = effectiveSegBounds.height() * 0.045f
                     RectF(
-                        (allSegmentsBounds.left - padX).coerceAtLeast(0f),
-                        (allSegmentsBounds.top - padY).coerceAtLeast(0f),
-                        (allSegmentsBounds.right + padX).coerceAtMost(viewBoxW),
-                        (allSegmentsBounds.bottom + padY).coerceAtMost(viewBoxH)
+                        (effectiveSegBounds.left - padX).coerceAtLeast(0f),
+                        (effectiveSegBounds.top - padY).coerceAtLeast(0f),
+                        (effectiveSegBounds.right + padX).coerceAtMost(viewBoxW),
+                        (effectiveSegBounds.bottom + padY).coerceAtMost(viewBoxH)
                     )
                 }
                 else -> RectF(0f, 0f, viewBoxW, viewBoxH)
             }
 
-            val circularLayout = detectCircularLcdLayout(segments)
+            val circularLayout = detectCircularLcdLayout(lcdSegments)
 
             return BrickSvgScene(
                 viewBoxWidth = viewBoxW,
@@ -1420,7 +1448,8 @@ class BrickSvgScene(
                 bodyTemplateSvgXml = bodyBuilder.toString(),
                 overlaySvgXml = overlayXml,
                 svgOutputXmls = outputXmls,
-                segments = segments,
+                segments = lcdSegments,
+                lampSegments = buttonLampSegments,
                 buttonBounds = btnBoundsList,
                 hasReflectorElement = hasReflector,
                 lcdDisplayBounds = lcdBounds,
@@ -1716,6 +1745,29 @@ fun BrickSvgScene.updateVramOpacities(vram: ByteArray, motionBlur: Float): Boole
             if (next != cur) {
                 seg.currentOpacity = next
                 changed = true
+            }
+        }
+    }
+    if (lampSegments.isNotEmpty()) {
+        // External port-driven button LEDs (e.g. Yasashii 160_0..166_0): active-low when at least
+        // one port is driven high (unlit) and another is driven low (lit).
+        var anyHigh = false
+        for (lamp in lampSegments) {
+            if (lamp.ramByte < ramSize && ((vram[lamp.ramByte].toInt() ushr lamp.ramBit) and 1) != 0) {
+                anyHigh = true
+                break
+            }
+        }
+        for (lamp in lampSegments) {
+            val bit = if (lamp.ramByte < ramSize) ((vram[lamp.ramByte].toInt() ushr lamp.ramBit) and 1) else 1
+            val target = if (anyHigh && bit == 0) 1f else 0f
+            val cur = lamp.currentOpacity
+            if (cur != target) {
+                val next = (cur + max(-0.35f, min(0.35f, target - cur))).coerceIn(0f, 1f)
+                if (next != cur) {
+                    lamp.currentOpacity = next
+                    changed = true
+                }
             }
         }
     }

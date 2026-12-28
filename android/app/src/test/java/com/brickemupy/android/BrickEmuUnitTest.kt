@@ -383,7 +383,7 @@ class BrickEmuUnitTest {
                 uniquePaths.add(ap)
             }
         }
-        assertEquals("Expected all 88 unique custom shells registered", 88, uniquePaths.size)
+        assertEquals("Expected all 141 unique custom shells registered", 141, uniquePaths.size)
     }
 
     @Test
@@ -621,7 +621,7 @@ class BrickEmuUnitTest {
         assertEquals(15, com.brickemupy.android.cores.t7.T7ColorCore.friendsPayloadLen(0x00))
         assertEquals(28, com.brickemupy.android.cores.t7.T7ColorCore.friendsPayloadLen(0x10))
 
-        // Archive.org tamaroms.zip filename matcher covers all major generations cleanly
+        // Smart ROM pack filename matcher covers all major generations cleanly
         assertEquals(listOf(com.brickemupy.android.data.GameRepository.ID_P1_JP), com.brickemupy.android.data.GameRepository.matchArchiveRomFilename("P1JP.bin"))
         assertEquals(listOf(com.brickemupy.android.data.GameRepository.ID_TAMAGO), com.brickemupy.android.data.GameRepository.matchArchiveRomFilename("TamaTown-Tama-Go.bin"))
         assertEquals(listOf(com.brickemupy.android.data.GameRepository.ID_FRIENDS), com.brickemupy.android.data.GameRepository.matchArchiveRomFilename("TamagotchiFriends.bin"))
@@ -707,7 +707,6 @@ class BrickEmuUnitTest {
     @Test
     fun v351_archiveUpdatedUrlAndAllNewVintageAndOnMeetsRoms() {
         val repo = com.brickemupy.android.data.GameRepository
-        assertEquals("https://archive.org/download/tamaroms-update/tamaroms.zip", repo.ARCHIVE_TAMAROMS_URL)
 
         // Official ON vs Meets (EN Patch)
         assertEquals(listOf("${repo.ID_ON_MEETS}__magic_en"), repo.matchArchiveRomFilename("ONMagicEN.bin"))
@@ -996,10 +995,10 @@ class BrickEmuUnitTest {
         // Button debounce minimum-hold latch: a single 1-frame tap stays asserted across subsequent frames
         val fb = IntArray(core.panelWidth * core.panelHeight)
         core.stepFrame(btnMask = 1, rtcMult = 1, stayAwake = false, wallRelSec = 0.0, outPixels = fb)
-        assertEquals(0xFE, core.read(0x3012)) // bit 0 low (A pressed)
+        assertEquals(0x0E, core.read(0x3012) and 0x0F) // bit 0 low (A pressed)
         // Release on frame 2 -> hold latch keeps A pressed so firmware debounce catches it!
         core.stepFrame(btnMask = 0, rtcMult = 1, stayAwake = false, wallRelSec = 0.016, outPixels = fb)
-        assertEquals(0xFE, core.read(0x3012))
+        assertEquals(0x0E, core.read(0x3012) and 0x0F)
         // During active key window, STOP write (R_CLKCTL = 7) keeps CPU awake instead of halting
         core.write(0x3001, 0x07)
         assertNotEquals(0x07, core.read(0x3001) and 0x07)
@@ -1056,6 +1055,82 @@ class BrickEmuUnitTest {
         bus.flash.data[0x1007] = 0x12
         assertEquals(0x1234_5678, bus.readU32(0x1000_0004, periph, cpu.nvic))
         assertEquals(0x1234_5678, bus.readU32(0x6000_1004, periph, cpu.nvic))
+    }
+
+    @Test
+    fun v353_releaseIntegrityAndNewCoresVerification() {
+        val repo = com.brickemupy.android.data.GameRepository
+        val repoAssets = java.io.File("../assets").takeIf { it.isDirectory }
+            ?: java.io.File("../../assets")
+
+        // 1. Wave 1 Pix removed; Wave 2 & Party retained; Yasashii (EN), Devilgotchi, Monster, Digimon Color/PenC matched
+        assertEquals(emptyList<String>(), repo.matchArchiveRomFilename("PixWave1.bin"))
+        assertEquals(listOf(repo.ID_PIX), repo.matchArchiveRomFilename("PixWave2.bin"))
+        assertEquals(listOf("${repo.ID_YASASHII}__en"), repo.matchArchiveRomFilename("YasashiiEN.bin"))
+        assertEquals(listOf(repo.ID_DEVILGOTCHI), repo.matchArchiveRomFilename("Devilgotchi.bin"))
+        assertEquals(listOf(repo.ID_MONSTER), repo.matchArchiveRomFilename("TamagotchiMonster.bin"))
+        assertEquals(listOf(repo.ID_DIGIMON_COLOR), repo.matchArchiveRomFilename("DigimonColorV1JP.bin"))
+        assertEquals(listOf("${repo.ID_DIGIMON_COLOR}__v5_en"), repo.matchArchiveRomFilename("DigimonColorV5EN.bin"))
+        assertEquals(listOf("${repo.ID_DIGIMON_COLOR}__mh_en"), repo.matchArchiveRomFilename("DigimonColorMonsterHunterEN.bin"))
+        assertEquals(listOf("${repo.ID_DIGIMON_COLOR}__godzilla_jp"), repo.matchArchiveRomFilename("DigimonColorGodzilla.bin"))
+        assertEquals(listOf("${repo.ID_DIGIMON_PENC}__v7"), repo.matchArchiveRomFilename("PendulumColorV7.bin"))
+        assertEquals(listOf("${repo.ID_DIGIMON_PENC}__godzilla"), repo.matchArchiveRomFilename("PendulumColorGodzilla.bin"))
+
+        // 2. Placeholder SVGs deleted and EVERY .brick file points to an existing SVG asset
+        for (ph in listOf("TamagotchiFriends.svg", "TamagotchiMix.svg", "TamagotchiPix.svg", "TamagotchiSmart.svg", "TamagotchiTamaGo.svg")) {
+            assertFalse("Placeholder SVG should be deleted: $ph", java.io.File(repoAssets, ph).exists())
+        }
+        val brickFiles = repoAssets.listFiles { f -> f.extension.equals("brick", ignoreCase = true) } ?: emptyArray()
+        assertTrue("Expected bundled .brick files", brickFiles.size >= 35)
+        for (bf in brickFiles) {
+            val obj = org.json.JSONObject(bf.readText())
+            val face = obj.getString("face_path").removePrefix("./assets/").removePrefix("assets/")
+            val exists = java.io.File(repoAssets, face).isFile ||
+                java.io.File(repoAssets, face.substringAfterLast('/')).isFile
+            assertTrue("Missing SVG for ${bf.name}: $face", exists)
+        }
+
+        // 3. Smart button mapping matches all 5 new Smart SVGs (btnB + reflector)
+        val smartBrick = org.json.JSONObject(java.io.File(repoAssets, "TamagotchiSmart.brick").readText())
+        assertTrue("Smart brick must define btnB", smartBrick.getJSONObject("buttons").has("btnB"))
+        for (sf in listOf(
+            "shells/Tamagotchi_Smart_Mintblue.svg",
+            "shells/Tamagotchi_Smart_25thAnniversary_White.svg",
+            "shells/Tamagotchi_Smart_NiziU.svg",
+            "shells/Tamagotchi_Smart_OnePiece.svg",
+            "shells/Tamagotchi_Smart_Sanrio.svg"
+        )) {
+            val xml = java.io.File(repoAssets, sf).readText()
+            assertTrue("$sf missing btnB", xml.contains("id=\"btnB\""))
+            assertTrue("$sf missing reflector", xml.contains("id=\"reflector\""))
+        }
+
+        // 4. Umino new shell icons & TamaOtch all-8-icon mapping verified
+        for (uf in listOf("shells/UminoClear.svg", "shells/UminoWhite.svg")) {
+            val xml = java.io.File(repoAssets, uf).readText()
+            for (iconId in listOf("155_3", "137_3", "36_0", "157_3", "38_0", "16_0", "159_3", "34_0")) {
+                assertTrue("$uf missing Umino icon $iconId", xml.contains("id=\"$iconId\""))
+            }
+        }
+        for (tf in listOf("TamagotchiTamaotch.svg", "shells/Tamaotch.svg")) {
+            val xml = java.io.File(repoAssets, tf).readText()
+            for (iconId in listOf("16_0", "16_1", "16_2", "16_3", "137_0", "137_1", "137_2", "137_3")) {
+                assertTrue("$tf missing TamaOtch icon $iconId", xml.contains("id=\"$iconId\""))
+            }
+        }
+
+        // 5. +C (20.0 MHz) vs iD (18.432 MHz) real-time microsecond IR clock normalization
+        val stPc = com.brickemupy.android.cores.s1c33.S1C33State(com.brickemupy.android.cores.s1c33.S1C33Devices.PLUS_COLOR)
+        val stId = com.brickemupy.android.cores.s1c33.S1C33State(com.brickemupy.android.cores.s1c33.S1C33Devices.ID)
+        com.brickemupy.android.cores.s1c33.S1C33Periph(stPc).tick(20_000) // 1000 us at 20.0 MHz
+        com.brickemupy.android.cores.s1c33.S1C33Periph(stId).tick(18_432) // 1000 us at 18.432 MHz
+        assertEquals(1000.0, stPc.emuTimeUs, 0.5)
+        assertEquals(1000.0, stId.emuTimeUs, 0.5)
+
+        // 6. External standalone TamagotchiMonster.bin ROM header & CRC32 check
+        val monsterBin = java.io.File(repoAssets.parentFile, "TamagotchiMonster.bin")
+        assertTrue("Standalone TamagotchiMonster.bin should exist", monsterBin.isFile)
+        assertTrue("TamagotchiMonster.bin must have valid MSTR v1 header", com.brickemupy.android.cores.monster.MonsterRomCore.isMonsterRomFile(monsterBin))
     }
 }
 

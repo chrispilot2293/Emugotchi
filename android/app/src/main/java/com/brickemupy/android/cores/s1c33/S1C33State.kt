@@ -83,6 +83,8 @@ class S1C33State(val dev: S1C33DeviceProfile) {
     var rtcSecFrac: Double = 0.0
     var rtcIrqFrac: Double = 0.0
     var emuSecs: Double = 0.0
+    /** Shared real-time microsecond timeline for clock-domain-normalized cross-device IR (+C 20 MHz <-> iD 18.432 MHz). */
+    var emuTimeUs: Double = 0.0
     var rtcMult: Int = 1
     var rtcIrqClears: Long = 0L
     var rtcSecondsCounted: Long = 0L
@@ -121,12 +123,16 @@ class S1C33State(val dev: S1C33DeviceProfile) {
     var irEdges: Long = 0L
     var irRxDroppedIdle: Long = 0L
 
-    // GPIO-IR (Plus Color / Hexagontchi)
+    // GPIO-IR (Plus Color / Hexagontchi <-> iD / iD Melody / iD L)
     var irgPortLatch: Int = 0
     var irgTxBurst: Int = 0
     var irgTxStart: Long = 0L
     var irgTxLastEdge: Long = 0L
     var irgTxPrevEnd: Long = 0L
+    // Real-time microsecond timestamps (invariant across 20.0 MHz +C and 18.432 MHz iD clock domains)
+    var irgTxStartUs: Double = 0.0
+    var irgTxLastEdgeUs: Double = 0.0
+    var irgTxPrevEndUs: Double = -1.0
     val irgEvt = ByteArray(4)
     var irgEvtN: Int = 0
     var irgRxHave: Int = 0
@@ -134,8 +140,11 @@ class S1C33State(val dev: S1C33DeviceProfile) {
     var irgRxMarkUs: Int = 0
     var irgRxStart: Long = 0L
     var irgRxUntil: Long = 0L
+    var irgRxStartUs: Double = 0.0
+    var irgRxUntilUs: Double = 0.0
     var irgRxMarking: Int = 0
     var irgVEnd: Long = 0L
+    var irgVEndUs: Double = -1.0
     var irgTxEvents: Long = 0L
     var irgRxEvents: Long = 0L
 
@@ -159,6 +168,7 @@ class S1C33State(val dev: S1C33DeviceProfile) {
     val lcd = S1C33Lcd(isMix = dev.isMix)
     val link = S1C33Link()
     val pn512 = S1C33Pn512(this)
+    val tn4u = S1C33Tn4u(this)
     var nfcVPeer: S1C33NfcPeer? = null
     val vdp = S1C33DecoPierce()
 

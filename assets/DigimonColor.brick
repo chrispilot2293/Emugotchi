@@ -1,0 +1,37 @@
+{
+    "id": "c0700001-d3c0-4a01-b001-000000000001",
+    "core": "GPCE4_DMC",
+    "clock": 96000000,
+    "face_path": "./assets/DigimonColor.svg",
+    "credits": "Digimon Color GPCE4 u'nSP 2.0 Kotlin core ported from WavieGotchi/TamaNest",
+    "mask_options": {
+        "rom_path": "./assets/DigimonColorV1.bin",
+        "tamaemu_device": "dmc"
+    },
+    "buttons": {
+        "btnTop": {
+            "hot_keys": [
+                65,
+                16777234
+            ]
+        },
+        "btnCenter": {
+            "hot_keys": [
+                83,
+                32,
+                16777220
+            ]
+        },
+        "btnBottom": {
+            "hot_keys": [
+                68,
+                16777236
+            ]
+        }
+    },
+    "display": {
+        "motion_blur": 0.0,
+        "ghost_segments": 0.0,
+        "shadow": 0
+    }
+}

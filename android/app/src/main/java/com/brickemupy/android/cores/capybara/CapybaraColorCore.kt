@@ -61,7 +61,7 @@ class CapybaraColorCore private constructor(
 
     private fun finishInit(savPath: String?) {
         periph.fuses.deviceKey = loadReport.resolvedKey
-        if (loadReport.xipBase != 0) {
+        if (isPix && loadReport.xipBase != 0) {
             periph.xip.base = loadReport.xipBase
         }
         bus.flash.freezeReference()
@@ -110,8 +110,10 @@ class CapybaraColorCore private constructor(
     }
 
     override fun reset() {
-        if (loadReport.xipBase != 0) {
+        if (isPix && loadReport.xipBase != 0) {
             periph.xip.base = loadReport.xipBase
+        } else {
+            periph.xip.base = XipController.DEFAULT_BASE
         }
         cpu.reset(bus, periph)
         periph.uart.reinitialiser()
@@ -291,12 +293,12 @@ class CapybaraColorCore private constructor(
             inp.readFully(magic)
             if (!magic.contentEquals(STATE_MAGIC)) return false
             val version = inp.readInt()
-            if (version != STATE_VERSION) return false
+            if (version != 1 && version != STATE_VERSION) return false
 
             isRunning = inp.readBoolean()
             veilleWfiVu = inp.readInt()
             lastSyncEpochSec = inp.readLong()
-            cpu.readState(inp)
+            cpu.readState(inp, includeExtendedNvic = (version >= 2))
             bus.readState(inp)
             periph.readState(inp)
             if (inp.available() >= 1) {
@@ -749,7 +751,7 @@ class CapybaraColorCore private constructor(
         private const val TAMASAVE_VERSION: Int = 3
 
         private val STATE_MAGIC = "CAPYSTAT".toByteArray(Charsets.US_ASCII)
-        private const val STATE_VERSION: Int = 1
+        private const val STATE_VERSION: Int = 2
 
         private val EMPTY_AUDIO_EVENTS = ByteArray(0)
 

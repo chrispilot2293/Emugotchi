@@ -13,7 +13,7 @@ import java.nio.ByteOrder
  */
 object KotlinClassicCoreFactory {
     fun isSupportedCore(coreName: String): Boolean = when (coreName) {
-        "E0C6200", "SPLB32", "HT943", "HT4BIT", "HTG12N0" -> true
+        "E0C6200", "SPLB32", "HT943", "HT4BIT", "HTG12N0", "TNX9_DEVIL" -> true
         else -> false
     }
 
@@ -40,7 +40,16 @@ object KotlinClassicCoreFactory {
         if (romBytes.isEmpty()) return null
 
         return when (coreName) {
-            "E0C6200" -> createE0C6200(clockHz, gameId, facePath, romBytes, maskOptions, peripherals)
+            "TNX9_DEVIL" -> if (DevilgotchiCore.isTnx9Container(romBytes)) {
+                DevilgotchiCore(romBytes)
+            } else {
+                createE0C6200(clockHz, gameId, facePath, romBytes, maskOptions, peripherals)
+            }
+            "E0C6200" -> if (DevilgotchiCore.isTnx9Container(romBytes)) {
+                DevilgotchiCore(romBytes)
+            } else {
+                createE0C6200(clockHz, gameId, facePath, romBytes, maskOptions, peripherals)
+            }
             "SPLB32" -> createSPLB32(clockHz, gameId, facePath, romBytes, maskOptions, peripherals)
             "HT943" -> createHT4Bit(HT943Core.Variant.HT943, clockHz, romBytes, maskOptions, peripherals)
             "HT4BIT" -> createHT4Bit(HT943Core.Variant.HT4BIT, clockHz, romBytes, maskOptions, peripherals)

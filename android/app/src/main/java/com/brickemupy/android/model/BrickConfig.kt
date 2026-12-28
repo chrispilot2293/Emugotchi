@@ -67,7 +67,20 @@ data class BrickGameEntry(
             core.equals("SONIX_CM3", ignoreCase = true) ||
             core.equals("SONIX_PIX", ignoreCase = true) ||
             core.equals("T7_6502", ignoreCase = true) ||
-            core.equals("UNSP_SMART", ignoreCase = true)
+            core.equals("UNSP_SMART", ignoreCase = true) ||
+            core.equals("GPCE4_DMC", ignoreCase = true) ||
+            core.equals("GPCE4_PENC", ignoreCase = true) ||
+            core.equals("MONSTER_ROM", ignoreCase = true)
+
+    val isDmcColor: Boolean
+        get() = core.equals("GPCE4_DMC", ignoreCase = true) ||
+            core.equals("GPCE4_PENC", ignoreCase = true)
+
+    val isPendulumColor: Boolean
+        get() = core.equals("GPCE4_PENC", ignoreCase = true)
+
+    val isMonsterRom: Boolean
+        get() = core.equals("MONSTER_ROM", ignoreCase = true)
 
     val isTouchScreenTama: Boolean
         get() = core.equals("UNSP_SMART", ignoreCase = true)
@@ -84,6 +97,16 @@ data class BrickGameEntry(
             id.equals("c0100006-51c3-4a06-9006-000000000006", ignoreCase = true) ||
             baseEntryId.equals("c0100006-51c3-4a06-9006-000000000006", ignoreCase = true) ||
             colorDeviceKeyOverride.equals("ps", ignoreCase = true)
+
+    val is4uTama: Boolean
+        get() = core.equals("S1C33", ignoreCase = true) && (
+            resolvedColorKeyLower == "4u" ||
+                resolvedColorKeyLower == "4u-plain" ||
+                resolvedColorKeyLower == "4u_plain" ||
+                resolvedColorKeyLower == "4uplus" ||
+                resolvedColorKeyLower == "4u_plus" ||
+                fileName.contains("4U", ignoreCase = true)
+            )
 
     val isParadiseTama: Boolean
         get() = core.equals("SONIX_CM3", ignoreCase = true)
@@ -136,6 +159,8 @@ data class BrickGameEntry(
             core.equals("UNSP_SMART", ignoreCase = true) -> "SOUND_SMART"
             // Tamagotchi Paradise links via UART
             core.equals("SONIX_CM3", ignoreCase = true) -> "SONIX_CM3"
+            // Digimon Color & Digimon Pendulum Color link via 2-pin contact protocol
+            core.equals("GPCE4_DMC", ignoreCase = true) || core.equals("GPCE4_PENC", ignoreCase = true) -> "DMC_COLOR"
             // Connection V3 & Uratama are NOT compatible with each other!
             core.equals("SPLB32", ignoreCase = true) && (
                 fileName.contains("Uratama", ignoreCase = true) ||
@@ -191,7 +216,9 @@ object GameNameFormatter {
         "tamagotchiumino" to (108 to "Mar 1998"),
         "tamagotchiyasashii" to (109 to "May 1998"),
         "tamagotchitamaotch" to (110 to "May 1998"),
-        "tamagotchisantaclautch" to (111 to "Nov 1998"),
+        "tamagotchidevilgotchi" to (111 to "Sep 1998"),
+        "tamagotchimonster" to (111 to "Oct 2005 • Color"),
+        "tamagotchisantaclautch" to (112 to "Nov 1998"),
         "tamagotchiv3us" to (112 to "Feb 2006"),
         "tamagotchiv3eu" to (113 to "Feb 2006"),
         "tamagotchiuratamav160" to (114 to "Jul 2006"),
@@ -215,7 +242,11 @@ object GameNameFormatter {
 
     private val prettyTitles: Map<String, String> = mapOf(
         "tamagotchitamaotch" to "Tamagotchi TamaOtch",
+        "tamagotchidevilgotchi" to "Devilgotchi",
+        "tamagotchimonster" to "Tamagotchi Monster (Devilgotchi Color)",
         "tamagotchisantaclautch" to "Santaclautch Tamagotchi",
+        "digimoncolor" to "Digimon Color",
+        "digimonpendulumcolor" to "Digimon Pendulum Color",
         "tamagotchiv3eu" to "Tamagotchi Connection V3",
         "tamagotchiv3us" to "Tamagotchi Connection V3 (US)",
         "tamagotchipluscolor" to "Tamagotchi Plus Color",
@@ -243,7 +274,9 @@ object GameNameFormatter {
         "digimonv3j" to (205 to "Mar 1998"),
         "digimonv4j" to (206 to "May 1998"),
         "dpowerdigiviceeu101" to (207 to "2001"),
-        "dtectordigiviceusv2" to (208 to "2002")
+        "dtectordigiviceusv2" to (208 to "2002"),
+        "digimoncolor" to (209 to "Feb 2023 • Color"),
+        "digimonpendulumcolor" to (210 to "Feb 2024 • Color")
     )
 
     private val otherVirtualPetKeywords = listOf(

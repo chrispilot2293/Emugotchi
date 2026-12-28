@@ -4,7 +4,10 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import com.brickemupy.android.cores.KotlinColorCore
 import com.brickemupy.android.cores.capybara.CapybaraColorCore
+import com.brickemupy.android.cores.dmc.DmcColorCore
+import com.brickemupy.android.cores.monster.MonsterRomCore
 import com.brickemupy.android.cores.nijiiro.NijiiroColorCore
+import com.brickemupy.android.cores.pix.PixMachineCore
 import com.brickemupy.android.cores.s1c33.S1C33ColorCore
 import com.brickemupy.android.cores.smart.SmartColorCore
 import com.brickemupy.android.cores.t7.T7ColorCore
@@ -58,7 +61,8 @@ class TamaColorSession {
             deviceKey: String,
             romPath: String,
             savPath: String,
-            onProgress: ((percent: Int, message: String) -> Unit)? = null
+            onProgress: ((percent: Int, message: String) -> Unit)? = null,
+            biosPath: String? = null
         ): KotlinColorCore? {
             return when (deviceKey.lowercase()) {
                 "on_meets", "on", "meets", "gpbt03" ->
@@ -66,11 +70,17 @@ class TamaColorSession {
                 "paradise", "sonix", "sonix_cm3", "capybara" ->
                     CapybaraColorCore.create(romPath = romPath, savPath = savPath, onProgress = onProgress)
                 "pix", "sonix_pix" ->
-                    CapybaraColorCore.create(romPath = romPath, savPath = savPath, onProgress = onProgress, forcePix = true)
+                    PixMachineCore.create(romPath = romPath, savPath = savPath)
                 "tamago", "tama_go", "friends", "t7", "t7_6502" ->
                     T7ColorCore.create(modelId = deviceKey.lowercase(), romPath = romPath, savPath = savPath)
                 "smart", "unsp_smart", "gpl951" ->
                     SmartColorCore.create(romPath = romPath, savPath = savPath)
+                "dmc", "digimon_color", "gpce4", "gpce4_dmc" ->
+                    DmcColorCore.create(romPath = romPath, biosPath = biosPath, savPath = savPath, isPendulumHint = false)
+                "penc", "pendulum_color", "digimon_pendulum_color", "gpce4_penc" ->
+                    DmcColorCore.create(romPath = romPath, biosPath = biosPath, savPath = savPath, isPendulumHint = true)
+                "monster", "monster_rom", "devilgotchi_color" ->
+                    MonsterRomCore.create(romPath = romPath, savPath = savPath)
                 else ->
                     S1C33ColorCore.create(deviceKey = deviceKey, romPath = romPath, savPath = savPath)
             }
@@ -138,6 +148,12 @@ class TamaColorSession {
         }
     }
 
+    fun sendNfcPayload(data: ByteArray) {
+        synchronized(coreLock) {
+            activeCore.get()?.receiveNfcPayload(data)
+        }
+    }
+
     fun setLcdPalette(activeArgb: Int, bgArgb: Int) {
         synchronized(coreLock) {
             activeCore.get()?.setLcdPalette(activeArgb, bgArgb)
@@ -165,11 +181,12 @@ class TamaColorSession {
         cb: TamaColorCallbacks,
         initialVdpBytes: ByteArray? = null,
         initialStayAwake: Boolean = false,
-        onProgress: ((percent: Int, message: String) -> Unit)? = null
+        onProgress: ((percent: Int, message: String) -> Unit)? = null,
+        biosPath: String? = null
     ): Boolean {
         stop()
 
-        val core = runCatching { createCore(deviceKey, romPath, savPath, onProgress) }.getOrNull()
+        val core = runCatching { createCore(deviceKey, romPath, savPath, onProgress, biosPath) }.getOrNull()
         if (core == null) {
             val hint = when (deviceKey.lowercase()) {
                 "on_meets", "on", "meets", "gpbt03" -> "Verify the 8 MB Tamagotchi ON / Meets ROM dump."
@@ -190,10 +207,14 @@ class TamaColorSession {
                 }
                 "tamago", "tama_go", "friends", "t7", "t7_6502" -> "Verify the 640 KB Tama-Go or 768 KB Friends ROM dump."
                 "smart", "unsp_smart", "gpl951" -> "Verify the Tamagotchi Smart SPI flash dump (GP-SPIF-HEADER--)."
+                "dmc", "digimon_color", "gpce4", "gpce4_dmc", "penc", "pendulum_color", "digimon_pendulum_color", "gpce4_penc" ->
+                    "Verify the 8 MB Digimon Color / Pendulum Color ROM and the 64 KB BIOS (internal_rom_221017A.bin)."
+                "monster", "monster_rom", "devilgotchi_color" ->
+                    "Verify the standalone TamagotchiMonster.bin external ROM file."
                 "mix" -> "Verify the 8 MB Tamagotchi M!x flash dump."
                 else -> "Verify the 4 MB or 8 MB S1C33 firmware dump."
             }
-            cb.onError("Could not initialize Tamagotchi ($deviceKey). $hint")
+            cb.onError("Could not initialize handheld ($deviceKey). $hint")
             return false
         }
 
@@ -309,7 +330,7 @@ class TamaColorSession {
     fun pressButton(buttonId: String) {
         val lower = buttonId.lowercase()
         when {
-            lower.contains("nfc") || lower.contains("touch") -> {
+            lower.contains("nfc") || lower.contains("touch") || lower.contains("shake") -> {
                 synchronized(coreLock) {
                     activeCore.get()?.setNfcTouch(true)
                 }
@@ -340,7 +361,7 @@ class TamaColorSession {
     fun releaseButton(buttonId: String) {
         val lower = buttonId.lowercase()
         when {
-            lower.contains("nfc") || lower.contains("touch") -> {
+            lower.contains("nfc") || lower.contains("touch") || lower.contains("shake") -> {
                 synchronized(coreLock) {
                     activeCore.get()?.setNfcTouch(false)
                 }
@@ -369,9 +390,9 @@ class TamaColorSession {
 
     private fun mapButtonBit(lower: String): Int = when {
         lower == "btnhome" || lower == "home" -> 1
-        lower == "btna" || lower == "a" || lower.contains("left") -> 1
+        lower == "btna" || lower == "a" || lower.contains("left") || lower.contains("top") -> 1
         lower == "btnb" || lower == "b" || lower.contains("center") || lower.contains("middle") -> 2
-        lower == "btnc" || lower == "c" || lower.contains("right") -> 4
+        lower == "btnc" || lower == "c" || lower.contains("right") || lower.contains("bottom") -> 4
         else -> 0
     }
 
@@ -457,8 +478,9 @@ class TamaColorSession {
                         val multB = peer.rtcMult.get()
                         val awakeB = peer.stayAwake.get()
 
-                        // 32 interleaved ~0.52 ms slices per 60 Hz frame keep IR/GPIO-IR/PN512 NFC well within firmware timeouts
-                        val slices = 32
+                        // Interleave sub-millisecond lockstep slices per 60 Hz frame; tighten to 128 slices
+                        // (~130 us, finer than IRG_CLOSE_US=150 us) during cross-clock GPIO-IR (+C 20 MHz <-> iD 18.432 MHz)
+                        val slices = if (coreA.needsFineLockstepSlices || coreB.needsFineLockstepSlices) 128 else 32
                         val sliceSecs = (1.0 / 60.0) / slices.toDouble()
                         coreA.beginSlicedFrame()
                         coreB.beginSlicedFrame()

@@ -43,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -76,7 +77,7 @@ import com.brickemupy.android.util.BackgroundRestrictionHelper
  * First-run Material 3 Expressive setup wizard for Emugotchi:
  *  - Step 0: App Icon SVG + Welcome message
  *  - Step 1: Background running, Notifications, Keep Awake Color Tama screens
- *  - Step 2: Download Tamagotchi ROM pack from Archive.org (auto-unzip & attach) OR provide own ROMs
+ *  - Step 2: Download ROM pack (auto-unzip, scan & attach) with optional custom URL override OR provide own ROMs
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -393,7 +394,10 @@ fun OnboardingScreen(
                     }
 
                     else -> {
-                        // STEP 3: Final Screen — Archive.org ROM Pack Download or Own ROMs
+                        // STEP 3: Final Screen — ROM Pack Download (with optional URL changer) or Own ROMs
+                        var customPackUrl by remember(uiState.prefs.customRomPackUrl) {
+                            mutableStateOf(uiState.prefs.customRomPackUrl)
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -402,16 +406,16 @@ fun OnboardingScreen(
                         ) {
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Add Tamagotchi ROMs",
+                                text = "Add ROMs & BIOS",
                                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
                             )
                             Text(
-                                text = "Choose whether to automatically download and attach the complete Tamagotchi ROM pack from Archive.org, or provide your own ROM dumps.",
+                                text = "Choose whether to automatically download, scan, and attach the complete ROM pack, or provide your own ROM dumps.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = cs.onSurfaceVariant
                             )
 
-                            // Archive.org Auto-Download Card
+                            // ROM Pack Auto-Download Card
                             Card(
                                 shape = MaterialTheme.shapes.extraLarge,
                                 colors = CardDefaults.cardColors(containerColor = cs.primaryContainer),
@@ -433,17 +437,27 @@ fun OnboardingScreen(
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "Download from Archive.org",
+                                                text = "Download ROM Pack",
                                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                                 color = cs.onPrimaryContainer
                                             )
                                             Text(
-                                                text = "tamaroms.zip (~85 MB) • Unzips and attaches all Tamagotchi ROMs automatically",
+                                                text = "Extracts and auto-attaches Tamagotchi, Digimon, and Color BIOS files automatically",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = cs.onPrimaryContainer.copy(alpha = 0.85f)
                                             )
                                         }
                                     }
+
+                                    OutlinedTextField(
+                                        value = customPackUrl,
+                                        onValueChange = { customPackUrl = it },
+                                        enabled = !uiState.romPackDownloadInProgress,
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        label = { Text("Custom ROM Pack URL (optional)") },
+                                        placeholder = { Text("Leave blank to use default ROM pack") }
+                                    )
 
                                     if (uiState.romPackDownloadInProgress) {
                                         LinearProgressIndicator(
@@ -457,7 +471,12 @@ fun OnboardingScreen(
                                         )
                                     } else {
                                         Button(
-                                            onClick = { viewModel.downloadArchiveRomPack(completeOnboardingAfter = true) },
+                                            onClick = {
+                                                viewModel.downloadArchiveRomPack(
+                                                    completeOnboardingAfter = true,
+                                                    customUrlOverride = customPackUrl
+                                                )
+                                            },
                                             modifier = Modifier.fillMaxWidth(),
                                             shape = MaterialTheme.shapes.large
                                         ) {

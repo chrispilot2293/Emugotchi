@@ -155,6 +155,7 @@ interface KotlinColorCore {
      * Plus Color <-> iD/iD L GPIO-IR, P's <-> iD L UART-IR) stay within <0.5 ms of each other.
      */
     val supportsLockstepSlices: Boolean get() = false
+    val needsFineLockstepSlices: Boolean get() = false
     fun beginSlicedFrame() {}
     fun stepTimeSlice(sliceSecs: Double, btnMask: Int, rtcMult: Int, stayAwake: Boolean) {}
     fun finishSlicedFrame(wallRelSec: Double, outPixels: IntArray): ByteArray = ByteArray(0)

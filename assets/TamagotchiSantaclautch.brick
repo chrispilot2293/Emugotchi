@@ -1,55 +1,57 @@
 {
-	"id": "c0000001-e0c6-4a01-9001-5a47a0000001",
-	"core": "E0C6200",
-	"face_path": "./assets/TamagotchiP1.svg",
-	"clock": 1060000,
-	"RAM": 768,
-	"credits": "Santaclautch TNX128 core ported from TamaNest",
-
-	"buttons": {
-		"btnLeft": {
-			"hot_keys": [49]
-		},
-		"btnCenter": {
-			"hot_keys": [50]
-		},
-		"btnRight": {
-			"hot_keys": [51]
-		}
-	},
-
-	"display": {
-		"motion_blur": 0.6,
-		"ghost_segments": 0.08,
-		"shadow": 4
-	},
-
-	"peripherals": {
-		"direct_input": {
-			"btnLeft": {
-				"port": "K0",
-				"mask": 4,
-				"level": 0
-			},
-			"btnCenter": {
-				"port": "K0",
-				"mask": 2,
-				"level": 0
-			},
-			"btnRight": {
-				"port": "K0",
-				"mask": 1,
-				"level": 0
-			}
-		}
-	},
-
-	"mask_options": {
-		"rom_path": "./assets/SantaclautchiJP.bin",
-		"port_pullup": {
-			"K0": 15,
-			"K1": 15
-		},
-		"p3_dedicated": 0
-	}
+    "id": "c0000001-e0c6-4a01-9001-5a47a0000001",
+    "core": "E0C6200",
+    "face_path": "./assets/shells/Santaclautch_Red.svg",
+    "clock": 1060000,
+    "RAM": 768,
+    "credits": "Santaclautch TNX128 core ported from TamaNest",
+    "buttons": {
+        "btnLeft": {
+            "hot_keys": [
+                49
+            ]
+        },
+        "btnCenter": {
+            "hot_keys": [
+                50
+            ]
+        },
+        "btnRight": {
+            "hot_keys": [
+                51
+            ]
+        }
+    },
+    "display": {
+        "motion_blur": 0.6,
+        "ghost_segments": 0.08,
+        "shadow": 4
+    },
+    "peripherals": {
+        "direct_input": {
+            "btnLeft": {
+                "port": "K0",
+                "mask": 4,
+                "level": 0
+            },
+            "btnCenter": {
+                "port": "K0",
+                "mask": 2,
+                "level": 0
+            },
+            "btnRight": {
+                "port": "K0",
+                "mask": 1,
+                "level": 0
+            }
+        }
+    },
+    "mask_options": {
+        "rom_path": "./assets/SantaclautchiJP.bin",
+        "port_pullup": {
+            "K0": 15,
+            "K1": 15
+        },
+        "p3_dedicated": 0
+    }
 }

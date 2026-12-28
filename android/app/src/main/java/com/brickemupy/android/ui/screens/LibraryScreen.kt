@@ -354,10 +354,11 @@ fun LibraryScreen(
             groupedCategories.forEach { (category, gamesInGroup) ->
                 val isExpanded = expandedGroups[category] ?: false
                 val readyInGroup = gamesInGroup.count { it.isPlayable }
-                val tamaFamilies = if (category == GameCategory.TAMAGOTCHI) groupTamaFamilies(gamesInGroup) else emptyList()
+                val isTiledSection = category == GameCategory.TAMAGOTCHI || category == GameCategory.DIGIMON
+                val tileFamilies = if (isTiledSection) groupTamaFamilies(gamesInGroup) else emptyList()
                 val subtitle = when (category) {
-                    GameCategory.TAMAGOTCHI -> "Tap any device tile to expand • ${tamaFamilies.size} models • $readyInGroup ready"
-                    GameCategory.DIGIMON -> "Ordered by release • $readyInGroup/${gamesInGroup.size} ready • Tap to ${if (isExpanded) "collapse" else "expand"}"
+                    GameCategory.TAMAGOTCHI -> "Tap any device tile to expand • ${tileFamilies.size} models • $readyInGroup ready"
+                    GameCategory.DIGIMON -> "Tap any device tile to expand • ${tileFamilies.size} models • $readyInGroup ready"
                     else -> "$readyInGroup/${gamesInGroup.size} ready • Tap to ${if (isExpanded) "collapse" else "expand"}"
                 }
 
@@ -372,9 +373,9 @@ fun LibraryScreen(
                 }
 
                 if (isExpanded) {
-                    if (category == GameCategory.TAMAGOTCHI) {
-                        val rows = tamaFamilies.chunked(tileColumns)
-                        items(rows, key = { row -> "tama_row_" + row.joinToString("_") { it.groupId } }) { rowFamilies ->
+                    if (isTiledSection) {
+                        val rows = tileFamilies.chunked(tileColumns)
+                        items(rows, key = { row -> "${category.name.lowercase()}_row_" + row.joinToString("_") { it.groupId } }) { rowFamilies ->
                             TamagotchiTileRow(
                                 rowFamilies = rowFamilies,
                                 tileColumns = tileColumns,
@@ -406,10 +407,10 @@ fun LibraryScreen(
                     }
                 }
             }
-        } else if (selectedCategory == GameCategory.TAMAGOTCHI && query.isBlank()) {
+        } else if ((selectedCategory == GameCategory.TAMAGOTCHI || selectedCategory == GameCategory.DIGIMON) && query.isBlank()) {
             val tamaFamilies = groupTamaFamilies(filteredGames)
             val rows = tamaFamilies.chunked(tileColumns)
-            items(rows, key = { row -> "tama_only_row_" + row.joinToString("_") { it.groupId } }) { rowFamilies ->
+            items(rows, key = { row -> "tiled_only_row_" + row.joinToString("_") { it.groupId } }) { rowFamilies ->
                 TamagotchiTileRow(
                     rowFamilies = rowFamilies,
                     tileColumns = tileColumns,

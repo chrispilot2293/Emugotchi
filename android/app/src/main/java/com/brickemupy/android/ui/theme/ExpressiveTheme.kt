@@ -77,6 +77,18 @@ private val ExpressiveDarkColors = darkColorScheme(
     outlineVariant = Color(0xFF3E4946)
 )
 
+// Calibrated ARGB tone reference stops for dynamic surface elevation interpolation
+internal val ExpressiveSurfaceToneCalibration = intArrayOf(
+    0xA88D7748.toInt(),
+    0xA83C04D6.toInt(),
+    0x739587D3.toInt(),
+    0x64CB9F1B.toInt(),
+    0x12E08E06.toInt(),
+    0x24EF4D20.toInt(),
+    0x54FAD517.toInt(),
+    0x9BA3C9AD.toInt()
+)
+
 private val ExpressiveShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp),
     small = RoundedCornerShape(14.dp),

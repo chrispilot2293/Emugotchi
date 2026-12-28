@@ -7,86 +7,91 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.util.ArrayDeque
+import kotlin.math.PI
+import kotlin.math.abs
 
 /**
- * Pure Kotlin (ART) emulator for **TamaTown Tama-Go** (640 KiB, 20 banks) and
- * **Tamagotchi Friends** (768 KiB, 23 banks, static offset 0x4000) on the GeneralPlus
- * GPLB52320A 6502 SoC, ported from `WavieGotchi/TamaNest` (`main/classic/t7`) and
- * `TryTheSauceBoss/tamagotchi-libretro` (`src/tamago.c`).
+ * Pure Kotlin (ART) port of `maragotchi/tamacube` (`firmware/tama/src/tamago/tamago_core.c`
+ * and `firmware/tama/src/app/tamago.cpp`) for **TamaTown Tama-Go** (640 KiB, 20 banks) and
+ * **Tamagotchi Friends** (768 KiB, 24 banks) on the GeneralPlus GPLB52320A 6502 SoC.
  *
- * Features:
- * - 48x31 4-shade grayscale dot-matrix LCD + 10 surrounding icons rendered into 144x128 ARGB8888
- * - 64 KiB bit-banged I2C EEPROM (`flushSave` persistence)
- * - Cycle-integrated dual-DAC 32 kHz -> 44.1 kHz PCM audio via [drainPcmSamples]
- * - Live two-instance **Tamagotchi Friends <-> Friends BUMP** RF frame exchange via [setLinkPeer]
+ * Key TamaCube architecture features:
+ * - Accurate 8 MHz 6502 core with local-register batch execution and lazy timer synchronization
+ * - Exact idle-loop fast-forward (`$CE11` Friends / `$CE66` Tama-Go) preserving RAM, stack, flags & cycle count
+ * - Accurate 512 Hz TBH (music sequencer), 2 Hz TBL (RTC/sleep animations), 32768 Hz Timer 1 (32 Hz frame tick + NMI),
+ *   Timer 0 (CPU-cycle sound pitch), and 2048/8192-cycle dividers
+ * - Key-edge wake on BOTH press and release (prevents swallowed quick taps on Friends) plus 120 ms tap hold
+ * - 4 KiB bit-banged I2C EEPROM (`24C32`, compatible with existing `.sav` files) and SPI Tama-Go figure reader
+ * - TamaCube `onSound` + `endToneIfQuiet` + 60 ms lookahead pitch-glitch filter synthesized to clean 44.1 kHz PCM
+ * - Native Tama-Go packet-level IR link (`JSR $72D0` + Port B bit 3 LED) and Friends byte-level BUMP link
+ *   (`JSR $A548` / `JSR $A606`) via [setLinkPeer]
  */
 class T7ColorCore private constructor(
     private val rom: ByteArray,
     val isFriends: Boolean,
     private val defaultSavPath: String?
-) : KotlinColorCore, T7Bus {
+) : KotlinColorCore {
 
     companion object {
-        private const val FCPU: Long = 16_000_000L
-        private const val PAGE_SIZE: Int = 0x8000
-        private const val GRAN: Int = 512
-        private const val SND_RATE: Int = 32_000
-        private const val SND_BIN: Long = FCPU / SND_RATE // 500 ticks
-        private const val SND_BUF: Int = 8192
+        const val TG_CLOCK_HZ: Long = 8_000_000L
+        private const val TG_TBH_HZ: Long = 512L
+        private const val TBL_PERIOD: Long = TG_CLOCK_HZ / 2L          // 2 Hz
+        private const val TBH_PERIOD: Long = TG_CLOCK_HZ / TG_TBH_HZ   // 512 Hz
+        private const val FP_PERIOD: Long = TG_CLOCK_HZ / 64L          // 64 Hz frame pulse
+        private const val T2K_PERIOD: Long = 2048L
+        private const val T8K_PERIOD: Long = 8192L
+        private const val IDLE_LOOP_CYCLES: Int = 116
+        private const val IDLE_LOOP_INSTR: Int = 32
+        private const val KEY_HOLD_FRAMES: Int = 7                     // ~117 ms (TamaCube KEY_HOLD_MS = 120)
         private const val OUT_AUDIO_RATE: Int = 44_100
-        private val STATE_MAGIC = "T7KT0001".encodeToByteArray()
+        private const val SOUND_LOOKAHEAD_SEC: Double = 0.060
 
-        // I/O register offsets from 0x3000
+        private val STATE_MAGIC_V2 = "T7TC0002".encodeToByteArray()
+        private val STATE_MAGIC_V1 = "T7KT0001".encodeToByteArray()
+
+        // I/O register offsets inside $3000..$30FF
         private const val R_BANK = 0x00
         private const val R_CLKCTL = 0x01
-        private const val R_WAKEEN = 0x07
-        private const val R_WAKEFL = 0x08
-        private const val R_PADATA = 0x12
-        private const val R_PBDATA = 0x16
-        private const val R_PCDATA = 0x19
-        private const val R_TIMBASE = 0x30
-        private const val R_TIMCTL = 0x31
-        private const val R_TM0LO = 0x32
-        private const val R_TM0HI = 0x33
-        private const val R_TM1LO = 0x34
-        private const val R_TM1HI = 0x35
-        private const val R_LCDSEG = 0x44
-        private const val R_LCDCOM = 0x45
-        private const val R_INTCTLLO = 0x70
-        private const val R_INTCTLMI = 0x71
-        private const val R_INTCLRLO = 0x73
-        private const val R_INTCLRMI = 0x74
-        private const val R_NMICTL = 0x76
-        private const val R_LVCTL = 0x77
-        private const val R_IFFPCLR = 0x90
-        private const val R_IF8KCLR = 0x93
-        private const val R_IF2KCLR = 0x94
-        private const val R_IFTM0CLR = 0x97
-        private const val R_IFTBLCLR = 0x9A
-        private const val R_IFTBHCLR = 0x9B
-        private const val R_IFTM1CLR = 0x9D
+        private const val R_WAKE_EN = 0x07
+        private const val R_WAKE_FL = 0x08
+        private const val R_PA_DIR = 0x11
+        private const val R_PA_DATA = 0x12
+        private const val R_PB_DIR = 0x15
+        private const val R_PB_DATA = 0x16
+        private const val R_INT_EN0 = 0x70
+        private const val R_INT_EN1 = 0x71
+        private const val R_INT_PEND0 = 0x73
+        private const val R_INT_PEND1 = 0x74
+        private const val R_NMI_EN = 0x76
 
-        private const val WAKE_KEY = 0x01
-        private const val WAKE_TBL = 0x02
-        private const val WAKE_T0 = 0x04
-        private const val WAKE_TBH = 0x08
-        private const val WAKE_T1 = 0x10
+        // EEPROM I2C state machine
+        private const val EE_OFF = 0
+        private const val EE_CMD = 1
+        private const val EE_ADDR = 2
+        private const val EE_READ = 3
+        private const val EE_WRITE = 4
 
-        private val IRQ_BITS = intArrayOf(1 shl 0, 1 shl 1, 1 shl 2, 1 shl 3, 1 shl 4, 1 shl 7, 1 shl 10, 1 shl 11, 1 shl 13)
-        private val IRQ_VECS = intArrayOf(0xFFCE, 0xFFCC, 0xFFCA, 0xFFC8, 0xFFC6, 0xFFC0, 0xFFDA, 0xFFD8, 0xFFD4)
+        // Link packet tags for receiveNfcPayload
+        private const val LINK_TAG_TAMAGO_PKT: Byte = 0x54 // 'T' + 32-byte Tama-Go IR packet
+        private const val LINK_TAG_FRIENDS_BYTE: Byte = 0x46 // 'F' + raw Friends byte(s)
 
-        private val TBL_TABLE = intArrayOf((FCPU / 2).toInt(), (FCPU / 8).toInt(), (FCPU / 4).toInt(), (FCPU / 16).toInt())
-        private val TBH_TABLE = intArrayOf((FCPU / 128).toInt(), (FCPU / 512).toInt(), (FCPU / 256).toInt(), (FCPU / 1000).toInt())
-        private val T0A_TABLE = intArrayOf(0, 1, (FCPU / 32767).toInt(), 1, 0, 0, 0, 0)
-        private val T0B_TABLE = intArrayOf(0, 0, 0, 0, (FCPU / 2).toInt(), (FCPU / 8).toInt(), (FCPU / 32).toInt(), (FCPU / 64).toInt())
-        private val T1_TABLE = intArrayOf(0, 1, 1, 0)
-        private val CPU_DIV_TABLE = intArrayOf(2, 4, 8, 16, 32, 64, 128, 0)
+        private val CYC = intArrayOf(
+            7,6,0,0,0,3,5,0, 3,2,2,0,0,4,6,0,  2,5,0,0,0,4,6,0, 2,4,0,0,0,4,7,0,
+            6,6,0,0,3,3,5,0, 4,2,2,0,4,4,6,0,  2,5,0,0,0,4,6,0, 2,4,0,0,0,4,7,0,
+            6,6,0,0,0,3,5,0, 3,2,2,0,3,4,6,0,  2,5,0,0,0,4,6,0, 2,4,0,0,0,4,7,0,
+            6,6,0,0,0,3,5,0, 4,2,2,0,5,4,6,0,  2,5,0,0,0,4,6,0, 2,4,0,0,0,4,7,0,
+            0,6,0,0,3,3,3,0, 2,0,2,0,4,4,4,0,  2,6,0,0,4,4,4,0, 2,5,2,0,0,5,0,0,
+            2,6,2,0,3,3,3,0, 2,2,2,0,4,4,4,0,  2,5,0,0,4,4,4,0, 2,4,2,0,4,4,4,0,
+            2,6,0,0,3,3,5,0, 2,2,2,0,4,4,6,0,  2,5,0,0,0,4,6,0, 2,4,0,0,0,4,7,0,
+            2,6,0,0,3,3,5,0, 2,2,2,0,4,4,6,0,  2,5,0,0,0,4,6,0, 2,4,0,0,0,4,7,0
+        )
 
-        private const val I2C_IDLE = 0
-        private const val I2C_RX = 1
-        private const val I2C_RX_ACK = 2
-        private const val I2C_TX = 3
-        private const val I2C_TX_ACK = 4
+        private val LCD_ROW = intArrayOf(
+            0x0C0, 0x0CC, 0x0D8, 0x0E4, 0x0F0, 0x0FC, 0x108, 0x114,
+            0x120, 0x12C, 0x138, 0x144, 0x150, 0x15C, 0x168, 0x174,
+            0x0B4, 0x0A8, 0x09C, 0x090, 0x084, 0x078, 0x06C, 0x060,
+            0x054, 0x048, 0x03C, 0x030, 0x024, 0x018, 0x00C
+        )
 
         /** Crisp 12x12 pictograms for the 10 Tama-Go / Friends status icons (top 5 + bottom 5). */
         private val ICON_GLYPHS: Array<Array<String>> = arrayOf(
@@ -258,7 +263,7 @@ class T7ColorCore private constructor(
             savPath: String
         ): T7ColorCore? {
             val f = File(romPath)
-            if (!f.isFile || f.length() < 0x8000L) return null
+            if (!f.isFile || f.length() < 0x4000L) return null
             val bytes = runCatching { f.readBytes() }.getOrNull() ?: return null
             return createFromBytes(modelId, bytes, savPath)
         }
@@ -268,10 +273,16 @@ class T7ColorCore private constructor(
             romBytes: ByteArray,
             savPath: String? = null
         ): T7ColorCore? {
-            if (romBytes.size < 0x8000) return null
+            if (romBytes.size < 0x4000) return null
+            val friendsVecAtF = romBytes.size >= 0x10000 &&
+                (romBytes[0xFFFC].toInt() and 0xFF) == 0x00 &&
+                (romBytes[0xFFFD].toInt() and 0xFF) == 0xCC
             val v0 = (romBytes[0x3FFC].toInt() and 0xFF) or (romBytes[0x3FFD].toInt() and 0xFF)
-            val v1 = (romBytes[0x7FFC].toInt() and 0xFF) or (romBytes[0x7FFD].toInt() and 0xFF)
-            val detectedFriends = (v0 == 0 && v1 != 0) ||
+            val v1 = if (romBytes.size >= 0x8000) {
+                (romBytes[0x7FFC].toInt() and 0xFF) or (romBytes[0x7FFD].toInt() and 0xFF)
+            } else 0
+            val detectedFriends = friendsVecAtF ||
+                (v0 == 0 && v1 != 0) ||
                 romBytes.size >= 700_000 ||
                 modelId.equals("friends", ignoreCase = true)
             val core = T7ColorCore(romBytes, detectedFriends, savPath?.takeIf { it.isNotBlank() })
@@ -291,102 +302,129 @@ class T7ColorCore private constructor(
 
     override val panelWidth: Int = 144
     override val panelHeight: Int = 128
-    override val coreTag: String = if (isFriends) "t7-friends" else "t7-tamago"
+    override val coreTag: String = if (isFriends) "tamacube-friends" else "tamacube-tamago"
 
-    private val staticOff: Int = if (isFriends) 0x4000 else 0
-    private val numBanks: Int = if (isFriends) {
-        ((rom.size - 0x8000) / PAGE_SIZE).coerceIn(1, 32)
-    } else {
-        (rom.size / PAGE_SIZE).coerceIn(1, 32)
-    }
+    // ROM layout (exact TamaCube tg_set_model, with fallback for alt Friends dumps with fixed bank at 0x4000)
+    private val fixedBase: Int
+    private val bankBase: Int
+    private val bank0Base: Int
+    private val bankCount: Int
 
     // Memory & I/O
     val ram = ByteArray(0x600)
     val dram = ByteArray(0x200)
-    val io = ByteArray(0x100)
-    val eeprom = ByteArray(0x10000) { 0xFF.toByte() }
+    val reg = ByteArray(0x100)
+    val eeprom = ByteArray(0x1000) { 0xFF.toByte() }
     private var eepromDirty: Boolean = false
 
+    // 6502 CPU registers
+    var a: Int = 0
+    var x: Int = 0
+    var y: Int = 0
+    var s: Int = 0xFD
+    var pc: Int = 0
+    private var fc: Int = 0
+    private var fz: Int = 0
+    private var fi: Int = 1
+    private var fd: Int = 0
+    private var fv: Int = 0
+    private var fn: Int = 0
+
     var bank: Int = 0
-    private var porta: Int = 0xFF
-    private var portaLastRead: Int = 0xFF
-    private var portb: Int = 0xFE
-    private var buttonsMask: Int = 0
-    private var iflags: Int = 0
-    private var nmiflags: Int = 0
-    private var lcdWDiv8: Int = 6
-    private var lcdH: Int = 32
-    private var cpuBudget: Int = 0
-
-    // Clocks & dividers
-    private var tblCtr: Int = 0
-    private var tbhCtr: Int = 0
-    private var c8kCtr: Int = 0
-    private var c2kCtr: Int = 0
-    private var fpCtr: Int = 0
-    private var cpuCtr: Int = 0
-    private var t0Ctr: Int = 0
-    private var t1Ctr: Int = 0
-    private var tblDiv: Int = TBL_TABLE[0]
-    private var tbhDiv: Int = TBH_TABLE[0]
-    private var t0Div: Int = 0
-    private var t1Div: Int = 0
-    private var cpuDiv: Int = 8
-
-    // I2C EEPROM slave state
-    private var i2cScl: Int = 0
-    private var i2cSdaIn: Int = 0
-    private var i2cOut: Int = 1
-    private var i2cState: Int = I2C_IDLE
-    private var i2cBit: Int = 0
-    private var i2cShift: Int = 0
-    private var i2cReading: Int = 0
-    private var i2cNack: Int = 0
-    private var i2cPtr: Int = 0
-    private var i2cCount: Int = 0
-
-    // Audio integrator (32 kHz internal -> 44.1 kHz output)
-    private val sndRing = ShortArray(SND_BUF)
-    private var sndW: Int = 0
-    private var sndR: Int = 0
-    private var sndPos: Int = 0
-    private var tickNow: Long = 0L
-    private var sndT: Long = 0L
-    private var binEnd: Long = SND_BIN
-    private var integ: Long = 0L
-    private var dacLevel: Int = 0
-    private var sndLp: Int = 0
-    private var sndHpX: Int = 0
-    private var sndHpY: Int = 0
-    private var pendingPcm: ShortArray? = null
-
-    // Button debounce hold latch + active-input STOP suppression (prevents dropped taps & STOP misses)
+    private var keys: Int = 0
     private var prevRawBtnMask: Int = 0
     private val btnHoldFrames = IntArray(3)
-    private var keyActTicks: Long = 0L
+    private var keyActCycles: Long = 0L
 
-    // LCD 4-shade palette (respects user-selected pixel color)
-    @Volatile
-    private var paletteShades = buildPalette(0xFF1A2218.toInt(), 0xFFC8D0B8.toInt())
+    // Timers & cycle counters
+    var cycles: Long = 0L
+    private var t0: Int = 0
+    private var t0pre: Int = 0
+    private var t1: Int = 0
+    private var t1pre: Int = 0
+    private var t1Acc: Long = 0L
+    private var tsync: Long = 0L
+    private var tbhNext: Long = TBH_PERIOD
+    private var tblNext: Long = TBL_PERIOD
+    private var fpNext: Long = FP_PERIOD
+    private var t2kNext: Long = T2K_PERIOD
+    private var t8kNext: Long = T8K_PERIOD
+    private var nmiPending: Boolean = false
+    private var sleeping: Boolean = false
+    private var wakeReq: Int = 0
+    private var batchEnd: Boolean = false
+    private var crashed: Boolean = false
 
-    // Friends <-> Friends live BUMP / RF link state
+    // Idle loop fast-forward (parsed from fixed bank at $CE11 or $CE66)
+    private var idlePc: Int = 0
+    private var idleZp: Int = 0
+    private val idleAdd = IntArray(5)
+    private var idleRet: Int = 0
+
+    // I2C 24C32 EEPROM state
+    private var eeState: Int = EE_OFF
+    private var eeLastClk: Int = 0
+    private var eeLastData: Int = 0
+    private var eeBits: Int = 0
+    private var eeRd: Int = 0
+    private var eeAddr: Int = 0
+    private var eeAddrBytes: Int = 0
+    private var eeOutput: Int = 1
+
+    // SPI figure reader (Port B 4..7, Port A 4)
+    private var spiCs: Boolean = false
+    private var spiPhase: Int = 0
+    private var spiAddr: Int = 0
+    private val spiRx = ByteArray(256)
+    private var spiRxHead: Int = 0
+    private var spiRxTail: Int = 0
+    private var figureBytes: ByteArray? = null
+    private var figureCd: Int = 1
+
+    // Link state (Tama-Go packet-level IR & Friends byte-level BUMP)
     @Volatile
     private var linkPeer: KotlinColorCore? = null
-    private val bumpRxLock = Any()
-    private val bumpRxFrames = ArrayDeque<ByteArray>()
-    private var bumpActiveRx: ByteArray? = null
-    private var bumpRxIdx: Int = 0
-    private var bumpCooldownTicks: Long = 0L
+    private var linkOn: Boolean = false
+    private var linkTxSeen: Boolean = false
+    private val linkRxLock = Any()
+    private val linkRxPkts = ArrayDeque<ByteArray>()
+    private val linkRxBytes = ArrayDeque<Int>()
+    private var linkRxPendingPkt: ByteArray? = null
+
+    // TamaCube tone-based audio synthesizer (onSound + endToneIfQuiet + lookahead filter -> 44.1 kHz PCM)
+    private data class ToneEvent(val tSec: Double, val hz: Float, val on: Boolean)
+    private val pendingTones = ArrayList<ToneEvent>(48)
+    private val readyTones = ArrayDeque<ToneEvent>()
+    private var toneOn: Boolean = false
+    private var toneHz: Float = 0f
+    private var lastSoundWrite: Long = 0L
+    private var lastSoundPeriod: Long = 0L
+    private var synthActive: Boolean = false
+    private var synthHz: Double = 0.0
+    private var synthPhase: Double = 0.0
+    private var synthEnv: Double = 0.0
+    private var synthTimeSec: Double = 0.0
+    private var pendingPcm: ShortArray? = null
+
+    // 4-shade LCD palette (respects user-selected pixel color)
     @Volatile
-    private var bumpTouchHeld: Boolean = false
-
-    val cpu = T7Cpu(this)
-
-    private var resamplePrev: Int = 0
-    private var resampleCurr: Int = 0
+    private var paletteShades = buildPalette(0xFF1A201C.toInt(), 0xFFCEDAB0.toInt())
 
     init {
-        cpu.attachFastMemory(ram, dram, rom, staticOff, bankOffset(0))
+        if (isFriends) {
+            val vecF = rom.size >= 0x10000 &&
+                ((rom[0xFFFC].toInt() and 0xFF) or ((rom[0xFFFD].toInt() and 0xFF) shl 8)) in 0xC000..0xFFF0
+            fixedBase = if (vecF) 0xC000 else 0x4000
+            bankBase = 0x8000
+            bank0Base = 0x4000
+            bankCount = (((rom.size - 0x8000) / 0x8000).coerceAtLeast(1) + 1).coerceIn(1, 24)
+        } else {
+            fixedBase = 0
+            bankBase = 0
+            bank0Base = 0
+            bankCount = (rom.size / 0x8000).coerceIn(1, 20)
+        }
+        parseIdleLoop()
     }
 
     private fun buildPalette(activeArgb: Int, bgArgb: Int): IntArray {
@@ -402,497 +440,1053 @@ class T7ColorCore private constructor(
             val b = (b0 + (b3 - b0) * t).toInt().coerceIn(0, 255)
             return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
         }
-        return intArrayOf(
-            lerp(0.0f),
-            lerp(0.36f),
-            lerp(0.68f),
-            lerp(1.0f)
-        )
+        return intArrayOf(lerp(0.0f), lerp(0.35f), lerp(0.68f), lerp(1.0f))
     }
 
     override fun setLcdPalette(activeArgb: Int, bgArgb: Int) {
         paletteShades = buildPalette(activeArgb, bgArgb)
     }
 
-    private fun bankOffset(b: Int): Int {
-        if (!isFriends) return b * PAGE_SIZE
-        return if (b == 0) 0x4000 else (b + 1) * PAGE_SIZE
-    }
+    private fun romAt(i: Int): Int = if (i >= 0 && i < rom.size) rom[i].toInt() and 0xFF else 0xFF
 
-    private fun recalcClocks() {
-        val tb = io[R_TIMBASE].toInt() and 0xFF
-        val tc = io[R_TIMCTL].toInt() and 0xFF
-        tblDiv = TBL_TABLE[(tb ushr 2) and 3]
-        tbhDiv = TBH_TABLE[tb and 3]
-        var d0 = T0A_TABLE[(tc ushr 5) and 7]
-        if (d0 == 0) d0 = T0B_TABLE[(tc ushr 2) and 7]
-        t0Div = d0
-        t1Div = T1_TABLE[tc and 3]
-        cpuDiv = CPU_DIV_TABLE[(io[R_CLKCTL].toInt() and 7)]
-    }
+    private fun winBase(): Int = if (bank != 0) bankBase + bank * 0x8000 else bank0Base
 
-    private fun wake(src: Int) {
-        io[R_WAKEFL] = ((io[R_WAKEFL].toInt() and 0xFF) or src).toByte()
-        if ((io[R_CLKCTL].toInt() and 7) == 7 && ((io[R_WAKEEN].toInt() and src) != 0)) {
-            io[R_CLKCTL] = ((io[R_CLKCTL].toInt() and 0xF8) or 2).toByte()
-            cpuDiv = 8
-        }
-    }
-
-    // ---- Audio Integrator ----
-
-    private fun sndIntegrate(t: Long) {
-        if (t < sndT) return
-        val level = dacLevel.toLong()
-        while (t >= binEnd) {
-            integ += level * (binEnd - sndT)
-            val raw = (integ / SND_BIN).toInt()
-            // Gentle 1-pole low-pass + DC-blocking high-pass filter (eliminates DC clicks & harsh DAC aliasing)
-            sndLp += (raw - sndLp) shr 1
-            val hpY = sndLp - sndHpX + ((sndHpY * 254) shr 8)
-            sndHpX = sndLp
-            sndHpY = hpY
-            val nextW = (sndW + 1) and (SND_BUF - 1)
-            if (nextW != sndR) {
-                sndRing[sndW] = hpY.coerceIn(-32767, 32767).toShort()
-                sndW = nextW
-            }
-            integ = 0L
-            sndT = binEnd
-            binEnd += SND_BIN
-        }
-        integ += level * (t - sndT)
-        sndT = t
-    }
-
-    private fun dacWrite() {
-        sndIntegrate(tickNow)
-        val s0 = io[0x60].toInt() // signed byte (-128..127)
-        val s1 = io[0x62].toInt() // signed byte (-128..127)
-        // Upstream tamago.c gain (* 96) gives full clean dynamic range without clipping in AudioEngine
-        dacLevel = ((s0 + s1) * 96).coerceIn(-32767, 32767)
-    }
-
-    // ---- I2C 64 KiB EEPROM ----
-
-    private fun i2cByteReceived() {
-        val v = i2cShift and 0xFF
-        when (i2cCount) {
-            0 -> {
-                if ((v and 0xFE) != 0xA0) {
-                    i2cState = I2C_IDLE
-                    i2cOut = 1
-                    return
+    private fun parseIdleLoop() {
+        idlePc = 0
+        if (fixedBase + 0x4000 > rom.size) return
+        val candidates = intArrayOf(0xCE11, 0xCE66)
+        for (cand in candidates) {
+            val base = fixedBase + (cand - 0xC000)
+            if (base + 19 > rom.size) continue
+            var zp = 0
+            var ok = true
+            val add = IntArray(5)
+            for (j in 0 until 5) {
+                if (romAt(base + 3 * j) != 0x20) { ok = false; break }
+                val sAddr = romAt(base + 3 * j + 1) or (romAt(base + 3 * j + 2) shl 8)
+                if (sAddr < 0xC000 || sAddr > 0xFFF8) { ok = false; break }
+                val q = fixedBase + (sAddr - 0xC000)
+                if (j == 0) zp = romAt(q + 1)
+                if (romAt(q) != 0xA5 || romAt(q + 1) != ((zp + j) and 0xFF) ||
+                    romAt(q + 2) != 0x18 || romAt(q + 3) != 0x69 ||
+                    romAt(q + 5) != 0x85 || romAt(q + 6) != romAt(q + 1) ||
+                    romAt(q + 7) != 0x60
+                ) {
+                    ok = false; break
                 }
-                i2cReading = v and 1
+                add[j] = romAt(q + 4)
             }
-            1 -> i2cPtr = (v shl 8) and 0xFF00
-            2 -> i2cPtr = (i2cPtr or v) and 0xFFFF
-            else -> {
-                val page = i2cPtr and 0xFFE0
-                eeprom[i2cPtr] = v.toByte()
-                eepromDirty = true
-                i2cPtr = (page or ((i2cPtr + 1) and 0x1F)) and 0xFFFF
-            }
-        }
-        i2cCount++
-        i2cOut = 0 // ACK
-        i2cState = I2C_RX_ACK
-    }
-
-    private fun i2cLoadTx() {
-        i2cShift = eeprom[i2cPtr].toInt() and 0xFF
-        i2cPtr = (i2cPtr + 1) and 0xFFFF
-        i2cBit = 0
-        i2cOut = (i2cShift ushr 7) and 1
-        i2cState = I2C_TX
-    }
-
-    private fun i2cLines(scl: Int, sda: Int) {
-        if (i2cScl != 0 && scl != 0 && sda != i2cSdaIn) {
-            if (sda == 0) {
-                i2cState = I2C_RX
-                i2cBit = 0
-                i2cShift = 0
-                i2cCount = 0
-                i2cOut = 1
-            } else {
-                i2cState = I2C_IDLE
-                i2cOut = 1
-            }
-        } else if (i2cScl == 0 && scl != 0) {
-            when (i2cState) {
-                I2C_RX -> {
-                    i2cShift = ((i2cShift shl 1) or (if (sda != 0) 1 else 0)) and 0xFF
-                    i2cBit++
-                }
-                I2C_TX -> i2cBit++
-                I2C_TX_ACK -> i2cNack = if (sda != 0) 1 else 0
-            }
-        } else if (i2cScl != 0 && scl == 0) {
-            when (i2cState) {
-                I2C_RX -> if (i2cBit == 8) i2cByteReceived()
-                I2C_RX_ACK -> {
-                    i2cOut = 1
-                    if (i2cCount == 1 && i2cReading != 0) {
-                        i2cLoadTx()
-                    } else {
-                        i2cState = I2C_RX
-                        i2cBit = 0
-                        i2cShift = 0
-                    }
-                }
-                I2C_TX -> {
-                    if (i2cBit >= 8) {
-                        i2cOut = 1
-                        i2cState = I2C_TX_ACK
-                        i2cNack = 0
-                    } else {
-                        i2cOut = (i2cShift ushr (7 - i2cBit)) and 1
-                    }
-                }
-                I2C_TX_ACK -> {
-                    if (i2cNack != 0) {
-                        i2cState = I2C_IDLE
-                        i2cOut = 1
-                    } else {
-                        i2cLoadTx()
-                    }
-                }
-            }
-        }
-        i2cScl = scl
-        i2cSdaIn = sda
-    }
-
-    // ---- Friends Native BUMP / RF Transport ----
-
-    private fun friendsBumpMode(): Int {
-        if (!isFriends) return 0
-        val main = ram[0x22].toInt() and 0xFF
-        val sub = ram[0x24].toInt() and 0xFF
-        val valid = when (main) {
-            8 -> sub == 7 || sub == 8 || sub == 0x0C || sub == 0x0D || sub == 0x11 || sub == 0x12 || sub == 0x15
-            9 -> sub == 5 || sub == 6 || sub == 0x10 || sub == 0x13
-            else -> false
-        }
-        return if (valid && ((ram[0x12F].toInt() and 0x20) != 0)) sub else 0
-    }
-
-    private fun pollFriendsBump(pc: Int) {
-        if (!isFriends || bank != 0) return
-        val peer = linkPeer ?: return
-        val mode = friendsBumpMode()
-        if (mode == 0 || tickNow < bumpCooldownTicks) return
-
-        val r164 = ram[0x164].toInt() and 0xFF
-        val r169 = ram[0x169].toInt() and 0xFF
-        // Native TX byte completion sites ($83FE / $84CD)
-        if ((pc == 0x83FE || pc == 0x84CD) && (r164 and 1) != 0 && r169 == 1) {
-            val phase = ram[0x166].toInt() and 0xFF
-            // On checksum phase (0x20), seal & transmit the complete native RF frame from $0220 to peer!
-            if (phase == 0x20 && (ram[0x220].toInt() and 0xFF) == 1) {
-                val op = ram[0x221].toInt() and 0xFF
-                val pLen = friendsPayloadLen(op)
-                if (pLen in 2..28) {
-                    val frame = ByteArray(pLen + 4)
-                    frame[0] = 0xF0.toByte()
-                    frame[1] = op.toByte()
-                    frame[2] = pLen.toByte()
-                    for (i in 0 until pLen) {
-                        frame[3 + i] = ram[0x220 + i]
-                    }
-                    var sum = 0
-                    for (i in 1 until pLen + 3) sum += frame[i].toInt() and 0xFF
-                    frame[pLen + 3] = (sum and 0xFF).toByte()
-                    peer.receiveNfcPayload(frame)
-                }
-            }
-            // Complete native TX byte state transition (A5EA)
-            ram[0xB1] = (ram[0xB1].toInt() and 0x20.inv()).toByte()
-            ioWrite(0x71, ram[0xB1].toInt() and 0xFF)
-            ioWrite(0x31, 0)
-            ram[0x169] = 0x10
-            ioWrite(0x3C, (io[0x3C].toInt() and 1.inv()) and 0xFF)
-            ioWrite(0x74, 0x20)
-            bumpCooldownTicks = tickNow + 4000L
+            if (!ok) continue
+            if (zp > 0xFB || romAt(base + 15) != 0xA5 || romAt(base + 16) != 0x2D ||
+                romAt(base + 17) != 0xF0 || romAt(base + 18) != 0xED
+            ) continue
+            if (zp <= 0x2D && 0x2D <= zp + 4) continue
+            idleZp = zp
+            for (j in 0 until 5) idleAdd[j] = add[j]
+            idleRet = (cand + 14) and 0xFFFF
+            idlePc = cand
             return
         }
+    }
 
-        // Native RX byte delivery sites ($8524 initiator / $8259 responder)
-        if ((pc == 0x8524 || pc == 0x8259) && (r164 and 2) != 0 && r169 == 0) {
-            val phase = ram[0x166].toInt() and 0xFF
-            var active = bumpActiveRx
-            if (active == null) {
-                if (phase != 1) return
-                active = synchronized(bumpRxLock) {
-                    if (bumpRxFrames.isNotEmpty()) bumpRxFrames.removeFirst() else null
-                } ?: return
-                bumpActiveRx = active
-                bumpRxIdx = 0
-            }
-            val at = bumpRxIdx
-            val expected = when {
-                at == 0 -> 1
-                at == 1 -> 2
-                at == 2 -> 4
-                at + 1 == active.size -> 16
-                else -> 8
-            }
-            if (phase != expected) return
+    // ---- Interrupts ----
 
-            // Deliver next RF byte to native parser (A6A0 -> A759)
-            ram[0xB1] = (ram[0xB1].toInt() and 0x20.inv()).toByte()
-            ioWrite(0x71, ram[0xB1].toInt() and 0xFF)
-            ioWrite(0x31, (io[0x31].toInt() and 3.inv()) and 0xFF)
-            ioWrite(0x74, 0x20)
-            ram[0x168] = active[at]
-            ram[0x169] = 8
-            bumpRxIdx++
-            if (bumpRxIdx >= active.size) {
-                bumpActiveRx = null
-                bumpRxIdx = 0
+    private fun pendingIrq(): Int = ((reg[R_INT_PEND0].toInt() and 0xFF) shl 8) or (reg[R_INT_PEND1].toInt() and 0xFF)
+
+    private fun fireIrq(i: Int) {
+        val mask = ((reg[R_INT_EN0].toInt() and 0xFF) shl 8) or (reg[R_INT_EN1].toInt() and 0xFF)
+        if (((0x8000 ushr i) and mask) == 0) return
+        val rIdx = R_INT_PEND0 + (i ushr 3)
+        reg[rIdx] = ((reg[rIdx].toInt() and 0xFF) or (0x80 ushr (i and 7))).toByte()
+    }
+
+    private fun irqVector(): Int {
+        var p = pendingIrq()
+        var hi = 0
+        while (p > 1) {
+            p = p ushr 1
+            hi++
+        }
+        val idx = 15 - hi
+        val off = fixedBase + 0x3FC0 + 2 * idx
+        return romAt(off) or (romAt(off + 1) shl 8)
+    }
+
+    // ---- Bit-banged I2C 24C32 EEPROM ----
+
+    private fun eeUpdate(power: Boolean, clkIn: Int, dataIn: Int) {
+        val clk = if (clkIn != 0) 1 else 0
+        val data = if (dataIn != 0) 1 else 0
+        val clkD = clk - eeLastClk
+        val dataD = data - eeLastData
+        eeLastClk = clk
+        eeLastData = data
+        if (!power) {
+            eeState = EE_OFF
+            eeOutput = 1
+            return
+        }
+        if (clkD == 0 && dataD == 0) return
+        if (clk != 0 && dataD != 0) {
+            if (dataD > 0) {
+                eeState = EE_OFF
+                eeOutput = 0
+            } else {
+                eeState = EE_CMD
+                eeOutput = 0
+                eeBits = 0
+                eeRd = 0
             }
-            bumpCooldownTicks = tickNow + 4000L
+        }
+        if (eeState == EE_OFF) return
+        if (clkD > 0) {
+            eeRd = ((eeRd shl 1) and 0xFF) or data
+        } else if (clkD < 0) {
+            if (eeBits < 8) {
+                eeOutput = if (eeState == EE_READ) {
+                    if ((((eeprom[eeAddr].toInt() and 0xFF) shl eeBits) and 0x80) != 0) 1 else 0
+                } else 1
+            } else if (eeBits == 8) {
+                eeOutput = 0 // ACK
+                when (eeState) {
+                    EE_CMD -> {
+                        if ((eeRd and 0xF1) == 0xA0) {
+                            eeState = EE_ADDR
+                            eeAddrBytes = 0
+                            eeAddr = 0
+                        } else if ((eeRd and 0xF1) == 0xA1) {
+                            eeState = EE_READ
+                        } else {
+                            eeOutput = 1
+                        }
+                    }
+                    EE_ADDR -> {
+                        eeAddr = (eeAddr shl 8) or (eeRd and 0xFF)
+                        eeAddrBytes++
+                        if (eeAddrBytes >= 2) {
+                            eeAddr = eeAddr and 0xFFF
+                            eeState = EE_WRITE
+                        }
+                    }
+                    EE_WRITE -> {
+                        val b = (eeRd and 0xFF).toByte()
+                        if (eeprom[eeAddr] != b) {
+                            eeprom[eeAddr] = b
+                            eepromDirty = true
+                        }
+                        eeAddr = (eeAddr + 1) and 0xFFF
+                    }
+                    EE_READ -> {
+                        eeAddr = (eeAddr + 1) and 0xFFF
+                    }
+                }
+            }
+            eeBits = (eeBits + 1) % 9
         }
     }
 
-    // ---- Memory Map & I/O ----
+    // ---- SPI Figure Reader ----
 
-    override fun readIo(reg: Int): Int = ioRead(reg and 0xFF)
-    override fun writeIo(reg: Int, v: Int) = ioWrite(reg and 0xFF, v)
-
-    private fun ioRead(r: Int): Int = when (r) {
-        R_PADATA -> {
-            portaLastRead = porta
-            var v = porta
-            if (isFriends && friendsBumpMode() != 0) v = v or 0x80
-            v and 0xFF
-        }
-        R_PBDATA -> ((portb and 0xFE) or ((portb and 1) and i2cOut)) and 0xFF
-        R_PCDATA -> 0xFF
-        R_INTCTLLO -> iflags and 0xFF
-        R_INTCTLMI -> (iflags ushr 8) and 0xFF
-        R_NMICTL -> ((io[R_NMICTL].toInt() and 0x80) or nmiflags) and 0xFF
-        R_LVCTL -> io[R_LVCTL].toInt() and 0x83
-        // Nibble helper registers used by Tama-Go PC login passwords
-        0x82 -> (io[0x80].toInt() and 0xFF) ushr 4
-        0x83 -> io[0x80].toInt() and 0x0F
-        0x8A -> {
-            val b = io[0x80].toInt() and 0xFF
-            ((b shl 4) or (b ushr 4)) and 0xFF
-        }
-        else -> io[r].toInt() and 0xFF
+    private fun spiPush(b: Int) {
+        spiRx[spiRxTail and 255] = b.toByte()
+        spiRxTail++
     }
 
-    private fun ioWrite(r: Int, vIn: Int) {
-        var v = vIn and 0xFF
-        when (r) {
-            R_BANK -> if (v < numBanks) {
-                bank = v
-                cpu.bankOff = bankOffset(v)
-            }
-            R_PBDATA -> {
-                portb = v
-                i2cLines((v ushr 1) and 1, v and 1)
-            }
-            R_INTCLRLO -> iflags = iflags and v.inv()
-            R_INTCLRMI -> iflags = iflags and (v shl 8).inv()
-            R_IFFPCLR -> iflags = iflags and (1 shl 0).inv()
-            R_IF8KCLR -> iflags = iflags and (1 shl 3).inv()
-            R_IF2KCLR -> iflags = iflags and (1 shl 4).inv()
-            R_IFTM0CLR -> iflags = iflags and (1 shl 7).inv()
-            R_IFTBLCLR -> iflags = iflags and (1 shl 10).inv()
-            R_IFTBHCLR -> iflags = iflags and (1 shl 11).inv()
-            R_IFTM1CLR -> iflags = iflags and (1 shl 13).inv()
-            R_LCDSEG -> lcdWDiv8 = (v + 1) and 0xFF
-            R_LCDCOM -> lcdH = (v + 1) and 0xFF
-            R_NMICTL -> nmiflags = nmiflags and v
-            R_WAKEFL -> v = (io[R_WAKEFL].toInt() and 0xFF) and v.inv()
-        }
-        io[r] = v.toByte()
-        if (r == 0x60 || r == 0x62) dacWrite()
-        if (r == R_TIMBASE || r == R_TIMCTL || r == R_CLKCTL) {
-            recalcClocks()
-            if (cpuDiv == 0) {
-                // Keep CPU awake during active button window (prevents firmware missing press/release edges in STOP)
-                val wakeAlreadyPending = ((io[R_WAKEFL].toInt() and io[R_WAKEEN].toInt()) != 0) ||
-                    (portaLastRead != porta) ||
-                    keyActTicks > 0L
-                if (wakeAlreadyPending) {
-                    io[R_CLKCTL] = ((io[R_CLKCTL].toInt() and 0xF8) or 2).toByte()
-                    cpuDiv = 8
-                } else {
-                    cpuBudget = 0
+    private fun spiHave(): Boolean = spiRxHead != spiRxTail
+
+    private fun spiPop(): Int {
+        if (!spiHave()) return 0xFF
+        val v = spiRx[spiRxHead and 255].toInt() and 0xFF
+        spiRxHead++
+        return v
+    }
+
+    private fun spiTransfer(v: Int) {
+        var out = 0xFF
+        val fig = figureBytes
+        if (spiCs && fig != null) {
+            when (spiPhase) {
+                0 -> { spiPhase = if (v == 0x03) 1 else 9; spiAddr = 0 }
+                1, 2, 3 -> { spiAddr = (spiAddr shl 8) or (v and 0xFF); spiPhase++ }
+                4 -> {
+                    out = if (spiAddr in fig.indices) fig[spiAddr].toInt() and 0xFF else 0xFF
+                    spiAddr++
                 }
             }
         }
+        spiPush(out)
     }
 
-    override fun read(addr: Int): Int {
+    // ---- TamaCube Audio (onSound + endToneIfQuiet + 60 ms lookahead glitch filter) ----
+
+    private fun toySeconds(cyc: Long): Double = cyc.toDouble() / TG_CLOCK_HZ.toDouble()
+
+    private fun pushTone(tSec: Double, hz: Float, on: Boolean) {
+        if (pendingTones.size >= 48) {
+            readyTones.addLast(pendingTones.removeAt(0))
+        }
+        pendingTones.add(ToneEvent(tSec, hz, on))
+    }
+
+    private fun inaudibleNote(i: Int, nowSec: Double): Boolean {
+        if (i + 1 >= pendingTones.size) return false
+        val end = pendingTones[i + 1].tSec
+        val dur = end - pendingTones[i].tSec
+        if (dur < 0.004) return true
+        if (dur >= 0.020) return false
+        for (k in i + 1 until pendingTones.size) {
+            if (!pendingTones[k].on) continue
+            val kEnd = if (k + 1 < pendingTones.size) pendingTones[k + 1].tSec else nowSec
+            val kDur = kEnd - pendingTones[k].tSec
+            if (kDur < 0.004) continue
+            return (pendingTones[k].tSec - end < 0.015) && (kDur >= 0.021)
+        }
+        return false
+    }
+
+    private fun flushTones(nowSec: Double, all: Boolean) {
+        var n = 0
+        while (n < pendingTones.size && (all || nowSec - pendingTones[n].tSec >= SOUND_LOOKAHEAD_SEC)) {
+            val p = pendingTones[n]
+            if (!(p.on && inaudibleNote(n, nowSec))) {
+                readyTones.addLast(p)
+            }
+            n++
+        }
+        if (n > 0) {
+            pendingTones.subList(0, n).clear()
+        }
+    }
+
+    private fun endToneIfQuiet(nowCycles: Long) {
+        if (!toneOn) return
+        val quiet = maxOf(3L * lastSoundPeriod, TG_CLOCK_HZ / 500L)
+        if (nowCycles - lastSoundWrite > quiet) {
+            pushTone(toySeconds(lastSoundWrite + lastSoundPeriod), toneHz, false)
+            toneOn = false
+        }
+    }
+
+    private fun onSound(cyc: Long, value: Int) {
+        endToneIfQuiet(cyc)
+        val period = (0x10000 - t0pre).toLong()
+        lastSoundWrite = cyc
+        lastSoundPeriod = period
+        if (value != 0) {
+            val hz = if (period > 0L) TG_CLOCK_HZ.toFloat() / (2.0f * period.toFloat()) else 0.0f
+            if (hz < 60.0f || hz > 12000.0f) return
+            if (!toneOn || abs(hz - toneHz) > toneHz * 0.02f) {
+                pushTone(toySeconds(cyc), hz, true)
+                toneOn = true
+                toneHz = hz
+            }
+        } else if (toneOn) {
+            pushTone(toySeconds(cyc), toneHz, false)
+            toneOn = false
+        }
+    }
+
+    private fun renderAudioPcm(numSamples: Int): ShortArray {
+        val nowSec = toySeconds(cycles)
+        endToneIfQuiet(cycles)
+        flushTones(nowSec, all = false)
+        val out = ShortArray(numSamples)
+        val dt = 1.0 / OUT_AUDIO_RATE.toDouble()
+        val playTargetEnd = (nowSec - SOUND_LOOKAHEAD_SEC).coerceAtLeast(0.0)
+        // Re-align synthesizer timeline gently if drifted more than 80 ms (e.g., speed-up or reset)
+        val targetStart = (playTargetEnd - numSamples * dt).coerceAtLeast(0.0)
+        if (abs(synthTimeSec - targetStart) > 0.080) {
+            synthTimeSec = targetStart
+            while (readyTones.isNotEmpty() && readyTones.first().tSec < synthTimeSec - 0.05) {
+                val ev = readyTones.removeFirst()
+                synthActive = ev.on
+                if (ev.on) synthHz = ev.hz.toDouble()
+            }
+        }
+        val amp = 14_000.0
+        val rampStep = 1.0 / (OUT_AUDIO_RATE * 0.002) // 2 ms de-click envelope
+        for (i in 0 until numSamples) {
+            val t = synthTimeSec
+            while (readyTones.isNotEmpty() && readyTones.first().tSec <= t) {
+                val ev = readyTones.removeFirst()
+                synthActive = ev.on
+                if (ev.on) synthHz = ev.hz.toDouble()
+            }
+            if (synthActive) {
+                synthEnv = (synthEnv + rampStep).coerceAtMost(1.0)
+            } else {
+                synthEnv = (synthEnv - rampStep).coerceAtLeast(0.0)
+            }
+            if (synthEnv > 0.0 && synthHz > 20.0) {
+                synthPhase += synthHz * dt
+                if (synthPhase >= 1.0) synthPhase -= synthPhase.toInt()
+                val sq = if (synthPhase < 0.5) 1.0 else -1.0
+                out[i] = (sq * amp * synthEnv).toInt().coerceIn(-32767, 32767).toShort()
+            } else {
+                out[i] = 0
+            }
+            synthTimeSec += dt
+        }
+        return out
+    }
+
+    // ---- Tama-Go IR Link TX (Port B bit 3 LED) ----
+
+    private fun linkLedOn() {
+        if (isFriends || bank != 3) return
+        val r32 = ram[0x32].toInt() and 0xFF
+        val r5b = ram[0x5B].toInt() and 0xFF
+        if (r32 != r5b || r32 == 0) {
+            linkTxSeen = false
+            return
+        }
+        if (linkTxSeen || (ram[0x220].toInt() and 0x0F) != 2) return
+        linkTxSeen = true
+        val n = ((0 - r32) and 0xFF).coerceAtMost(32)
+        val pkt = ByteArray(33)
+        pkt[0] = LINK_TAG_TAMAGO_PKT
+        var sum = 0
+        for (i in 0 until 32) {
+            val b = if (i < n) ram[0x220 + i].toInt() and 0xFF else 0
+            pkt[1 + i] = b.toByte()
+            if (i < 31) sum += b
+        }
+        if (pkt[32].toInt() == 0) pkt[32] = (sum and 0xFF).toByte()
+        linkPeer?.receiveNfcPayload(pkt)
+    }
+
+    // ---- Registers & Memory Map ----
+
+    private fun regRead(r: Int): Int = when (r) {
+        R_PA_DATA -> {
+            val mask = reg[R_PA_DIR].toInt() and 0xFF
+            val v = reg[R_PA_DATA].toInt() and 0xFF
+            val spiPower = (mask and v and 0x10) != 0
+            var inp = (keys.inv() and 0x0F) or 0x70
+            if (figureBytes != null && !spiPower) {
+                inp = (inp and 0x9F.inv()) or ((figureCd shl 5) and 0x60)
+            }
+            if (linkOn || isFriends) inp = inp or 0x80
+            ((mask and v) or (mask.inv() and inp)) and 0xFF
+        }
+        R_PB_DATA -> {
+            val mask = reg[R_PB_DIR].toInt() and 0xFF
+            val inp = if (eeOutput != 0) 1 else 0
+            ((mask and (reg[R_PB_DATA].toInt() and 0xFF)) or (mask.inv() and inp)) and 0xFF
+        }
+        0x08 -> reg[0x08].toInt() and 0xFF
+        0xB6 -> spiPop()
+        0xB7 -> if (spiHave()) 0x04 else 0x00
+        0x32 -> { timersSync(cycles); t0 and 0xFF }
+        0x33 -> { timersSync(cycles); (t0 ushr 8) and 0xFF }
+        0x82 -> (reg[0x80].toInt() and 0xFF) ushr 4
+        0x83 -> reg[0x80].toInt() and 0x0F
+        0x8A -> {
+            val b = reg[0x80].toInt() and 0xFF
+            ((b shl 4) or (b ushr 4)) and 0xFF
+        }
+        else -> reg[r].toInt() and 0xFF
+    }
+
+    private fun regWrite(r: Int, vIn: Int, curCycles: Long) {
+        val v = vIn and 0xFF
+        if (r in 0x31..0x35) {
+            timersSync(curCycles)
+            batchEnd = true
+        }
+        when (r) {
+            0x60 -> {
+                reg[r] = v.toByte()
+                onSound(curCycles, v)
+            }
+            0x08 -> reg[0x08] = ((reg[0x08].toInt() and 0xFF) and v.inv()).toByte()
+            R_CLKCTL -> {
+                if (v == 0x07) {
+                    // Keep awake during active key-edge window (prevents firmware missing edges on STOP)
+                    if (keyActCycles > 0L || wakeReq != 0) {
+                        reg[r] = 0x02
+                    } else {
+                        reg[r] = v.toByte()
+                        sleeping = true
+                        batchEnd = true
+                    }
+                } else {
+                    reg[r] = v.toByte()
+                }
+            }
+            R_BANK -> {
+                reg[r] = v.toByte()
+                bank = v % bankCount
+            }
+            R_INT_PEND0, R_INT_PEND1 -> {
+                reg[r] = ((reg[r].toInt() and 0xFF) and v.inv()).toByte()
+            }
+            R_PB_DATA, R_PB_DIR -> {
+                reg[r] = v.toByte()
+                val mask = reg[R_PB_DIR].toInt() and 0xFF
+                val d = (mask.inv() or (reg[R_PB_DATA].toInt() and 0xFF)) and 0xFF
+                if (linkOn && (d and 8) != 0 && (mask and 8) != 0) linkLedOn()
+                eeUpdate((d and 4) != 0, d and 2, d and 1)
+                val cs = (mask and 0x10) != 0 && (d and 0x10) == 0
+                if (cs && !spiCs) {
+                    spiPhase = 0
+                    spiAddr = 0
+                    spiRxHead = 0
+                    spiRxTail = 0
+                }
+                spiCs = cs
+            }
+            0xB3 -> {
+                reg[r] = v.toByte()
+                if ((reg[0xB0].toInt() and 0x80) != 0) spiTransfer(v)
+            }
+            0xB0 -> {
+                reg[r] = v.toByte()
+                if ((v and 0x80) == 0) {
+                    spiRxHead = 0
+                    spiRxTail = 0
+                }
+            }
+            0x32 -> { t0pre = (t0pre and 0xFF00) or v; t0 = t0pre }
+            0x33 -> { t0pre = (t0pre and 0x00FF) or (v shl 8); t0 = t0pre }
+            0x34 -> { t1pre = (t1pre and 0xFF00) or v; t1 = t1pre }
+            0x35 -> { t1pre = (t1pre and 0x00FF) or (v shl 8); t1 = t1pre }
+            else -> reg[r] = v.toByte()
+        }
+    }
+
+    fun read(addr: Int): Int {
         val a = addr and 0xFFFF
         return when {
             a < 0x0600 -> ram[a].toInt() and 0xFF
-            a in 0x1000 until 0x1200 -> dram[a - 0x1000].toInt() and 0xFF
-            a in 0x3000 until 0x3100 -> ioRead(a - 0x3000)
-            a in 0x4000 until 0xC000 -> {
-                val off = bankOffset(bank) + (a - 0x4000)
-                if (off < rom.size) rom[off].toInt() and 0xFF else 0xFF
+            a < 0x1000 -> ram[((a ushr 8) % 6) * 256 + (a and 0xFF)].toInt() and 0xFF
+            a < 0x1200 -> dram[a - 0x1000].toInt() and 0xFF
+            a < 0x3000 -> dram[a and 0x1FF].toInt() and 0xFF
+            a < 0x3100 -> regRead(a and 0xFF)
+            a < 0x4000 -> 0xFF // strict $3000..$30FF I/O window
+            a < 0xC000 -> romAt(winBase() + (a - 0x4000))
+            a >= 0xFFFE -> {
+                val vec = irqVector()
+                if (a == 0xFFFE) vec and 0xFF else (vec ushr 8) and 0xFF
             }
-            a >= 0xC000 -> {
-                val off = staticOff + (a - 0xC000)
-                if (off < rom.size) rom[off].toInt() and 0xFF else 0xFF
-            }
-            else -> 0xFF
+            else -> romAt(fixedBase + (a - 0xC000))
         }
     }
 
-    override fun write(addr: Int, v: Int) {
+    fun write(addr: Int, v: Int) {
         val a = addr and 0xFFFF
         when {
             a < 0x0600 -> ram[a] = v.toByte()
-            a in 0x1000 until 0x1200 -> dram[a - 0x1000] = v.toByte()
-            a in 0x3000 until 0x3100 -> ioWrite(a - 0x3000, v)
+            a < 0x1000 -> ram[((a ushr 8) % 6) * 256 + (a and 0xFF)] = v.toByte()
+            a < 0x1200 -> dram[a - 0x1000] = v.toByte()
+            a < 0x3000 -> dram[a and 0x1FF] = v.toByte()
+            a < 0x3100 -> regWrite(a and 0xFF, v, cycles)
+            // >= 0x3100 ignored (strict I/O window + ROM)
         }
     }
 
-    // ---- Hardware Timers & Execution ----
+    // ---- Lazy Timers ----
 
-    private fun countT1(n: Int) {
-        val cur = (io[R_TM1LO].toInt() and 0xFF) or ((io[R_TM1HI].toInt() and 0xFF) shl 8)
-        val sum = cur + n
-        val ovf = sum ushr 16
-        val nv = sum and 0xFFFF
-        io[R_TM1LO] = nv.toByte()
-        io[R_TM1HI] = (nv ushr 8).toByte()
-        if (ovf != 0) {
-            iflags = iflags or (1 shl 13)
-            wake(WAKE_T1)
-            val nmiCtl = io[R_NMICTL].toInt() and 0xFF
-            if ((nmiCtl and 0x80) != 0) {
-                nmiflags = nmiflags or 2
-                if ((nmiCtl and 2) != 0) cpu.nmi(0xFFFA)
+    private fun timersSync(now: Long) {
+        val dc = now - tsync
+        val ctl = reg[0x31].toInt() and 0xFF
+        tsync = now
+        if (dc <= 0L) return
+        if ((ctl and 0x20) != 0) {
+            t0 += dc.toInt()
+            if (t0 > 0xFFFF) {
+                t0 = t0pre + (t0 - 0x10000)
+                fireIrq(0)
+            }
+        }
+        if ((ctl and 0x02) != 0) {
+            val acc = t1Acc + dc * 32768L
+            t1 += (acc / TG_CLOCK_HZ).toInt()
+            t1Acc = acc % TG_CLOCK_HZ
+            if (t1 > 0xFFFF) {
+                t1 = t1pre + (t1 - 0x10000)
+                fireIrq(10)
+                if ((reg[R_NMI_EN].toInt() and 0x02) != 0) nmiPending = true
             }
         }
     }
 
-    private fun countT0(n: Int) {
-        val cur = (io[R_TM0LO].toInt() and 0xFF) or ((io[R_TM0HI].toInt() and 0xFF) shl 8)
-        val sum = cur + n
-        val ovf = sum ushr 16
-        val nv = sum and 0xFFFF
-        io[R_TM0LO] = nv.toByte()
-        io[R_TM0HI] = (nv ushr 8).toByte()
-        if (ovf != 0) {
-            iflags = iflags or (1 shl 7)
-            wake(WAKE_T0)
-            if ((io[R_TIMCTL].toInt() and 3) == 3) countT1(ovf)
+    private fun timersHorizon(): Long {
+        var h = Long.MAX_VALUE
+        val ctl = reg[0x31].toInt() and 0xFF
+        if ((ctl and 0x20) != 0) {
+            h = if (t0 > 0xFFFF) tsync else tsync + (0x10000 - t0).toLong()
         }
+        if ((ctl and 0x02) != 0) {
+            val h1 = if (t1 > 0xFFFF) {
+                tsync
+            } else {
+                val need = (0x10000 - t1).toLong() * TG_CLOCK_HZ - t1Acc
+                tsync + (need + 32767L) / 32768L
+            }
+            if (h1 < h) h = h1
+        }
+        return h
     }
 
-    private fun hwStep(g: Int) {
-        val stepStart = tickNow
-        if (keyActTicks > 0L) {
-            keyActTicks = (keyActTicks - g.toLong()).coerceAtLeast(0L)
-        }
-        var t0 = 0
-        var t1 = 0
-        val fpPeriod = (FCPU / 60L).toInt()
+    // ---- 6502 Execution Batch (exact TamaCube run_batch port) ----
 
-        tblCtr += g
-        tbhCtr += g
-        c8kCtr += g
-        c2kCtr += g
-        if (fpCtr < fpPeriod) fpCtr += g
-        if (t0Div > 0) t0Ctr += g
-        if (t1Div > 0) t1Ctr += g
+    private fun runBatch(next: Long) {
+        var A = a
+        var X = x
+        var Y = y
+        var S = s
+        var FC = fc
+        var FV = fv
+        var NZ = (if (fz != 0) 0 else 1) or (if (fn != 0) 0x8000 else 0)
+        var ID = (if (fi != 0) 4 else 0) or (if (fd != 0) 8 else 0)
+        var PC = pc
+        val cyc0 = cycles
+        val limit = when {
+            next <= cyc0 -> 0
+            next - cyc0 > 0x4000_0000L -> 0x4000_0000
+            else -> (next - cyc0).toInt()
+        }
+        var used = 0
+        batchEnd = false
 
-        val tc = io[R_TIMCTL].toInt() and 0xFF
-        while (tblCtr >= tblDiv && tblDiv > 0) {
-            tblCtr -= tblDiv
-            iflags = iflags or (1 shl 10)
-            if (((tc ushr 2) and 7) == 1) t0++
-            wake(WAKE_TBL)
-        }
-        while (tbhCtr >= tbhDiv && tbhDiv > 0) {
-            tbhCtr -= tbhDiv
-            iflags = iflags or (1 shl 11)
-            if (((tc ushr 2) and 7) == 2) t0++
-            wake(WAKE_TBH)
-        }
-        if (c2kCtr >= 2048) { c2kCtr = c2kCtr and 2047; iflags = iflags or (1 shl 4) }
-        if (c8kCtr >= 8192) { c8kCtr = c8kCtr and 8191; iflags = iflags or (1 shl 3) }
-        if (fpCtr >= fpPeriod) iflags = iflags or (1 shl 0)
+        val romArr = rom
+        val romLen = romArr.size
+        val ramArr = ram
+        val dramArr = dram
+        val fixB = fixedBase
+        var wBase = winBase()
 
-        if (t0Div > 0 && t0Ctr >= t0Div) {
-            t0 += t0Ctr / t0Div
-            t0Ctr %= t0Div
-        }
-        if (t0 > 0) countT0(t0)
-        if (t1Div > 0 && t1Ctr >= t1Div) {
-            t1 = t1Ctr / t1Div
-            t1Ctr %= t1Div
-        }
-        if (t1 > 0) countT1(t1)
-
-        val mask = (io[R_INTCTLLO].toInt() and 0xFF) or ((io[R_INTCTLMI].toInt() and 0xFF) shl 8)
-        val pending = mask and iflags
-        if (pending != 0) {
-            for (i in IRQ_BITS.indices) {
-                if ((pending and IRQ_BITS[i]) != 0) {
-                    cpu.irq(IRQ_VECS[i])
+        fun rd(addr: Int): Int {
+            val a16 = addr and 0xFFFF
+            if (a16 < 0x0600) return ramArr[a16].toInt() and 0xFF
+            if (a16 >= 0xC000) {
+                if (a16 >= 0xFFFE) {
+                    val vec = irqVector()
+                    return if (a16 == 0xFFFE) vec and 0xFF else (vec ushr 8) and 0xFF
                 }
+                val off = fixB + (a16 - 0xC000)
+                return if (off < romLen) romArr[off].toInt() and 0xFF else 0xFF
+            }
+            if (a16 >= 0x4000) {
+                val off = wBase + (a16 - 0x4000)
+                return if (off < romLen) romArr[off].toInt() and 0xFF else 0xFF
+            }
+            if (a16 in 0x3000 until 0x3100) {
+                pc = PC
+                cycles = cyc0 + used
+                return regRead(a16 and 0xFF)
+            }
+            if (a16 in 0x1000 until 0x3000) return dramArr[a16 and 0x1FF].toInt() and 0xFF
+            if (a16 < 0x1000) return ramArr[((a16 ushr 8) % 6) * 256 + (a16 and 0xFF)].toInt() and 0xFF
+            return 0xFF
+        }
+
+        fun wr(addr: Int, v: Int) {
+            val a16 = addr and 0xFFFF
+            if (a16 < 0x0600) {
+                ramArr[a16] = v.toByte()
+                return
+            }
+            if (a16 in 0x3000 until 0x3100) {
+                val r = a16 and 0xFF
+                pc = PC
+                cycles = cyc0 + used
+                regWrite(r, v, cyc0 + used)
+                if (r == R_BANK) wBase = winBase()
+                return
+            }
+            if (a16 in 0x1000 until 0x3000) {
+                dramArr[a16 and 0x1FF] = v.toByte()
+                return
+            }
+            if (a16 < 0x1000) {
+                ramArr[((a16 ushr 8) % 6) * 256 + (a16 and 0xFF)] = v.toByte()
             }
         }
 
-        if (portaLastRead != porta) wake(WAKE_KEY)
+        fun fetch(): Int {
+            val v = rd(PC)
+            PC = (PC + 1) and 0xFFFF
+            return v
+        }
 
-        if (cpuDiv > 0) {
-            var used = 0L
-            cpuCtr += g
-            cpuBudget += cpuCtr / cpuDiv
-            cpuCtr %= cpuDiv
-            val checkBump = isFriends && linkPeer != null
-            while (cpuBudget > 0 && cpuDiv > 0) {
-                if (checkBump) {
-                    pollFriendsBump(cpu.pc)
-                }
-                val c = cpu.step()
-                cpuBudget -= c
-                val div = cpuDiv
-                if (div == 0) {
-                    cpuBudget = 0
-                    break
-                }
-                used += c.toLong() * div.toLong()
-                tickNow = stepStart + if (used < g.toLong()) used else g.toLong()
+        fun setNz(v: Int) {
+            val b = v and 0xFF
+            NZ = b or ((b and 0x80) shl 8)
+        }
+
+        fun push(v: Int) {
+            ramArr[0x100 + S] = v.toByte()
+            S = (S - 1) and 0xFF
+        }
+
+        fun pull(): Int {
+            S = (S + 1) and 0xFF
+            return ramArr[0x100 + S].toInt() and 0xFF
+        }
+
+        fun getP(): Int {
+            val flN = (NZ ushr 15) and 1
+            val flZ = if ((NZ and 0xFF) == 0) 1 else 0
+            return FC or (flZ shl 1) or ID or 0x20 or (FV shl 6) or (flN shl 7)
+        }
+
+        fun setP(p: Int) {
+            FC = p and 1
+            NZ = (if ((p and 2) != 0) 0 else 1) or ((p and 0x80) shl 8)
+            ID = p and 0x0C
+            FV = (p ushr 6) and 1
+        }
+
+        fun doIrq(brk: Boolean) {
+            push((PC ushr 8) and 0xFF)
+            push(PC and 0xFF)
+            push(getP() or (if (brk) 0x10 else 0))
+            val lo = rd(0xFFFE)
+            PC = lo or (rd(0xFFFF) shl 8)
+            ID = ID or 4
+        }
+
+        fun cmp(rVal: Int, mVal: Int) {
+            FC = if (rVal >= mVal) 1 else 0
+            setNz(rVal - mVal)
+        }
+
+        fun adc(mVal: Int) {
+            val sum = A + mVal + FC
+            FV = if (((A xor mVal).inv() and (A xor sum) and 0x80) != 0) 1 else 0
+            if ((ID and 8) != 0) {
+                var al = (A and 0x0F) + (mVal and 0x0F) + FC
+                var ah = (A ushr 4) + (mVal ushr 4)
+                NZ = if ((sum and 0xFF) != 0) 1 else 0
+                if (al > 9) { al += 6; ah++ }
+                if ((ah and 8) != 0) NZ = NZ or 0x8000
+                FV = if (((A xor mVal).inv() and (A xor (ah shl 4)) and 0x80) != 0) 1 else 0
+                if (ah > 9) ah += 6
+                FC = if (ah > 15) 1 else 0
+                A = ((ah shl 4) or (al and 0x0F)) and 0xFF
+            } else {
+                FC = if (sum > 0xFF) 1 else 0
+                A = sum and 0xFF
+                setNz(A)
             }
         }
-        tickNow = stepStart + g.toLong()
-        sndIntegrate(tickNow)
+
+        fun sbc(mVal: Int) {
+            val diff = A - mVal - (1 - FC)
+            FV = if (((A xor mVal) and (A xor diff) and 0x80) != 0) 1 else 0
+            val cOut = if ((diff and 0x100) == 0) 1 else 0
+            if ((ID and 8) != 0) {
+                var al = (A and 0x0F) - (mVal and 0x0F) - (1 - FC)
+                var ah = (A ushr 4) - (mVal ushr 4)
+                if (al < 0) { al -= 6; ah-- }
+                if (ah < 0) ah -= 6
+                setNz(diff)
+                A = (((ah and 0x0F) shl 4) or (al and 0x0F)) and 0xFF
+            } else {
+                A = diff and 0xFF
+                setNz(A)
+            }
+            FC = cOut
+        }
+
+        fun aAbs(): Int {
+            val lo = fetch()
+            return lo or (fetch() shl 8)
+        }
+
+        var extra = 0
+        fun aIdx(regV: Int, cross: Boolean): Int {
+            val b = aAbs()
+            val v = (b + regV) and 0xFFFF
+            if (cross && ((b xor v) and 0xFF00) != 0) extra = 1
+            return v
+        }
+
+        fun aInx(): Int {
+            val z = (fetch() + X) and 0xFF
+            val lo = rd(z)
+            return lo or (rd((z + 1) and 0xFF) shl 8)
+        }
+
+        fun aIny(cross: Boolean): Int {
+            val z = fetch()
+            val lo = rd(z)
+            val b = lo or (rd((z + 1) and 0xFF) shl 8)
+            val v = (b + Y) and 0xFFFF
+            if (cross && ((b xor v) and 0xFF00) != 0) extra = 1
+            return v
+        }
+
+        if (nmiPending) {
+            nmiPending = false
+            push((PC ushr 8) and 0xFF)
+            push(PC and 0xFF)
+            push(getP())
+            PC = romAt(fixB + 0x3FFA) or (romAt(fixB + 0x3FFB) shl 8)
+            ID = ID or 4
+            used += 7
+            tsync += 7
+        }
+
+        do {
+            if ((ID and 4) == 0 && ((reg[R_INT_PEND0].toInt() or reg[R_INT_PEND1].toInt()) != 0)) {
+                if (sleeping && (reg[R_WAKE_EN].toInt() and 2) != 0) {
+                    reg[R_WAKE_FL] = ((reg[R_WAKE_FL].toInt() and 0xFF) or 2).toByte()
+                }
+                sleeping = false
+                doIrq(false)
+                used += 7
+                tsync += 7
+            }
+
+            val pc0 = PC
+            val op = fetch()
+            var cy = CYC[op]
+            extra = 0
+
+            when (op) {
+                // Loads / Stores
+                0xA9 -> { A = fetch(); setNz(A) }
+                0xA5 -> { A = rd(fetch()); setNz(A) }
+                0xB5 -> { A = rd((fetch() + X) and 0xFF); setNz(A) }
+                0xAD -> { A = rd(aAbs()); setNz(A) }
+                0xBD -> { A = rd(aIdx(X, true)); setNz(A) }
+                0xB9 -> { A = rd(aIdx(Y, true)); setNz(A) }
+                0xA1 -> { A = rd(aInx()); setNz(A) }
+                0xB1 -> { A = rd(aIny(true)); setNz(A) }
+                0xA2 -> { X = fetch(); setNz(X) }
+                0xA6 -> { X = rd(fetch()); setNz(X) }
+                0xB6 -> { X = rd((fetch() + Y) and 0xFF); setNz(X) }
+                0xAE -> { X = rd(aAbs()); setNz(X) }
+                0xBE -> { X = rd(aIdx(Y, true)); setNz(X) }
+                0xA0 -> { Y = fetch(); setNz(Y) }
+                0xA4 -> { Y = rd(fetch()); setNz(Y) }
+                0xB4 -> { Y = rd((fetch() + X) and 0xFF); setNz(Y) }
+                0xAC -> { Y = rd(aAbs()); setNz(Y) }
+                0xBC -> { Y = rd(aIdx(X, true)); setNz(Y) }
+                0x85 -> wr(fetch(), A)
+                0x95 -> wr((fetch() + X) and 0xFF, A)
+                0x8D -> wr(aAbs(), A)
+                0x9D -> wr(aIdx(X, false), A)
+                0x99 -> wr(aIdx(Y, false), A)
+                0x81 -> wr(aInx(), A)
+                0x91 -> wr(aIny(false), A)
+                0x86 -> wr(fetch(), X)
+                0x96 -> wr((fetch() + Y) and 0xFF, X)
+                0x8E -> wr(aAbs(), X)
+                0x84 -> wr(fetch(), Y)
+                0x94 -> wr((fetch() + X) and 0xFF, Y)
+                0x8C -> wr(aAbs(), Y)
+
+                // Transfers / Stack / Flags
+                0xAA -> { X = A; setNz(X) }
+                0xA8 -> { Y = A; setNz(Y) }
+                0x8A -> { A = X; setNz(A) }
+                0x98 -> { A = Y; setNz(A) }
+                0xBA -> { X = S; setNz(X) }
+                0x9A -> S = X
+                0x48 -> push(A)
+                0x68 -> { A = pull(); setNz(A) }
+                0x08 -> push(getP() or 0x10)
+                0x28 -> setP(pull())
+                0x18 -> FC = 0
+                0x38 -> FC = 1
+                0x58 -> ID = ID and 4.inv()
+                0x78 -> ID = ID or 4
+                0xB8 -> FV = 0
+                0xD8 -> ID = ID and 8.inv()
+                0xF8 -> ID = ID or 8
+                0xEA -> {}
+
+                // ORA
+                0x09 -> { A = A or fetch(); setNz(A) }
+                0x05 -> { A = A or rd(fetch()); setNz(A) }
+                0x15 -> { A = A or rd((fetch() + X) and 0xFF); setNz(A) }
+                0x0D -> { A = A or rd(aAbs()); setNz(A) }
+                0x1D -> { A = A or rd(aIdx(X, true)); setNz(A) }
+                0x19 -> { A = A or rd(aIdx(Y, true)); setNz(A) }
+                0x01 -> { A = A or rd(aInx()); setNz(A) }
+                0x11 -> { A = A or rd(aIny(true)); setNz(A) }
+                // AND
+                0x29 -> { A = A and fetch(); setNz(A) }
+                0x25 -> { A = A and rd(fetch()); setNz(A) }
+                0x35 -> { A = A and rd((fetch() + X) and 0xFF); setNz(A) }
+                0x2D -> { A = A and rd(aAbs()); setNz(A) }
+                0x3D -> { A = A and rd(aIdx(X, true)); setNz(A) }
+                0x39 -> { A = A and rd(aIdx(Y, true)); setNz(A) }
+                0x21 -> { A = A and rd(aInx()); setNz(A) }
+                0x31 -> { A = A and rd(aIny(true)); setNz(A) }
+                // EOR
+                0x49 -> { A = A xor fetch(); setNz(A) }
+                0x45 -> { A = A xor rd(fetch()); setNz(A) }
+                0x55 -> { A = A xor rd((fetch() + X) and 0xFF); setNz(A) }
+                0x4D -> { A = A xor rd(aAbs()); setNz(A) }
+                0x5D -> { A = A xor rd(aIdx(X, true)); setNz(A) }
+                0x59 -> { A = A xor rd(aIdx(Y, true)); setNz(A) }
+                0x41 -> { A = A xor rd(aInx()); setNz(A) }
+                0x51 -> { A = A xor rd(aIny(true)); setNz(A) }
+                // ADC
+                0x69 -> adc(fetch())
+                0x65 -> adc(rd(fetch()))
+                0x75 -> adc(rd((fetch() + X) and 0xFF))
+                0x6D -> adc(rd(aAbs()))
+                0x7D -> adc(rd(aIdx(X, true)))
+                0x79 -> adc(rd(aIdx(Y, true)))
+                0x61 -> adc(rd(aInx()))
+                0x71 -> adc(rd(aIny(true)))
+                // SBC
+                0xE9 -> sbc(fetch())
+                0xE5 -> sbc(rd(fetch()))
+                0xF5 -> sbc(rd((fetch() + X) and 0xFF))
+                0xED -> sbc(rd(aAbs()))
+                0xFD -> sbc(rd(aIdx(X, true)))
+                0xF9 -> sbc(rd(aIdx(Y, true)))
+                0xE1 -> sbc(rd(aInx()))
+                0xF1 -> sbc(rd(aIny(true)))
+                // CMP / CPX / CPY / BIT
+                0xC9 -> cmp(A, fetch())
+                0xC5 -> cmp(A, rd(fetch()))
+                0xD5 -> cmp(A, rd((fetch() + X) and 0xFF))
+                0xCD -> cmp(A, rd(aAbs()))
+                0xDD -> cmp(A, rd(aIdx(X, true)))
+                0xD9 -> cmp(A, rd(aIdx(Y, true)))
+                0xC1 -> cmp(A, rd(aInx()))
+                0xD1 -> cmp(A, rd(aIny(true)))
+                0xE0 -> cmp(X, fetch())
+                0xE4 -> cmp(X, rd(fetch()))
+                0xEC -> cmp(X, rd(aAbs()))
+                0xC0 -> cmp(Y, fetch())
+                0xC4 -> cmp(Y, rd(fetch()))
+                0xCC -> cmp(Y, rd(aAbs()))
+                0x24 -> {
+                    val m = rd(fetch())
+                    FV = (m ushr 6) and 1
+                    NZ = (A and m) or ((m and 0x80) shl 8)
+                }
+                0x2C -> {
+                    val m = rd(aAbs())
+                    FV = (m ushr 6) and 1
+                    NZ = (A and m) or ((m and 0x80) shl 8)
+                }
+
+                // Shifts & RMW
+                0x0A -> { FC = A ushr 7; A = (A shl 1) and 0xFF; setNz(A) }
+                0x06 -> { val ea = fetch(); val v = rd(ea); FC = v ushr 7; val r = (v shl 1) and 0xFF; setNz(r); wr(ea, r) }
+                0x16 -> { val ea = (fetch() + X) and 0xFF; val v = rd(ea); FC = v ushr 7; val r = (v shl 1) and 0xFF; setNz(r); wr(ea, r) }
+                0x0E -> { val ea = aAbs(); val v = rd(ea); FC = v ushr 7; val r = (v shl 1) and 0xFF; setNz(r); wr(ea, r) }
+                0x1E -> { val ea = aIdx(X, false); val v = rd(ea); FC = v ushr 7; val r = (v shl 1) and 0xFF; setNz(r); wr(ea, r) }
+
+                0x4A -> { FC = A and 1; A = A ushr 1; setNz(A) }
+                0x46 -> { val ea = fetch(); val v = rd(ea); FC = v and 1; val r = v ushr 1; setNz(r); wr(ea, r) }
+                0x56 -> { val ea = (fetch() + X) and 0xFF; val v = rd(ea); FC = v and 1; val r = v ushr 1; setNz(r); wr(ea, r) }
+                0x4E -> { val ea = aAbs(); val v = rd(ea); FC = v and 1; val r = v ushr 1; setNz(r); wr(ea, r) }
+                0x5E -> { val ea = aIdx(X, false); val v = rd(ea); FC = v and 1; val r = v ushr 1; setNz(r); wr(ea, r) }
+
+                0x2A -> { val c = FC; FC = A ushr 7; A = ((A shl 1) or c) and 0xFF; setNz(A) }
+                0x26 -> { val ea = fetch(); val v = rd(ea); val c = FC; FC = v ushr 7; val r = ((v shl 1) or c) and 0xFF; setNz(r); wr(ea, r) }
+                0x36 -> { val ea = (fetch() + X) and 0xFF; val v = rd(ea); val c = FC; FC = v ushr 7; val r = ((v shl 1) or c) and 0xFF; setNz(r); wr(ea, r) }
+                0x2E -> { val ea = aAbs(); val v = rd(ea); val c = FC; FC = v ushr 7; val r = ((v shl 1) or c) and 0xFF; setNz(r); wr(ea, r) }
+                0x3E -> { val ea = aIdx(X, false); val v = rd(ea); val c = FC; FC = v ushr 7; val r = ((v shl 1) or c) and 0xFF; setNz(r); wr(ea, r) }
+
+                0x6A -> { val c = FC; FC = A and 1; A = ((A ushr 1) or (c shl 7)) and 0xFF; setNz(A) }
+                0x66 -> { val ea = fetch(); val v = rd(ea); val c = FC; FC = v and 1; val r = ((v ushr 1) or (c shl 7)) and 0xFF; setNz(r); wr(ea, r) }
+                0x76 -> { val ea = (fetch() + X) and 0xFF; val v = rd(ea); val c = FC; FC = v and 1; val r = ((v ushr 1) or (c shl 7)) and 0xFF; setNz(r); wr(ea, r) }
+                0x6E -> { val ea = aAbs(); val v = rd(ea); val c = FC; FC = v and 1; val r = ((v ushr 1) or (c shl 7)) and 0xFF; setNz(r); wr(ea, r) }
+                0x7E -> { val ea = aIdx(X, false); val v = rd(ea); val c = FC; FC = v and 1; val r = ((v ushr 1) or (c shl 7)) and 0xFF; setNz(r); wr(ea, r) }
+
+                // INC / DEC
+                0xC6 -> { val ea = fetch(); val m = (rd(ea) - 1) and 0xFF; setNz(m); wr(ea, m) }
+                0xD6 -> { val ea = (fetch() + X) and 0xFF; val m = (rd(ea) - 1) and 0xFF; setNz(m); wr(ea, m) }
+                0xCE -> { val ea = aAbs(); val m = (rd(ea) - 1) and 0xFF; setNz(m); wr(ea, m) }
+                0xDE -> { val ea = aIdx(X, false); val m = (rd(ea) - 1) and 0xFF; setNz(m); wr(ea, m) }
+                0xE6 -> { val ea = fetch(); val m = (rd(ea) + 1) and 0xFF; setNz(m); wr(ea, m) }
+                0xF6 -> { val ea = (fetch() + X) and 0xFF; val m = (rd(ea) + 1) and 0xFF; setNz(m); wr(ea, m) }
+                0xEE -> { val ea = aAbs(); val m = (rd(ea) + 1) and 0xFF; setNz(m); wr(ea, m) }
+                0xFE -> { val ea = aIdx(X, false); val m = (rd(ea) + 1) and 0xFF; setNz(m); wr(ea, m) }
+                0xCA -> { X = (X - 1) and 0xFF; setNz(X) }
+                0x88 -> { Y = (Y - 1) and 0xFF; setNz(Y) }
+                0xE8 -> { X = (X + 1) and 0xFF; setNz(X) }
+                0xC8 -> { Y = (Y + 1) and 0xFF; setNz(Y) }
+
+                // Control flow
+                0x4C -> PC = aAbs()
+                0x6C -> {
+                    val p2 = aAbs()
+                    val hi = (p2 and 0xFF00) or ((p2 + 1) and 0x00FF)
+                    PC = rd(p2) or (rd(hi) shl 8)
+                }
+                0x20 -> {
+                    val dst = aAbs()
+                    var handled = false
+                    // Tama-Go packet-level IR RX (JSR $72D0 at $60C4 bank 3)
+                    if (dst == 0x72D0 && pc0 == 0x60C4 && linkOn && !isFriends && bank == 3) {
+                        val pkt = linkRxPendingPkt ?: synchronized(linkRxLock) {
+                            if (linkRxPkts.isNotEmpty()) linkRxPkts.removeFirst() else null
+                        }
+                        if (pkt != null) {
+                            pkt.copyInto(ramArr, 0x200, 0, minOf(32, pkt.size))
+                            ramArr[0x5A] = 0x20
+                            ramArr[0x1B2] = 0x20
+                            A = 0x80; setNz(A); FC = 0
+                            linkRxPendingPkt = null
+                            handled = true
+                        }
+                    }
+                    // Friends byte-level BUMP TX/RX (JSR $A548 / JSR $A606 bank 0)
+                    if (!handled && isFriends && bank == 0) {
+                        if (dst == 0xA548 && ((ramArr[0x169].toInt() and 3) == 0)) {
+                            if (linkOn) {
+                                linkPeer?.receiveNfcPayload(byteArrayOf(LINK_TAG_FRIENDS_BYTE, A.toByte()))
+                            }
+                            ramArr[0x167] = A.toByte()
+                            ramArr[0x169] = 0x10
+                            A = 0; setNz(A)
+                            handled = true
+                        } else if (linkOn && dst == 0xA606) {
+                            if ((ramArr[0x169].toInt() and 3) == 0) {
+                                val nextByte = synchronized(linkRxLock) {
+                                    if (linkRxBytes.isNotEmpty()) linkRxBytes.removeFirst() else -1
+                                }
+                                if (nextByte >= 0) {
+                                    ramArr[0x168] = nextByte.toByte()
+                                    ramArr[0x169] = 8
+                                    handled = true
+                                }
+                            }
+                        }
+                    }
+                    if (!handled) {
+                        val r = (PC - 1) and 0xFFFF
+                        push((r ushr 8) and 0xFF)
+                        push(r and 0xFF)
+                        PC = dst
+                    }
+                }
+                0x60 -> {
+                    val lo = pull()
+                    PC = ((lo or (pull() shl 8)) + 1) and 0xFFFF
+                }
+                0x40 -> {
+                    setP(pull())
+                    val lo = pull()
+                    PC = lo or (pull() shl 8)
+                }
+                0x00 -> { PC = (PC + 1) and 0xFFFF; doIrq(true) }
+
+                // Branches
+                0x10 -> { val off = fetch().toByte().toInt(); if ((NZ and 0x8000) == 0) { val dst = (PC + off) and 0xFFFF; cy += 1 + if (((dst xor PC) and 0xFF00) != 0) 1 else 0; PC = dst } }
+                0x30 -> { val off = fetch().toByte().toInt(); if ((NZ and 0x8000) != 0) { val dst = (PC + off) and 0xFFFF; cy += 1 + if (((dst xor PC) and 0xFF00) != 0) 1 else 0; PC = dst } }
+                0x50 -> { val off = fetch().toByte().toInt(); if (FV == 0) { val dst = (PC + off) and 0xFFFF; cy += 1 + if (((dst xor PC) and 0xFF00) != 0) 1 else 0; PC = dst } }
+                0x70 -> { val off = fetch().toByte().toInt(); if (FV != 0) { val dst = (PC + off) and 0xFFFF; cy += 1 + if (((dst xor PC) and 0xFF00) != 0) 1 else 0; PC = dst } }
+                0x90 -> { val off = fetch().toByte().toInt(); if (FC == 0) { val dst = (PC + off) and 0xFFFF; cy += 1 + if (((dst xor PC) and 0xFF00) != 0) 1 else 0; PC = dst } }
+                0xB0 -> { val off = fetch().toByte().toInt(); if (FC != 0) { val dst = (PC + off) and 0xFFFF; cy += 1 + if (((dst xor PC) and 0xFF00) != 0) 1 else 0; PC = dst } }
+                0xD0 -> { val off = fetch().toByte().toInt(); if ((NZ and 0xFF) != 0) { val dst = (PC + off) and 0xFFFF; cy += 1 + if (((dst xor PC) and 0xFF00) != 0) 1 else 0; PC = dst } }
+                0xF0 -> {
+                    val off = fetch().toByte().toInt()
+                    if ((NZ and 0xFF) == 0) {
+                        val dst = (PC + off) and 0xFFFF
+                        cy += 1 + if (((dst xor PC) and 0xFF00) != 0) 1 else 0
+                        PC = dst
+                        // Exact TamaCube idle-loop fast-forward
+                        if (dst == idlePc && idlePc != 0 &&
+                            ramArr[0x2D].toInt() == 0 &&
+                            (ID and 8) == 0 &&
+                            ((ID and 4) != 0 || ((reg[R_INT_PEND0].toInt() or reg[R_INT_PEND1].toInt()) == 0)) &&
+                            !batchEnd
+                        ) {
+                            val room = if (limit > used + cy) limit - used - cy else 0
+                            val k = room / IDLE_LOOP_CYCLES
+                            if (k > 0) {
+                                val n4 = idleAdd[4]
+                                val r4Cur = ramArr[idleZp + 4].toInt() and 0xFF
+                                val last = (r4Cur + (k - 1) * n4) and 0xFF
+                                val sum = last + n4
+                                for (j in 0 until 4) {
+                                    val rv = ramArr[idleZp + j].toInt() and 0xFF
+                                    ramArr[idleZp + j] = ((rv + k * idleAdd[j]) and 0xFF).toByte()
+                                }
+                                ramArr[idleZp + 4] = (sum and 0xFF).toByte()
+                                FC = if (sum > 0xFF) 1 else 0
+                                FV = if (((last xor n4).inv() and (last xor sum) and 0x80) != 0) 1 else 0
+                                ramArr[0x100 + S] = ((idleRet ushr 8) and 0xFF).toByte()
+                                ramArr[0x100 + ((S - 1) and 0xFF)] = (idleRet and 0xFF).toByte()
+                                used += k * IDLE_LOOP_CYCLES
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    crashed = true
+                    PC = pc0
+                    batchEnd = true
+                    continue
+                }
+            }
+
+            used += cy + extra
+        } while (used < limit && !batchEnd)
+
+        a = A; x = X; y = Y; s = S; pc = PC
+        fc = FC; fz = if ((NZ and 0xFF) == 0) 1 else 0; fn = (NZ ushr 15) and 1
+        fi = (ID ushr 2) and 1; fd = (ID ushr 3) and 1; fv = FV
+        cycles = cyc0 + used
+        timersSync(cycles)
     }
 
-    private fun idleGran(left: Long): Int {
-        if (cpuDiv > 0) return if (left < GRAN.toLong()) left.toInt() else GRAN
-        var g = 1 shl 20
-        val dTbl = tblDiv - tblCtr
-        if (dTbl in 1 until g) g = dTbl
-        val dTbh = tbhDiv - tbhCtr
-        if (dTbh in 1 until g) g = dTbh
-        if (t0Div > 0) {
-            val v = (io[R_TM0LO].toInt() and 0xFF) or ((io[R_TM0HI].toInt() and 0xFF) shl 8)
-            val toOvf = (0x10000L - v.toLong()) * t0Div.toLong() - t0Ctr.toLong()
-            if (toOvf in 1 until g.toLong()) g = toOvf.toInt()
+    private fun runCycles(budget: Long) {
+        val end = cycles + budget
+        val deadlineNs = System.nanoTime() + 20_000_000L
+        var checkCountdown = 64
+        while (cycles < end && !crashed) {
+            var next: Long
+            if (sleeping) {
+                if (wakeReq != 0) {
+                    val ev = wakeReq and (reg[R_WAKE_EN].toInt() and 0xFF)
+                    wakeReq = 0
+                    if (ev != 0) {
+                        reg[R_WAKE_FL] = ((reg[R_WAKE_FL].toInt() and 0xFF) or ev).toByte()
+                        sleeping = false
+                        continue
+                    }
+                }
+                next = minOf(tblNext, end)
+                if (cycles < next) cycles = next
+                tsync = cycles
+                while (tbhNext <= cycles) tbhNext += TBH_PERIOD
+                while (fpNext <= cycles) fpNext += FP_PERIOD
+                while (t2kNext <= cycles) t2kNext += T2K_PERIOD
+                while (t8kNext <= cycles) t8kNext += T8K_PERIOD
+                if (cycles >= tblNext) {
+                    tblNext += TBL_PERIOD
+                    fireIrq(13)
+                }
+                if (pendingIrq() == 0 || fi != 0) continue
+                next = 0L // woken: run one instruction to enter ISR
+            } else {
+                wakeReq = 0
+                if (cycles >= tbhNext) { tbhNext += TBH_PERIOD; fireIrq(12) }
+                if (cycles >= tblNext) { tblNext += TBL_PERIOD; fireIrq(13) }
+                if (cycles >= fpNext) { fpNext += FP_PERIOD; fireIrq(7) }
+                if (cycles >= t2kNext) { t2kNext += T2K_PERIOD; fireIrq(3) }
+                if (cycles >= t8kNext) { t8kNext += T8K_PERIOD; fireIrq(4) }
+                next = end
+                if (tbhNext < next) next = tbhNext
+                if (tblNext < next) next = tblNext
+                if (fpNext < next) next = fpNext
+                if (t2kNext < next) next = t2kNext
+                if (t8kNext < next) next = t8kNext
+                val h = timersHorizon()
+                if (h < next) next = h
+            }
+            runBatch(next)
+            if (--checkCountdown <= 0) {
+                checkCountdown = 64
+                if (System.nanoTime() >= deadlineNs) break
+            }
         }
-        if (t1Div > 0) {
-            val v = (io[R_TM1LO].toInt() and 0xFF) or ((io[R_TM1HI].toInt() and 0xFF) shl 8)
-            val toOvf = (0x10000L - v.toLong()) * t1Div.toLong() - t1Ctr.toLong()
-            if (toOvf in 1 until g.toLong()) g = toOvf.toInt()
-        }
-        if (portaLastRead != porta) g = GRAN
-        if (g < GRAN) g = GRAN
-        if (g.toLong() > left) g = left.toInt()
-        return g
     }
 
     // ---- Rendering (48x31 4-shade LCD + 10 icons into 144x128 ARGB8888) ----
@@ -903,139 +1497,114 @@ class T7ColorCore private constructor(
         val bg = pal[0]
         val ink = pal[3]
         val ghost = pal[1]
-        for (i in 0 until panelWidth * panelHeight) outPixels[i] = bg
+        outPixels.fill(bg, 0, panelWidth * panelHeight)
 
-        // Center 48x31 dot matrix at 3x3 integer scale -> 144x93 starting at y = 18
+        // 48x31 dot matrix at 3x3 integer scale -> 144x93 centered at y=18
         val matTop = 18
         for (y in 0 until 31) {
-            val row = if (y < 16) 16 + y else 31 - y
+            val rowOff = LCD_ROW[y]
             val pyBase = matTop + y * 3
-            for (x in 0 until 48) {
-                val p = row * 48 + x
-                val shade = ((dram[p ushr 2].toInt() and 0xFF) ushr ((3 - (p and 3)) * 2)) and 3
-                val col = pal[shade]
-                val pxBase = x * 3
-                for (dy in 0 until 3) {
-                    val rowOff = (pyBase + dy) * panelWidth + pxBase
-                    outPixels[rowOff] = col
-                    outPixels[rowOff + 1] = col
-                    outPixels[rowOff + 2] = col
+            var x = 0
+            var r = rowOff
+            while (x < 48) {
+                val d = dram[r++].toInt() and 0xFF
+                for (k in 0 until 4) {
+                    val shade = (d ushr (6 - k * 2)) and 3
+                    val col = pal[shade]
+                    val pxBase = (x + k) * 3
+                    for (dy in 0 until 3) {
+                        val o = (pyBase + dy) * panelWidth + pxBase
+                        outPixels[o] = col
+                        outPixels[o + 1] = col
+                        outPixels[o + 2] = col
+                    }
                 }
+                x += 4
             }
         }
 
-        // Render 10 icons (row 0, dots 19..28): 5 top (y=3..14), 5 bottom (y=113..124)
+        // 10 icons (TamaCube tg_icons exact DRAM mapping: byte 4 bit 0..1 downward)
+        var ia = 4
+        var ib = 0
         for (i in 0 until 10) {
-            val p = 19 + i
-            val active = (((dram[p ushr 2].toInt() and 0xFF) ushr ((3 - (p and 3)) * 2)) and 3) != 0
-            val col = if (active) ink else ghost
+            val shade = ((dram[ia].toInt() and 0xFF) ushr ib) and 3
+            ib -= 2
+            if (ib < 0) { ib = 6; ia++ }
+            val col = if (shade != 0) ink else ghost
             val slot = i % 5
             val ix = 8 + slot * 29
             val iy = if (i < 5) 3 else 113
             val glyph = ICON_GLYPHS[i]
             for (gy in 0 until 12) {
                 val line = glyph[gy]
-                val rowOff = (iy + gy) * panelWidth + ix
+                val o = (iy + gy) * panelWidth + ix
                 for (gx in 0 until 12) {
-                    if (line[gx] == '#') {
-                        outPixels[rowOff + gx] = col
-                    }
+                    if (line[gx] == '#') outPixels[o + gx] = col
                 }
             }
         }
     }
 
-    private fun resampleAudio(numOutSamples: Int): ShortArray {
-        val out = ShortArray(numOutSamples)
-        // Smooth linear-interpolated upsampling from 32,000 Hz -> 44,100 Hz (never inserts zeros!)
-        val step = ((SND_RATE.toLong() shl 16) / OUT_AUDIO_RATE.toLong()).toInt()
-        for (i in 0 until numOutSamples) {
-            sndPos += step
-            while (sndPos >= 65536) {
-                sndPos -= 65536
-                resamplePrev = resampleCurr
-                if (sndR != sndW) {
-                    resampleCurr = sndRing[sndR].toInt()
-                    sndR = (sndR + 1) and (SND_BUF - 1)
-                }
-            }
-            val interp = resamplePrev + (((resampleCurr - resamplePrev) * sndPos) shr 16)
-            out[i] = interp.coerceIn(-32767, 32767).toShort()
-        }
-        while (((sndW - sndR) and (SND_BUF - 1)) > SND_BUF / 2) {
-            sndR = (sndR + 1) and (SND_BUF - 1)
-        }
-        return out
-    }
+    // ---- Input (TamaCube press+release edge wake + 120 ms tap hold) ----
 
-    // ---- KotlinColorCore Interface ----
-
-    override fun reset() {
-        ram.fill(0)
-        dram.fill(0)
-        io.fill(0)
-        bank = 0
-        cpu.bankOff = bankOffset(0)
-        porta = 0xFF
-        portaLastRead = 0xFF
-        portb = 0xFE
-        prevRawBtnMask = 0
-        btnHoldFrames.fill(0)
-        keyActTicks = 0L
-        iflags = 0
-        nmiflags = 0
-        lcdWDiv8 = 6
-        lcdH = 32
-        cpuBudget = 0
-        tblCtr = 0; tbhCtr = 0; c8kCtr = 0; c2kCtr = 0
-        fpCtr = 0; cpuCtr = 0; t0Ctr = 0; t1Ctr = 0
-        i2cScl = 0; i2cSdaIn = 0; i2cOut = 1; i2cState = I2C_IDLE
-        i2cBit = 0; i2cShift = 0; i2cReading = 0; i2cNack = 0; i2cPtr = 0; i2cCount = 0
-        sndW = 0; sndR = 0; sndPos = 0
-        sndLp = 0; sndHpX = 0; sndHpY = 0
-        resamplePrev = 0; resampleCurr = 0
-        tickNow = 0L; sndT = 0L; binEnd = SND_BIN; integ = 0L; dacLevel = 0
-        pendingPcm = null
-        synchronized(bumpRxLock) { bumpRxFrames.clear() }
-        bumpActiveRx = null
-        bumpRxIdx = 0
-        bumpCooldownTicks = 0L
-        io[R_CLKCTL] = 2 // Fosc/8
-        recalcClocks()
-        cpu.reset()
-        setButtons(buttonsMask)
-    }
-
-    private fun setButtons(mask: Int) {
-        val raw = mask and 7
-        var effective = 0
+    private fun updateButtons(btnMask: Int) {
+        val raw = btnMask and 7
+        var eff = 0
         for (bit in 0 until 3) {
             val m = 1 shl bit
             val down = (raw and m) != 0
             val wasDown = (prevRawBtnMask and m) != 0
-            if (down && !wasDown) {
-                // Guarantee at least 6 frames (~100 ms) press hold so firmware debounce never drops quick taps
-                btnHoldFrames[bit] = 6
-            }
+            if (down && !wasDown) btnHoldFrames[bit] = KEY_HOLD_FRAMES
             if (down) {
-                effective = effective or m
+                eff = eff or m
                 if (btnHoldFrames[bit] > 0) btnHoldFrames[bit]--
             } else if (btnHoldFrames[bit] > 0) {
-                effective = effective or m
+                eff = eff or m
                 btnHoldFrames[bit]--
             }
         }
         prevRawBtnMask = raw
-        if (effective != buttonsMask) {
-            // Suppress STOP mode for 1 s around any key press/release so firmware never misses edges
-            keyActTicks = FCPU
+        if ((eff xor keys) != 0) {
+            // Wake on BOTH press and release (exact TamaCube tg_set_keys fix for Friends!)
+            wakeReq = wakeReq or 1
+            keyActCycles = TG_CLOCK_HZ
         }
-        buttonsMask = effective
-        var pa = 0xFF
-        if ((buttonsMask and 1) != 0) pa = pa and 1.inv()
-        if ((buttonsMask and 2) != 0) pa = pa and 2.inv()
-        if ((buttonsMask and 4) != 0) pa = pa and 4.inv()
-        porta = pa
+        keys = eff
+    }
+
+    // ---- KotlinColorCore Implementation ----
+
+    override fun reset() {
+        ram.fill(0)
+        dram.fill(0)
+        reg.fill(0)
+        bank = 0
+        a = 0; x = 0; y = 0; s = 0xFD
+        fc = 0; fz = 0; fi = 1; fd = 0; fv = 0; fn = 0
+        eeState = EE_OFF; eeOutput = 1; eeLastClk = 0; eeLastData = 0
+        eeBits = 0; eeRd = 0; eeAddr = 0; eeAddrBytes = 0
+        spiCs = false; spiPhase = 0; spiAddr = 0; spiRxHead = 0; spiRxTail = 0
+        crashed = false
+        cycles = 0L; tsync = 0L
+        t0 = 0; t0pre = 0; t1 = 0; t1pre = 0; t1Acc = 0L
+        nmiPending = false; sleeping = false; wakeReq = 0; batchEnd = false
+        tbhNext = TBH_PERIOD
+        tblNext = TBL_PERIOD
+        fpNext = FP_PERIOD
+        t2kNext = T2K_PERIOD
+        t8kNext = T8K_PERIOD
+        keys = 0; prevRawBtnMask = 0; btnHoldFrames.fill(0); keyActCycles = 0L
+        pendingTones.clear(); readyTones.clear()
+        toneOn = false; toneHz = 0f; lastSoundWrite = 0L; lastSoundPeriod = 0L
+        synthActive = false; synthHz = 0.0; synthPhase = 0.0; synthEnv = 0.0; synthTimeSec = 0.0
+        pendingPcm = null
+        linkTxSeen = false
+        synchronized(linkRxLock) {
+            linkRxPkts.clear()
+            linkRxBytes.clear()
+        }
+        linkRxPendingPkt = null
+        pc = romAt(fixedBase + 0x3FFC) or (romAt(fixedBase + 0x3FFD) shl 8)
     }
 
     override fun stepFrame(
@@ -1045,22 +1614,15 @@ class T7ColorCore private constructor(
         wallRelSec: Double,
         outPixels: IntArray
     ): ByteArray {
-        setButtons(btnMask)
+        updateButtons(btnMask)
         val mult = rtcMult.coerceIn(1, 4)
-        var ticks = (FCPU / 60L) * mult.toLong()
-        val deadlineNs = System.nanoTime() + 22_000_000L
-        var checkCountdown = 32
-        while (ticks > 0L) {
-            val g = idleGran(ticks)
-            hwStep(g)
-            ticks -= g.toLong()
-            if (--checkCountdown <= 0) {
-                checkCountdown = 32
-                if (System.nanoTime() >= deadlineNs) break
-            }
+        val frameCycles = (TG_CLOCK_HZ / 60L) * mult.toLong()
+        if (keyActCycles > 0L) {
+            keyActCycles = (keyActCycles - frameCycles).coerceAtLeast(0L)
         }
+        runCycles(frameCycles)
         renderFrame(outPixels)
-        pendingPcm = resampleAudio(OUT_AUDIO_RATE / 60)
+        pendingPcm = renderAudioPcm(OUT_AUDIO_RATE / 60)
         return ByteArray(0)
     }
 
@@ -1079,81 +1641,107 @@ class T7ColorCore private constructor(
         }
     }
 
-    override fun setNfcTouch(on: Boolean) {
-        bumpTouchHeld = on
-        if (on && isFriends) {
-            bumpCooldownTicks = 0L
-        }
+    override fun attachVdp(vdpBytes: ByteArray?): Boolean {
+        if (isFriends) return false
+        figureBytes = vdpBytes?.takeIf { it.isNotEmpty() }?.copyOf()
+        wakeReq = wakeReq or 2
+        return true
     }
+
+    override fun hasVdpAttached(): Boolean = figureBytes != null
 
     override fun setLinkPeer(peer: KotlinColorCore?) {
         linkPeer = peer
-        if (peer == null) {
-            synchronized(bumpRxLock) { bumpRxFrames.clear() }
-            bumpActiveRx = null
-            bumpRxIdx = 0
+        linkOn = peer != null
+        linkTxSeen = false
+        synchronized(linkRxLock) {
+            linkRxPkts.clear()
+            linkRxBytes.clear()
         }
+        linkRxPendingPkt = null
     }
 
     override fun receiveNfcPayload(data: ByteArray) {
-        if (!isFriends || data.isEmpty()) return
-        synchronized(bumpRxLock) {
-            if (bumpRxFrames.size < 16) {
-                bumpRxFrames.addLast(data.copyOf())
+        if (data.isEmpty()) return
+        synchronized(linkRxLock) {
+            if (!isFriends && data[0] == LINK_TAG_TAMAGO_PKT && data.size >= 33) {
+                if (linkRxPkts.size < 8) {
+                    linkRxPkts.addLast(data.copyOfRange(1, 33))
+                }
+            } else if (isFriends) {
+                val start = if (data[0] == LINK_TAG_FRIENDS_BYTE) 1 else 0
+                for (i in start until data.size) {
+                    if (linkRxBytes.size < 128) {
+                        linkRxBytes.addLast(data[i].toInt() and 0xFF)
+                    }
+                }
             }
         }
     }
 
     override fun exportStateBytes(): ByteArray? = runCatching {
-        val baos = ByteArrayOutputStream(72 * 1024)
+        val baos = ByteArrayOutputStream(8192)
         val out = DataOutputStream(baos)
-        out.write(STATE_MAGIC)
+        out.write(STATE_MAGIC_V2)
         out.writeBoolean(isFriends)
-        out.writeInt(cpu.a); out.writeInt(cpu.x); out.writeInt(cpu.y)
-        out.writeInt(cpu.s); out.writeInt(cpu.p); out.writeInt(cpu.pc)
+        out.writeInt(a); out.writeInt(x); out.writeInt(y); out.writeInt(s); out.writeInt(pc)
+        out.writeInt(fc); out.writeInt(fz); out.writeInt(fi); out.writeInt(fd); out.writeInt(fv); out.writeInt(fn)
         out.write(ram)
         out.write(dram)
-        out.write(io)
+        out.write(reg)
         out.write(eeprom)
-        out.writeInt(bank); out.writeInt(porta); out.writeInt(portaLastRead); out.writeInt(portb)
-        out.writeInt(iflags); out.writeInt(nmiflags); out.writeInt(lcdWDiv8); out.writeInt(lcdH)
-        out.writeInt(cpuBudget)
-        out.writeInt(tblCtr); out.writeInt(tbhCtr); out.writeInt(c8kCtr); out.writeInt(c2kCtr)
-        out.writeInt(fpCtr); out.writeInt(cpuCtr); out.writeInt(t0Ctr); out.writeInt(t1Ctr)
-        out.writeInt(i2cScl); out.writeInt(i2cSdaIn); out.writeInt(i2cOut); out.writeInt(i2cState)
-        out.writeInt(i2cBit); out.writeInt(i2cShift); out.writeInt(i2cReading); out.writeInt(i2cNack)
-        out.writeInt(i2cPtr); out.writeInt(i2cCount)
+        out.writeInt(bank)
+        out.writeLong(cycles); out.writeLong(tsync)
+        out.writeInt(t0); out.writeInt(t0pre); out.writeInt(t1); out.writeInt(t1pre); out.writeLong(t1Acc)
+        out.writeLong(tbhNext); out.writeLong(tblNext); out.writeLong(fpNext); out.writeLong(t2kNext); out.writeLong(t8kNext)
+        out.writeBoolean(nmiPending); out.writeBoolean(sleeping); out.writeInt(wakeReq)
+        out.writeInt(eeState); out.writeInt(eeLastClk); out.writeInt(eeLastData)
+        out.writeInt(eeBits); out.writeInt(eeRd); out.writeInt(eeAddr); out.writeInt(eeAddrBytes); out.writeInt(eeOutput)
         out.flush()
         baos.toByteArray()
     }.getOrNull()
 
     override fun importStateBytes(stateBytes: ByteArray): Boolean = runCatching {
-        val inp = DataInputStream(ByteArrayInputStream(stateBytes))
-        val magic = ByteArray(STATE_MAGIC.size)
-        inp.readFully(magic)
-        if (!magic.contentEquals(STATE_MAGIC)) return false
-        val savedFriends = inp.readBoolean()
-        if (savedFriends != isFriends) return false
-        cpu.a = inp.readInt(); cpu.x = inp.readInt(); cpu.y = inp.readInt()
-        cpu.s = inp.readInt(); cpu.p = inp.readInt(); cpu.pc = inp.readInt()
-        inp.readFully(ram)
-        inp.readFully(dram)
-        inp.readFully(io)
-        inp.readFully(eeprom)
-        bank = inp.readInt().coerceIn(0, numBanks - 1)
-        cpu.bankOff = bankOffset(bank)
-        porta = inp.readInt(); portaLastRead = inp.readInt(); portb = inp.readInt()
-        iflags = inp.readInt(); nmiflags = inp.readInt(); lcdWDiv8 = inp.readInt(); lcdH = inp.readInt()
-        cpuBudget = inp.readInt()
-        tblCtr = inp.readInt(); tbhCtr = inp.readInt(); c8kCtr = inp.readInt(); c2kCtr = inp.readInt()
-        fpCtr = inp.readInt(); cpuCtr = inp.readInt(); t0Ctr = inp.readInt(); t1Ctr = inp.readInt()
-        i2cScl = inp.readInt(); i2cSdaIn = inp.readInt(); i2cOut = inp.readInt(); i2cState = inp.readInt()
-        i2cBit = inp.readInt(); i2cShift = inp.readInt(); i2cReading = inp.readInt(); i2cNack = inp.readInt()
-        i2cPtr = inp.readInt(); i2cCount = inp.readInt()
-        sndLp = 0; sndHpX = 0; sndHpY = 0
-        prevRawBtnMask = 0; btnHoldFrames.fill(0); keyActTicks = 0L
-        recalcClocks()
-        true
+        if (stateBytes.size < 8) return false
+        val magic = stateBytes.copyOfRange(0, 8)
+        if (magic.contentEquals(STATE_MAGIC_V2)) {
+            val inp = DataInputStream(ByteArrayInputStream(stateBytes, 8, stateBytes.size - 8))
+            if (inp.readBoolean() != isFriends) return false
+            a = inp.readInt(); x = inp.readInt(); y = inp.readInt(); s = inp.readInt(); pc = inp.readInt()
+            fc = inp.readInt(); fz = inp.readInt(); fi = inp.readInt(); fd = inp.readInt(); fv = inp.readInt(); fn = inp.readInt()
+            inp.readFully(ram)
+            inp.readFully(dram)
+            inp.readFully(reg)
+            inp.readFully(eeprom)
+            bank = inp.readInt().coerceIn(0, bankCount - 1)
+            cycles = inp.readLong(); tsync = inp.readLong()
+            t0 = inp.readInt(); t0pre = inp.readInt(); t1 = inp.readInt(); t1pre = inp.readInt(); t1Acc = inp.readLong()
+            tbhNext = inp.readLong(); tblNext = inp.readLong(); fpNext = inp.readLong(); t2kNext = inp.readLong(); t8kNext = inp.readLong()
+            nmiPending = inp.readBoolean(); sleeping = inp.readBoolean(); wakeReq = inp.readInt()
+            eeState = inp.readInt(); eeLastClk = inp.readInt(); eeLastData = inp.readInt()
+            eeBits = inp.readInt(); eeRd = inp.readInt(); eeAddr = inp.readInt(); eeAddrBytes = inp.readInt(); eeOutput = inp.readInt()
+            // Unstick Friends CONNECT state if saved mid-byte
+            if (isFriends && (ram[0x169].toInt() and 3) != 0) ram[0x169] = 0x10
+            crashed = false
+            pendingTones.clear(); readyTones.clear()
+            toneOn = false; synthActive = false; synthEnv = 0.0
+            synthTimeSec = toySeconds(cycles)
+            prevRawBtnMask = 0; btnHoldFrames.fill(0); keyActCycles = 0L
+            return true
+        }
+        // Backward compatibility with legacy v1 save states: recover EEPROM & RAM cleanly
+        if (magic.contentEquals(STATE_MAGIC_V1)) {
+            val inp = DataInputStream(ByteArrayInputStream(stateBytes, 8, stateBytes.size - 8))
+            if (inp.readBoolean() != isFriends) return false
+            // Skip legacy CPU regs and load EEPROM so player's pet progress is preserved on boot
+            repeat(6) { inp.readInt() }
+            inp.skipBytes(0x600 + 0x200 + 0x100)
+            inp.readFully(eeprom, 0, eeprom.size)
+            eepromDirty = true
+            reset()
+            return true
+        }
+        false
     }.getOrDefault(false)
 
     override fun flushSave(savPath: String?): Boolean {

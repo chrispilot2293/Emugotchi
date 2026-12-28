@@ -41,9 +41,11 @@ data class AppPreferencesState(
     val emulationSpeed: Float = 1.0f,
     val romOverrides: Map<String, String> = emptyMap(),
     val soundRomOverrides: Map<String, String> = emptyMap(),
+    val biosOverrides: Map<String, String> = emptyMap(),
     val deviceShellOverrides: Map<String, String> = emptyMap(),
     val deviceVdpPaths: Map<String, String> = emptyMap(),
     val systemFolderUri: String? = null,
+    val customRomPackUrl: String = "",
     val importedBrickIds: Set<String> = emptySet(),
     val themeMode: String = "system",
     val useDynamicColor: Boolean = true,
@@ -122,9 +124,11 @@ class SettingsStore(private val context: Context) {
         val EMULATION_SPEED = floatPreferencesKey("emulation_speed")
         val ROM_OVERRIDES_JSON = stringPreferencesKey("rom_overrides_json")
         val SOUND_ROM_OVERRIDES_JSON = stringPreferencesKey("sound_rom_overrides_json")
+        val BIOS_OVERRIDES_JSON = stringPreferencesKey("bios_overrides_json")
         val DEVICE_SHELL_OVERRIDES_JSON = stringPreferencesKey("device_shell_overrides_json")
         val DEVICE_VDP_PATHS_JSON = stringPreferencesKey("device_vdp_paths_json")
         val SYSTEM_FOLDER_URI = stringPreferencesKey("system_folder_uri")
+        val CUSTOM_ROM_PACK_URL = stringPreferencesKey("custom_rom_pack_url")
         val IMPORTED_BRICK_IDS = stringSetPreferencesKey("imported_brick_ids")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
@@ -164,6 +168,10 @@ class SettingsStore(private val context: Context) {
             runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
         } ?: emptyMap()
 
+        val biosOverrides = prefs[Keys.BIOS_OVERRIDES_JSON]?.let {
+            runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
+        } ?: emptyMap()
+
         val deviceShellOverrides = prefs[Keys.DEVICE_SHELL_OVERRIDES_JSON]?.let {
             runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
         } ?: emptyMap()
@@ -187,9 +195,11 @@ class SettingsStore(private val context: Context) {
             emulationSpeed = prefs[Keys.EMULATION_SPEED] ?: 1.0f,
             romOverrides = romOverrides,
             soundRomOverrides = soundRomOverrides,
+            biosOverrides = biosOverrides,
             deviceShellOverrides = deviceShellOverrides,
             deviceVdpPaths = deviceVdpPaths,
             systemFolderUri = prefs[Keys.SYSTEM_FOLDER_URI],
+            customRomPackUrl = prefs[Keys.CUSTOM_ROM_PACK_URL] ?: "",
             importedBrickIds = prefs[Keys.IMPORTED_BRICK_IDS] ?: emptySet(),
             themeMode = prefs[Keys.THEME_MODE] ?: "system",
             useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: true,
@@ -432,6 +442,28 @@ class SettingsStore(private val context: Context) {
             }?.toMutableMap() ?: mutableMapOf()
             current.putAll(overrides)
             prefs[Keys.ROM_OVERRIDES_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun setBiosOverrides(overrides: Map<String, String>) {
+        if (overrides.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.BIOS_OVERRIDES_JSON]?.let {
+                runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            current.putAll(overrides)
+            prefs[Keys.BIOS_OVERRIDES_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun setCustomRomPackUrl(url: String) {
+        context.dataStore.edit { prefs ->
+            val cleaned = url.trim()
+            if (cleaned.isEmpty()) {
+                prefs.remove(Keys.CUSTOM_ROM_PACK_URL)
+            } else {
+                prefs[Keys.CUSTOM_ROM_PACK_URL] = cleaned
+            }
         }
     }
 

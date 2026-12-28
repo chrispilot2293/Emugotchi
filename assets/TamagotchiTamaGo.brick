@@ -2,7 +2,7 @@
     "id": "c0400001-6502-4d01-a001-000000000001",
     "core": "T7_6502",
     "clock": 3579545,
-    "face_path": "./assets/TamagotchiTamaGo.svg",
+    "face_path": "./assets/shells/Tama-Go_White.svg",
     "credits": "TamaTown Tama-Go 6502/GPLB52320A Kotlin core ported from WavieGotchi/TamaNest & tamagotchi-libretro",
     "mask_options": {
         "rom_path": "./assets/TamaTown-Tama-Go.bin",
@@ -10,13 +10,19 @@
     },
     "buttons": {
         "btnA": {
-            "hot_keys": [65]
+            "hot_keys": [
+                65
+            ]
         },
         "btnB": {
-            "hot_keys": [83]
+            "hot_keys": [
+                83
+            ]
         },
         "btnC": {
-            "hot_keys": [68]
+            "hot_keys": [
+                68
+            ]
         }
     },
     "display": {

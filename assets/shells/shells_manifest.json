@@ -206,6 +206,16 @@
       "id": "TMGC_PlusColor_Yellow",
       "name": "Yellow",
       "assetPath": "shells/TMGC_PlusColor_Yellow.svg"
+    },
+    {
+      "id": "HexagontchiRed",
+      "name": "Hexagontchi Red",
+      "assetPath": "shells/HexagontchiRed.svg"
+    },
+    {
+      "id": "HexagontchiWhite",
+      "name": "Hexagontchi White",
+      "assetPath": "shells/HexagontchiWhite.svg"
     }
   ],
   "c0100007-51c3-4a07-9007-000000000007": [
@@ -642,6 +652,299 @@
       "id": "ParadiseNeonPlanets",
       "name": "Neon Planets",
       "assetPath": "shells/ParadiseNeonPlanets.svg"
+    },
+    {
+      "id": "ParadiseBlueWater",
+      "name": "Blue Water",
+      "assetPath": "shells/ParadiseBlueWater.svg"
+    }
+  ],
+  "c0000003-dev1-4a03-9003-000000000003": [
+    {
+      "id": "Tamagotchi_Devilgotch_Black",
+      "name": "Black",
+      "assetPath": "shells/Tamagotchi_Devilgotch_Black.svg"
+    },
+    {
+      "id": "Tamagotchi_Devilgotch_Pink",
+      "name": "Pink",
+      "assetPath": "shells/Tamagotchi_Devilgotch_Pink.svg"
+    },
+    {
+      "id": "Tamagotchi_Devilgotch_PurpleWhite",
+      "name": "Purple White",
+      "assetPath": "shells/Tamagotchi_Devilgotch_PurpleWhite.svg"
+    },
+    {
+      "id": "Tamagotchi_Devilgotch_White",
+      "name": "White",
+      "assetPath": "shells/Tamagotchi_Devilgotch_White.svg"
+    }
+  ],
+  "c0600001-3057-4f01-a001-000000000001": [
+    {
+      "id": "Tamagotchi_Devilgotch_Black",
+      "name": "Black",
+      "assetPath": "shells/Tamagotchi_Devilgotch_Black.svg"
+    },
+    {
+      "id": "Tamagotchi_Devilgotch_Pink",
+      "name": "Pink",
+      "assetPath": "shells/Tamagotchi_Devilgotch_Pink.svg"
+    },
+    {
+      "id": "Tamagotchi_Devilgotch_PurpleWhite",
+      "name": "Purple White",
+      "assetPath": "shells/Tamagotchi_Devilgotch_PurpleWhite.svg"
+    },
+    {
+      "id": "Tamagotchi_Devilgotch_White",
+      "name": "White",
+      "assetPath": "shells/Tamagotchi_Devilgotch_White.svg"
+    }
+  ],
+  "c0000001-e0c6-4a01-9001-5a47a0000001": [
+    {
+      "id": "Santaclautch_Red",
+      "name": "Red",
+      "assetPath": "shells/Santaclautch_Red.svg"
+    },
+    {
+      "id": "Santaclautch_Green",
+      "name": "Green",
+      "assetPath": "shells/Santaclautch_Green.svg"
+    },
+    {
+      "id": "Santaclautch_White",
+      "name": "White",
+      "assetPath": "shells/Santaclautch_White.svg"
+    }
+  ],
+  "c0000002-e0c6-4a02-9002-7a0a07c40002": [
+    {
+      "id": "Tamaotch",
+      "name": "TamaOtch Classic",
+      "assetPath": "shells/Tamaotch.svg"
+    }
+  ],
+  "c0400001-6502-4d01-a001-000000000001": [
+    {
+      "id": "Tama-Go_White",
+      "name": "White",
+      "assetPath": "shells/Tama-Go_White.svg"
+    },
+    {
+      "id": "Tama-Go_Black",
+      "name": "Black",
+      "assetPath": "shells/Tama-Go_Black.svg"
+    },
+    {
+      "id": "Tama-Go_Blue",
+      "name": "Blue",
+      "assetPath": "shells/Tama-Go_Blue.svg"
+    },
+    {
+      "id": "Tama-Go_Green",
+      "name": "Green",
+      "assetPath": "shells/Tama-Go_Green.svg"
+    },
+    {
+      "id": "Tama-Go_Magenta",
+      "name": "Magenta",
+      "assetPath": "shells/Tama-Go_Magenta.svg"
+    },
+    {
+      "id": "Tama-Go_Purple",
+      "name": "Purple",
+      "assetPath": "shells/Tama-Go_Purple.svg"
+    }
+  ],
+  "c0400002-6502-4d02-a002-000000000002": [
+    {
+      "id": "Tamagotchi_Friends_PinkHeartLeopard",
+      "name": "Pink Heart Leopard",
+      "assetPath": "shells/Tamagotchi_Friends_PinkHeartLeopard.svg"
+    },
+    {
+      "id": "Tamagotchi_Friends_BlackPolkaDot_Pink",
+      "name": "Black Polka Dot Pink",
+      "assetPath": "shells/Tamagotchi_Friends_BlackPolkaDot_Pink.svg"
+    },
+    {
+      "id": "Tamagotchi_Friends_BlueGem_Silver",
+      "name": "Blue Gem Silver",
+      "assetPath": "shells/Tamagotchi_Friends_BlueGem_Silver.svg"
+    },
+    {
+      "id": "Tamagotchi_Friends_DalmatianBlue",
+      "name": "Dalmatian Blue",
+      "assetPath": "shells/Tamagotchi_Friends_DalmatianBlue.svg"
+    },
+    {
+      "id": "Tamagotchi_Friends_PinkRedGem_Silver",
+      "name": "Pink Red Gem Silver",
+      "assetPath": "shells/Tamagotchi_Friends_PinkRedGem_Silver.svg"
+    },
+    {
+      "id": "Tamagotchi_Friends_PurpleGem_Silver",
+      "name": "Purple Gem Silver",
+      "assetPath": "shells/Tamagotchi_Friends_PurpleGem_Silver.svg"
+    },
+    {
+      "id": "Tamagotchi_Friends_PurpleJewel_Gold",
+      "name": "Purple Jewel Gold",
+      "assetPath": "shells/Tamagotchi_Friends_PurpleJewel_Gold.svg"
+    },
+    {
+      "id": "Tamagotchi_Friends_SilverGem_Blue",
+      "name": "Silver Gem Blue",
+      "assetPath": "shells/Tamagotchi_Friends_SilverGem_Blue.svg"
+    },
+    {
+      "id": "Tamagotchi_Friends_SilverGem_Pink",
+      "name": "Silver Gem Pink",
+      "assetPath": "shells/Tamagotchi_Friends_SilverGem_Pink.svg"
+    },
+    {
+      "id": "Tamagotchi_Friends_SilverGem_Purple",
+      "name": "Silver Gem Purple",
+      "assetPath": "shells/Tamagotchi_Friends_SilverGem_Purple.svg"
+    },
+    {
+      "id": "Tamagotchi_Friends_WhiteLeopard",
+      "name": "White Leopard",
+      "assetPath": "shells/Tamagotchi_Friends_WhiteLeopard.svg"
+    },
+    {
+      "id": "Tamagotchi_Friends_WhiteStars_BFF",
+      "name": "White Stars BFF",
+      "assetPath": "shells/Tamagotchi_Friends_WhiteStars_BFF.svg"
+    }
+  ],
+  "c0300002-c3a0-4c02-b002-000000000002": [
+    {
+      "id": "Tamagotchi_Pix_Floral_Pink",
+      "name": "Floral Pink",
+      "assetPath": "shells/Tamagotchi_Pix_Floral_Pink.svg"
+    },
+    {
+      "id": "Tamagotchi_Pix_Nature_Green",
+      "name": "Nature Green",
+      "assetPath": "shells/Tamagotchi_Pix_Nature_Green.svg"
+    },
+    {
+      "id": "Tamagotchi_Pix_Ocean_Blue",
+      "name": "Ocean Blue",
+      "assetPath": "shells/Tamagotchi_Pix_Ocean_Blue.svg"
+    },
+    {
+      "id": "Tamagotchi_Pix_Sky_Purple",
+      "name": "Sky Purple",
+      "assetPath": "shells/Tamagotchi_Pix_Sky_Purple.svg"
+    },
+    {
+      "id": "Tamagotchi_Pix_Party_Balloons",
+      "name": "Party Balloons",
+      "assetPath": "shells/Tamagotchi_Pix_Party_Balloons.svg"
+    },
+    {
+      "id": "Tamagotchi_Pix_Party_Confetti",
+      "name": "Party Confetti",
+      "assetPath": "shells/Tamagotchi_Pix_Party_Confetti.svg"
+    }
+  ],
+  "c0500001-0502-4e01-a001-000000000001": [
+    {
+      "id": "Tamagotchi_Smart_Mintblue",
+      "name": "Mintblue",
+      "assetPath": "shells/Tamagotchi_Smart_Mintblue.svg"
+    },
+    {
+      "id": "Tamagotchi_Smart_25thAnniversary_White",
+      "name": "25th Anniversary White",
+      "assetPath": "shells/Tamagotchi_Smart_25thAnniversary_White.svg"
+    },
+    {
+      "id": "Tamagotchi_Smart_NiziU",
+      "name": "NiziU",
+      "assetPath": "shells/Tamagotchi_Smart_NiziU.svg"
+    },
+    {
+      "id": "Tamagotchi_Smart_OnePiece",
+      "name": "One Piece",
+      "assetPath": "shells/Tamagotchi_Smart_OnePiece.svg"
+    },
+    {
+      "id": "Tamagotchi_Smart_Sanrio",
+      "name": "Sanrio",
+      "assetPath": "shells/Tamagotchi_Smart_Sanrio.svg"
+    }
+  ],
+  "c0100009-51c3-4a09-9009-000000000009": [
+    {
+      "id": "m!xDreamPink",
+      "name": "Dream Pink",
+      "assetPath": "shells/m!xDreamPink.svg"
+    },
+    {
+      "id": "m!xDreamBlue",
+      "name": "Dream Blue",
+      "assetPath": "shells/m!xDreamBlue.svg"
+    },
+    {
+      "id": "m!xDreamPurple",
+      "name": "Dream Purple",
+      "assetPath": "shells/m!xDreamPurple.svg"
+    },
+    {
+      "id": "m!xSpaceyBlue",
+      "name": "Spacey Blue",
+      "assetPath": "shells/m!xSpaceyBlue.svg"
+    },
+    {
+      "id": "m!xSpaceyPink",
+      "name": "Spacey Pink",
+      "assetPath": "shells/m!xSpaceyPink.svg"
+    },
+    {
+      "id": "m!xSpaceyPurple",
+      "name": "Spacey Purple",
+      "assetPath": "shells/m!xSpaceyPurple.svg"
+    },
+    {
+      "id": "m!xMelodyBlue",
+      "name": "Melody Blue",
+      "assetPath": "shells/m!xMelodyBlue.svg"
+    },
+    {
+      "id": "m!xMelodyPink",
+      "name": "Melody Pink",
+      "assetPath": "shells/m!xMelodyPink.svg"
+    },
+    {
+      "id": "m!xMelodyPurple",
+      "name": "Melody Purple",
+      "assetPath": "shells/m!xMelodyPurple.svg"
+    },
+    {
+      "id": "m!xSanrio",
+      "name": "Sanrio",
+      "assetPath": "shells/m!xSanrio.svg"
+    },
+    {
+      "id": "m!x20thGift",
+      "name": "20th Gift",
+      "assetPath": "shells/m!x20thGift.svg"
+    },
+    {
+      "id": "m!x20thRoyalPink",
+      "name": "20th Royal Pink",
+      "assetPath": "shells/m!x20thRoyalPink.svg"
+    },
+    {
+      "id": "m!x20thRoyalWhite",
+      "name": "20th Royal White",
+      "assetPath": "shells/m!x20thRoyalWhite.svg"
     }
   ]
 }

@@ -1,5 +1,7 @@
 package com.brickemupy.android.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Nfc
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
@@ -120,6 +123,12 @@ fun PlayScreen(
     var showShellSheet by remember { mutableStateOf(false) }
     var showLinkSheet by remember { mutableStateOf(false) }
     var showVdpSheet by remember { mutableStateOf(false) }
+    var show4uNfcSheet by remember { mutableStateOf(false) }
+    val pick4uNfcLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.stage4uNfcFile(uri)
+    }
 
     Box(
         modifier = modifier
@@ -403,6 +412,24 @@ fun PlayScreen(
                                     imageVector = Icons.Rounded.Extension,
                                     contentDescription = "Virtual Deco Pierce (VDP)",
                                     tint = if (uiState.activeVdpName != null) colorScheme.primary else colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        // Tamagotchi 4U / 4U+ NFC, BUMP & Touch Card button
+                        if (uiState.activeGame?.is4uTama == true && !uiState.isStopped) {
+                            IconButton(
+                                onClick = { show4uNfcSheet = true },
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Nfc,
+                                    contentDescription = "4U / 4U+ NFC, BUMP & Touch Card",
+                                    tint = if (uiState.active4uNfcName != null || uiState.active4uTouchSpot) {
+                                        colorScheme.primary
+                                    } else {
+                                        colorScheme.onSurfaceVariant
+                                    },
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -907,6 +934,86 @@ fun PlayScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Tamagotchi 4U / 4U+ NFC, BUMP & Touch Card Sheet (TamaNest tn4u)
+    if (show4uNfcSheet) {
+        val nfcSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { show4uNfcSheet = false },
+            sheetState = nfcSheetState
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Tamagotchi 4U / 4U+ NFC, BUMP & Touch Card", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = when {
+                        uiState.active4uNfcName != null -> "Staged: ${uiState.active4uNfcName}"
+                        uiState.active4uTouchSpot -> "Built-in Type 2 Touch Spot is active."
+                        else -> "Trigger native 4U BUMP from the home room, toggle Touch Spot, or stage a Touch Card (TC01), TAMAGO download item, or NDEF file."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            viewModel.trigger4uBump()
+                            show4uNfcSheet = false
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("BUMP")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            viewModel.toggle4uTouchSpot()
+                            show4uNfcSheet = false
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (uiState.active4uTouchSpot) "Stop Touch Spot" else "Touch Spot")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            show4uNfcSheet = false
+                            pick4uNfcLauncher.launch(arrayOf("*/*"))
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Load Touch Card / Item")
+                    }
+                    if (uiState.active4uNfcName != null || uiState.active4uTouchSpot) {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.clear4uNfc()
+                                show4uNfcSheet = false
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Clear")
                         }
                     }
                 }
