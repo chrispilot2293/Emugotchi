@@ -3,9 +3,13 @@
 **Emugotchi** is a native Android and Wear OS handheld LCD & virtual pet emulator powered by **100% pure-Kotlin (ART)** emulation cores ported from [azya52/BrickEmuPy](https://github.com/azya52/BrickEmuPy), [maragotchi/tamaemu](https://github.com/maragotchi/tamaemu) (`S1C33`), [maragotchi/tamacube](https://github.com/maragotchi/tamacube) (`Pix`, `Tama-Go`, `Friends`), [WavieGotchi/TamaNest](https://github.com/WavieGotchi/TamaNest) (`M!x`, `4U/4U+ NFC/BUMP/Touch Card`, `Devilgotchi`, `Digimon Color`, `Digimon Pendulum Color`), [TryTheSauceBoss/tamagotchi-libretro](https://github.com/TryTheSauceBoss/tamagotchi-libretro) (`Smart` u'nSP 2.0, `ON/Meets` IR), [oreo-fox/nijiiro-egg](https://github.com/oreo-fox/nijiiro-egg) (`GPBT03` ARM926 — Tamagotchi ON / Meets), and [infinition/capybara](https://github.com/infinition/capybara) (`SONIX_CM3` Cortex-M3 — Tamagotchi Paradise). Built with a **Material 3 Expressive** interface, **140+ switchable vector device shells**, **Dual-Device Concurrent Emulation & Virtual Linking** (side-by-side on foldables/tablets in landscape), **Tamagotchi P's Virtual Deco Pierce (VDP)**, **4U/4U+ NFC, BUMP & Touch Card Support**, **First-Run Setup Wizard with Smart ROM Pack Auto-Installer & Custom URL Changer**, **Portable Save Backup Export/Restore**, **real-time Home Screen Widgets** (including **Frameless SVG Controls** with live audio), an **integrated Wear OS companion app**, and a **live interactive WFF Watch Face**.
 
 > **⚠️ Known Issues in v3.5.3 (Color Tamagotchi Series):**
-> - **Tamagotchi Color series emulation is bugged in this release**, and **all Color Tamagotchi models currently run slow**. Performance and color-series bugs will be fixed in the next update.
-> - **Tamagotchi Pix** emulation is **now booting** (Wave 2 & Pix Party, rebased on TamaCube), though still affected by color-series slowdowns.
-> - **Tamagotchi Paradise** emulation is **fixed** (the v3.5.2 boot regression is resolved), **but also runs slow like other color models**.
+> - **Color-series bugs & slowdowns: All Color Tamagotchi models currently run slow and have bugs in this release. The attempted Plus Color ↔ iD / iD L IR timing fix may be contributing to the color-series lag, and it currently did not have the intended effect of fixing +Color ↔ iD connections. Only color-series performance optimizations are planned for the next build; IR linking fixes are planned for a future update.
+
+Tamagotchi Pix: Now booting (Wave 2 & Pix Party, rebased on tamacube), though still affected by color-series slowdowns.
+
+Tamagotchi Paradise: The v3.5.2 boot regression is resolved, though it also runs slow like other color models.
+
+4U / 4U+ NFC: Still in development and not working in this build.**.
 
 <p align="center">
   <img src="docs/screenshots/tamagotchi-umino.png" width="215" alt="Tamagotchi Umino on Emugotchi Android" />
