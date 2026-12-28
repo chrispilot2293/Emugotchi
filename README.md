@@ -10,7 +10,7 @@
 </br></br>-Tamagotchi Pix: Now booting (Wave 2 & Pix Party, rebased on tamacube), need to add top button support to get past setup.
 </br></br>-Tamagotchi Paradise: The v3.5.2 boot regression is resolved, though performance needs improvment.
 </br></br>-4U / 4U+ NFC: Still in development and Touch Spot working in this build, device connection is not.
-</br></br>-Tamagotchi Monster button controls aren't working reliably, usually they will interrupt the attention call or other sounds, make their beep, but not illuminate an icon or open the clock, sometimes they will work normally. (Devilgotchi b/w is unaffected).
+</br></br>-Tamagotchi Monster button controls aren't initalizing reliably, if you attempt to interact during hatching or before the first attention call completes, they will interrupt the attention call or hatching sounds, make their beep, but not illuminate an icon or open the clock, Wait for the Devil to hatch, complete its first attention call, and move around the screen for a few seconds and they will work normally. (Devilgotchi b/w is unaffected).
 </br></br>-Tama-Go and Tamagotchi Friends freeze when pressing buttons, emulation speed and sound fixed.
 >
 <p align="center">
