@@ -5,11 +5,11 @@
 > **⚠️ Known Issues in v3.5.3 (Color Tamagotchi Series):**
 > - **Color-series bugs & slowdowns: All Color Tamagotchi models currently run slow and have bugs in this release. The attempted Plus Color ↔ iD / iD L IR timing fix may be contributing to the color-series lag, and it currently did not have the intended effect of fixing +Color ↔ iD connections. Only color-series performance optimizations are planned for the next build; IR linking fixes are planned for a future update.
 
-Tamagotchi Pix: Now booting (Wave 2 & Pix Party, rebased on tamacube), though still affected by color-series slowdowns.
+-Tamagotchi Pix: Now booting (Wave 2 & Pix Party, rebased on tamacube), though still affected by color-series slowdowns.
 
-Tamagotchi Paradise: The v3.5.2 boot regression is resolved, though it also runs slow like other color models.
+-Tamagotchi Paradise: The v3.5.2 boot regression is resolved, though it also runs slow like other color models.
 
-4U / 4U+ NFC: Still in development and not working in this build.**.
+-4U / 4U+ NFC: Still in development and not working in this build.**
 
 <p align="center">
   <img src="docs/screenshots/tamagotchi-umino.png" width="215" alt="Tamagotchi Umino on Emugotchi Android" />
