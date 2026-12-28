@@ -1,6 +1,8 @@
 package com.brickemupy.android.ui.screens
 
 import android.view.KeyEvent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -22,6 +24,8 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Gamepad
@@ -32,6 +36,8 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Watch
@@ -107,6 +113,8 @@ fun ControlsScreen(
     var renamingButtonId by remember { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
     var showWearAdbWizard by remember { mutableStateOf(false) }
+    var touchOverlayExpanded by remember { mutableStateOf(false) }
+    var keymapExpanded by remember { mutableStateOf(false) }
     var isUnrestrictedBackground by remember {
         mutableStateOf(BackgroundRestrictionHelper.isUnrestricted(context))
     }
@@ -143,206 +151,452 @@ fun ControlsScreen(
             Column {
                 Text("Controls & Settings", style = MaterialTheme.typography.displaySmall)
                 Text(
-                    text = "Configure direct faceplate touch, drag-and-drop overlay buttons, USB IrDA hardware, haptics, and hardware gamepad / keyboard bindings.",
+                    text = "Watch companion, touch & keymap controls, USB IrDA hardware, background sync, and app updates.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.onSurfaceVariant
                 )
             }
         }
 
-        // Touch & Overlay Configuration Card
+        // 1. Wear OS Companion & Watch Sync Card (Moved to top)
         item {
             Card(
                 shape = MaterialTheme.shapes.extraLarge,
                 colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Touch & Overlay Input", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Watch,
+                                contentDescription = null,
+                                tint = cs.primary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Wear OS Watch Companion", style = MaterialTheme.typography.titleMedium)
+                        }
+                        IconButton(onClick = { viewModel.refreshPairedWatches() }) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh paired watches")
+                        }
+                    }
 
-                    SettingToggleRow(
-                        title = "Direct Faceplate Touch",
-                        subtitle = "Tap buttons directly on the rendered handheld casing",
-                        checked = global.directFaceplateTouch,
-                        onCheckedChange = { v -> viewModel.updateGlobalControls { it.copy(directFaceplateTouch = v) } }
-                    )
-
-                    SettingToggleRow(
-                        title = "On-Screen Arcade Overlay",
-                        subtitle = "Floating customizable touch controls over the handheld",
-                        checked = global.showOverlayControls,
-                        onCheckedChange = { v -> viewModel.updateGlobalControls { it.copy(showOverlayControls = v) } }
-                    )
+                    if (uiState.pairedWatches.isEmpty()) {
+                        Text(
+                            text = "No paired Wear OS watch detected right now. Connect your watch via Bluetooth/Wear OS app, or install the embedded signed Watch APK directly.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant
+                        )
+                    } else {
+                        uiState.pairedWatches.forEach { watch ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = cs.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(watch.displayName, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            text = if (watch.isCompanionInstalled) {
+                                                "Companion installed • Ready to sync"
+                                            } else {
+                                                "Connected • Watch app not yet installed"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (watch.isCompanionInstalled) cs.primary else cs.secondary
+                                        )
+                                    }
+                                    if (!watch.isCompanionInstalled) {
+                                        FilledTonalButton(
+                                            onClick = { showWearAdbWizard = true },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("Direct Install")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     Spacer(Modifier.height(6.dp))
+                    val localIp = remember(uiState.pairedWatches) {
+                        com.brickemupy.android.wearsync.NetworkMirrorServer.getLocalIpAddresses().firstOrNull()
+                    }
+                    val mirrorPort = com.brickemupy.android.wearsync.NetworkMirrorServer.currentPort()
+                    val wifiClients = com.brickemupy.android.wearsync.NetworkMirrorServer.connectedClientCount()
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = cs.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Wifi,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (wifiClients > 0) {
+                                        "Wi-Fi / Mobile Mirror Active ($wifiClients watch)"
+                                    } else {
+                                        "Wi-Fi & Mobile Data Fallback Ready"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                            }
+                            Text(
+                                text = if (localIp != null) {
+                                    "When watch Bluetooth is off, the watch auto-connects over Wi-Fi ($localIp:$mirrorPort) or Wear Cloud Sync (Wi-Fi / Mobile Data)."
+                                } else {
+                                    "When watch Bluetooth is off, the watch auto-connects over Wear Cloud Sync (Wi-Fi / Mobile Data) or local Wi-Fi."
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+                    SettingToggleRow(
+                        title = "Auto-Push ROM & State to Watch Storage",
+                        subtitle = "Automatically copies active ROM, SVG, EEPROM, LCD colors, and state directly to watch internal storage on pause",
+                        checked = uiState.prefs.autoSyncWearOs,
+                        onCheckedChange = { viewModel.setAutoSyncWearOs(it) }
+                    )
+
+                    Spacer(Modifier.height(8.dp))
                     Button(
-                        onClick = { viewModel.startOverlayLayoutEditor() },
+                        onClick = { showWearAdbWizard = true },
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.large
                     ) {
-                        Icon(Icons.Rounded.OpenWith, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Wifi, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Drag-and-Drop Overlay Layout Editor")
+                        Text("Direct Install to Watch (Wireless ADB)")
                     }
 
-                    Spacer(Modifier.height(10.dp))
-                    SettingToggleRow(
-                        title = "Slide Across Directional Buttons",
-                        subtitle = "Smoothly roll thumb between adjacent buttons",
-                        checked = global.slideAcrossButtons,
-                        onCheckedChange = { v -> viewModel.updateGlobalControls { it.copy(slideAcrossButtons = v) } }
-                    )
-
-                    SettingToggleRow(
-                        title = "Show Faceplate Hitboxes",
-                        subtitle = "Highlight touchable button regions on the SVG body",
-                        checked = global.showFaceplateHitboxes,
-                        onCheckedChange = { v -> viewModel.updateGlobalControls { it.copy(showFaceplateHitboxes = v) } }
-                    )
+                    Spacer(Modifier.height(8.dp))
+                    FilledTonalButton(
+                        onClick = { viewModel.syncActiveGameToWatch() },
+                        enabled = uiState.activeGame != null && !uiState.isSyncingToWatch,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (uiState.isSyncingToWatch) "Pushing ROM to Watch Storage…" else "Push ROM & State to Watch Storage"
+                        )
+                    }
 
                     Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Faceplate Hitbox Padding (${(global.faceplateHitboxPadding * 100).roundToInt()}%)",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Slider(
-                        value = global.faceplateHitboxPadding,
-                        onValueChange = { v -> viewModel.updateGlobalControls { it.copy(faceplateHitboxPadding = v) } },
-                        valueRange = 0f..0.45f
-                    )
+                    OutlinedButton(
+                        onClick = onShareWearApk,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Export / Share Embedded Watch APK")
+                    }
+                }
+            }
+        }
 
-                    Text(
-                        text = "Overlay Opacity (${(global.overlayOpacity * 100).roundToInt()}%)",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Slider(
-                        value = global.overlayOpacity,
-                        onValueChange = { v -> viewModel.updateGlobalControls { it.copy(overlayOpacity = v) } },
-                        valueRange = 0.25f..1.0f
-                    )
-
-                    Text(
-                        text = "Overlay Global Scale (${(global.overlayScale * 100).roundToInt()}%)",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Slider(
-                        value = global.overlayScale,
-                        onValueChange = { v -> viewModel.updateGlobalControls { it.copy(overlayScale = v) } },
-                        valueRange = 0.70f..1.50f
-                    )
-
-                    Spacer(Modifier.height(6.dp))
-                    Text("Haptic Feedback", style = MaterialTheme.typography.labelLarge)
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HapticStrength.entries.forEach { h ->
-                            FilterChip(
-                                selected = global.hapticStrength == h,
-                                onClick = {
-                                    viewModel.updateGlobalControls { it.copy(hapticStrength = h) }
-                                    viewModel.triggerHaptic(h)
-                                },
-                                label = { Text(h.displayName) }
+        // 2. Touch & Overlay Configuration Card (Collapsed by default)
+        item {
+            Card(
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { touchOverlayExpanded = !touchOverlayExpanded }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.TouchApp,
+                                contentDescription = null,
+                                tint = cs.primary
                             )
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text("Touch & Overlay Input", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = if (touchOverlayExpanded) {
+                                        "Faceplate touch, overlay layout, opacity & haptics"
+                                    } else {
+                                        "Tap to configure touch hitboxes, overlay & haptics"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = if (touchOverlayExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (touchOverlayExpanded) "Collapse" else "Expand",
+                            tint = cs.onSurfaceVariant
+                        )
+                    }
+
+                    AnimatedVisibility(visible = touchOverlayExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+                        ) {
+                            HorizontalDivider(modifier = Modifier.padding(bottom = 10.dp))
+
+                            SettingToggleRow(
+                                title = "Direct Faceplate Touch",
+                                subtitle = "Tap buttons directly on the rendered handheld casing",
+                                checked = global.directFaceplateTouch,
+                                onCheckedChange = { v -> viewModel.updateGlobalControls { it.copy(directFaceplateTouch = v) } }
+                            )
+
+                            SettingToggleRow(
+                                title = "On-Screen Arcade Overlay",
+                                subtitle = "Floating customizable touch controls over the handheld",
+                                checked = global.showOverlayControls,
+                                onCheckedChange = { v -> viewModel.updateGlobalControls { it.copy(showOverlayControls = v) } }
+                            )
+
+                            Spacer(Modifier.height(6.dp))
+                            Button(
+                                onClick = { viewModel.startOverlayLayoutEditor() },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = MaterialTheme.shapes.large
+                            ) {
+                                Icon(Icons.Rounded.OpenWith, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Drag-and-Drop Overlay Layout Editor")
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+                            SettingToggleRow(
+                                title = "Slide Across Directional Buttons",
+                                subtitle = "Smoothly roll thumb between adjacent buttons",
+                                checked = global.slideAcrossButtons,
+                                onCheckedChange = { v -> viewModel.updateGlobalControls { it.copy(slideAcrossButtons = v) } }
+                            )
+
+                            SettingToggleRow(
+                                title = "Show Faceplate Hitboxes",
+                                subtitle = "Highlight touchable button regions on the SVG body",
+                                checked = global.showFaceplateHitboxes,
+                                onCheckedChange = { v -> viewModel.updateGlobalControls { it.copy(showFaceplateHitboxes = v) } }
+                            )
+
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Faceplate Hitbox Padding (${(global.faceplateHitboxPadding * 100).roundToInt()}%)",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Slider(
+                                value = global.faceplateHitboxPadding,
+                                onValueChange = { v -> viewModel.updateGlobalControls { it.copy(faceplateHitboxPadding = v) } },
+                                valueRange = 0f..0.45f
+                            )
+
+                            Text(
+                                text = "Overlay Opacity (${(global.overlayOpacity * 100).roundToInt()}%)",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Slider(
+                                value = global.overlayOpacity,
+                                onValueChange = { v -> viewModel.updateGlobalControls { it.copy(overlayOpacity = v) } },
+                                valueRange = 0.25f..1.0f
+                            )
+
+                            Text(
+                                text = "Overlay Global Scale (${(global.overlayScale * 100).roundToInt()}%)",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Slider(
+                                value = global.overlayScale,
+                                onValueChange = { v -> viewModel.updateGlobalControls { it.copy(overlayScale = v) } },
+                                valueRange = 0.70f..1.50f
+                            )
+
+                            Spacer(Modifier.height(6.dp))
+                            Text("Haptic Feedback", style = MaterialTheme.typography.labelLarge)
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                HapticStrength.entries.forEach { h ->
+                                    FilterChip(
+                                        selected = global.hapticStrength == h,
+                                        onClick = {
+                                            viewModel.updateGlobalControls { it.copy(hapticStrength = h) }
+                                            viewModel.triggerHaptic(h)
+                                        },
+                                        label = { Text(h.displayName) }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Per-Game Button Studio & Hardware Gamepad/Keyboard Mapper
+        // 3. Per-Game Buttons & Keymap Studio (Collapsed by default)
         if (profile != null && uiState.activeGame != null) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Card(
+                    shape = MaterialTheme.shapes.extraLarge,
+                    colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Buttons & Keymap",
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        Text(
-                            text = uiState.activeGame.displayName,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = cs.primary
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { viewModel.resetActiveGameControls() },
-                        shape = MaterialTheme.shapes.large
-                    ) {
-                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Reset")
-                    }
-                }
-            }
-
-            items(profile.buttons, key = { it.buttonId }) { btn ->
-                val boundCode = profile.keyBindings[btn.buttonId] ?: KeyEvent.KEYCODE_UNKNOWN
-                ElevatedCard(
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.elevatedCardColors(containerColor = cs.surfaceContainerLow)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { keymapExpanded = !keymapExpanded }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${btn.label}  (${btn.buttonId})",
-                                    style = MaterialTheme.typography.titleSmall
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Gamepad,
+                                    contentDescription = null,
+                                    tint = cs.primary
                                 )
-                                Text(
-                                    text = "Key/Gamepad: ${ControlDefaults.keyCodeDisplayName(boundCode)}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = cs.primary
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                IconButton(
-                                    onClick = {
-                                        renamingButtonId = btn.buttonId
-                                        renameText = btn.label
-                                    }
-                                ) {
-                                    Icon(Icons.Rounded.Edit, contentDescription = "Rename label")
-                                }
-                                FilledTonalIconButton(
-                                    onClick = {
-                                        viewModel.updateOverlayButton(btn.buttonId) { it.copy(visible = !it.visible) }
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = if (btn.visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                                        contentDescription = "Toggle overlay visibility"
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text("Buttons & Keymap", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        text = "${uiState.activeGame.displayName} • ${profile.buttons.size} buttons",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.primary
                                     )
                                 }
-                                FilledTonalButton(
-                                    onClick = { viewModel.startKeyCapture(btn.buttonId) },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Keyboard, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Bind")
-                                }
                             }
+                            Icon(
+                                imageVector = if (keymapExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = if (keymapExpanded) "Collapse" else "Expand",
+                                tint = cs.onSurfaceVariant
+                            )
                         }
 
-                        Spacer(Modifier.height(6.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            ControlShape.entries.forEach { sh ->
-                                FilterChip(
-                                    selected = btn.shape == sh,
-                                    onClick = {
-                                        viewModel.updateOverlayButton(btn.buttonId) { it.copy(shape = sh) }
-                                    },
-                                    label = { Text(sh.displayName) }
-                                )
+                        AnimatedVisibility(visible = keymapExpanded) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                HorizontalDivider()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.resetActiveGameControls() },
+                                        shape = MaterialTheme.shapes.large
+                                    ) {
+                                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Reset Bindings")
+                                    }
+                                }
+                                profile.buttons.forEach { btn ->
+                                    val boundCode = profile.keyBindings[btn.buttonId] ?: KeyEvent.KEYCODE_UNKNOWN
+                                    ElevatedCard(
+                                        shape = MaterialTheme.shapes.large,
+                                        colors = CardDefaults.elevatedCardColors(containerColor = cs.surfaceContainerHigh)
+                                    ) {
+                                        Column(modifier = Modifier.padding(14.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "${btn.label}  (${btn.buttonId})",
+                                                        style = MaterialTheme.typography.titleSmall
+                                                    )
+                                                    Text(
+                                                        text = "Key/Gamepad: ${ControlDefaults.keyCodeDisplayName(boundCode)}",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = cs.primary
+                                                    )
+                                                }
+                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            renamingButtonId = btn.buttonId
+                                                            renameText = btn.label
+                                                        }
+                                                    ) {
+                                                        Icon(Icons.Rounded.Edit, contentDescription = "Rename label")
+                                                    }
+                                                    FilledTonalIconButton(
+                                                        onClick = {
+                                                            viewModel.updateOverlayButton(btn.buttonId) { it.copy(visible = !it.visible) }
+                                                        }
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (btn.visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                                            contentDescription = "Toggle overlay visibility"
+                                                        )
+                                                    }
+                                                    FilledTonalButton(
+                                                        onClick = { viewModel.startKeyCapture(btn.buttonId) },
+                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                                    ) {
+                                                        Icon(Icons.Rounded.Keyboard, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("Bind")
+                                                    }
+                                                }
+                                            }
+
+                                            Spacer(Modifier.height(6.dp))
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                ControlShape.entries.forEach { sh ->
+                                                    FilterChip(
+                                                        selected = btn.shape == sh,
+                                                        onClick = {
+                                                            viewModel.updateOverlayButton(btn.buttonId) { it.copy(shape = sh) }
+                                                        },
+                                                        label = { Text(sh.displayName) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -516,169 +770,6 @@ fun ControlsScreen(
                         ) {
                             Text("App Settings")
                         }
-                    }
-                }
-            }
-        }
-
-        // Wear OS Companion & Watch Sync Card
-        item {
-            Card(
-                shape = MaterialTheme.shapes.extraLarge,
-                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Rounded.Watch,
-                                contentDescription = null,
-                                tint = cs.primary
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Wear OS Watch Companion", style = MaterialTheme.typography.titleMedium)
-                        }
-                        IconButton(onClick = { viewModel.refreshPairedWatches() }) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh paired watches")
-                        }
-                    }
-
-                    if (uiState.pairedWatches.isEmpty()) {
-                        Text(
-                            text = "No paired Wear OS watch detected right now. Connect your watch via Bluetooth/Wear OS app, or install the embedded signed Watch APK directly.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = cs.onSurfaceVariant
-                        )
-                    } else {
-                        uiState.pairedWatches.forEach { watch ->
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = cs.surfaceContainerHigh,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(watch.displayName, style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            text = if (watch.isCompanionInstalled) {
-                                                "Companion installed • Ready to sync"
-                                            } else {
-                                                "Connected • Watch app not yet installed"
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (watch.isCompanionInstalled) cs.primary else cs.secondary
-                                        )
-                                    }
-                                    if (!watch.isCompanionInstalled) {
-                                        FilledTonalButton(
-                                            onClick = { showWearAdbWizard = true },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                        ) {
-                                            Text("Direct Install")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(6.dp))
-                    val localIp = remember(uiState.pairedWatches) {
-                        com.brickemupy.android.wearsync.NetworkMirrorServer.getLocalIpAddresses().firstOrNull()
-                    }
-                    val mirrorPort = com.brickemupy.android.wearsync.NetworkMirrorServer.currentPort()
-                    val wifiClients = com.brickemupy.android.wearsync.NetworkMirrorServer.connectedClientCount()
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = cs.surfaceContainerHigh,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Wifi,
-                                    contentDescription = null,
-                                    tint = cs.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (wifiClients > 0) {
-                                        "Wi-Fi / Mobile Mirror Active ($wifiClients watch)"
-                                    } else {
-                                        "Wi-Fi & Mobile Data Fallback Ready"
-                                    },
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                            }
-                            Text(
-                                text = if (localIp != null) {
-                                    "When watch Bluetooth is off, the watch auto-connects over Wi-Fi ($localIp:$mirrorPort) or Wear Cloud Sync (Wi-Fi / Mobile Data)."
-                                } else {
-                                    "When watch Bluetooth is off, the watch auto-connects over Wear Cloud Sync (Wi-Fi / Mobile Data) or local Wi-Fi."
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = cs.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(6.dp))
-                    SettingToggleRow(
-                        title = "Auto-Push ROM & State to Watch Storage",
-                        subtitle = "Automatically copies active ROM, SVG, EEPROM, LCD colors, and state directly to watch internal storage on pause",
-                        checked = uiState.prefs.autoSyncWearOs,
-                        onCheckedChange = { viewModel.setAutoSyncWearOs(it) }
-                    )
-
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = { showWearAdbWizard = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.large
-                    ) {
-                        Icon(Icons.Rounded.Wifi, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Direct Install to Watch (Wireless ADB)")
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-                    FilledTonalButton(
-                        onClick = { viewModel.syncActiveGameToWatch() },
-                        enabled = uiState.activeGame != null && !uiState.isSyncingToWatch,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.large
-                    ) {
-                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            if (uiState.isSyncingToWatch) "Pushing ROM to Watch Storage…" else "Push ROM & State to Watch Storage"
-                        )
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = onShareWearApk,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.large
-                    ) {
-                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Export / Share Embedded Watch APK")
                     }
                 }
             }
@@ -950,6 +1041,89 @@ fun ControlsScreen(
                         Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Open First-Run Setup Wizard")
+                    }
+                }
+            }
+        }
+
+        // App Updates Card (Silent Auto-Check on Launch + Manual Check & In-App Installer)
+        item {
+            val upd = uiState.appUpdate
+            Card(
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                tint = if (upd.availableUpdate != null) cs.primary else cs.secondary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text("App Updates", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = "Installed: Emugotchi v${upd.currentVersion}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = cs.primary
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = upd.statusText.ifBlank {
+                            "Emugotchi silently checks for signed release updates every time the app opens."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (upd.availableUpdate != null) cs.primary else cs.onSurfaceVariant
+                    )
+
+                    if (upd.isDownloading) {
+                        LinearProgressIndicator(
+                            progress = { (upd.downloadPercent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    val avail = upd.availableUpdate
+                    if (avail != null) {
+                        Button(
+                            onClick = { viewModel.downloadAndInstallAppUpdate() },
+                            enabled = !upd.isDownloading,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.large
+                        ) {
+                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (upd.isDownloading) {
+                                    "Downloading v${avail.versionName} (${upd.downloadPercent}%)…"
+                                } else {
+                                    "Download & Install v${avail.versionName}"
+                                }
+                            )
+                        }
+                    }
+
+                    FilledTonalButton(
+                        onClick = { viewModel.checkForAppUpdates(silent = false) },
+                        enabled = !upd.isChecking && !upd.isDownloading,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (upd.isChecking) "Checking for Updates…" else "Check for Updates")
                     }
                 }
             }

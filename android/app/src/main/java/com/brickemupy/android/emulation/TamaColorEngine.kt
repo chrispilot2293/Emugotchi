@@ -69,6 +69,8 @@ class TamaColorSession {
                     NijiiroColorCore.create(romPath = romPath, savPath = savPath)
                 "paradise", "sonix", "sonix_cm3", "capybara" ->
                     CapybaraColorCore.create(romPath = romPath, savPath = savPath, onProgress = onProgress)
+                "paradise-mylab", "mylab" ->
+                    CapybaraColorCore.create(romPath = romPath, savPath = savPath, onProgress = onProgress, forceMyLab = true)
                 "pix", "sonix_pix" ->
                     PixMachineCore.create(romPath = romPath, savPath = savPath)
                 "tamago", "tama_go", "friends", "t7", "t7_6502" ->

@@ -245,15 +245,26 @@ class CapybaraAudio {
             if (count <= 0) continue
             if (freq <= 0.0f) {
                 for (k in 0 until count) {
-                    pcmBuf[pcmLen++] = 0
+                    envGain = (envGain - ENV_STEP).coerceAtLeast(0.0f)
+                    if (envGain > 0.0f && lastToneFreq > 0.0f) {
+                        phase += lastToneFreq / SAMPLE_RATE.toFloat()
+                        if (phase >= 1.0f) phase -= 1.0f
+                        val raw = if (phase < 0.5f) SQUARE_AMP.toFloat() else -SQUARE_AMP.toFloat()
+                        pcmBuf[pcmLen++] = (raw * envGain).toInt().toShort()
+                    } else {
+                        pcmBuf[pcmLen++] = 0
+                    }
                 }
-                phase = 0.0f
+                if (envGain == 0.0f) phase = 0.0f
             } else {
+                lastToneFreq = freq
                 val step = freq / SAMPLE_RATE.toFloat()
                 for (k in 0 until count) {
+                    envGain = (envGain + ENV_STEP).coerceAtMost(1.0f)
                     phase += step
                     if (phase >= 1.0f) phase -= 1.0f
-                    pcmBuf[pcmLen++] = if (phase < 0.5f) SQUARE_AMP else (-SQUARE_AMP).toShort()
+                    val raw = if (phase < 0.5f) SQUARE_AMP.toFloat() else -SQUARE_AMP.toFloat()
+                    pcmBuf[pcmLen++] = (raw * envGain).toInt().toShort()
                 }
             }
             emitted += count
@@ -293,9 +304,13 @@ class CapybaraAudio {
         }
     }
 
+    private var envGain: Float = 0.0f
+    private var lastToneFreq: Float = 0.0f
+
     companion object {
         const val SAMPLE_RATE: Int = 44_100
-        private const val SQUARE_AMP: Short = 9600 // clean headroom with AudioEngine soft-limiter
+        private const val SQUARE_AMP: Short = 6400 // clean unclipped headroom with AudioEngine
+        private const val ENV_STEP: Float = 1.0f / 64.0f // ~1.45 ms de-click attack/release
         private const val MAX_PCM_BUFFER: Int = SAMPLE_RATE * 2
         private const val SON_EN_COURS: Int = 0x1801_4284
         private const val TAILLE_VOIX: Int = 0x34

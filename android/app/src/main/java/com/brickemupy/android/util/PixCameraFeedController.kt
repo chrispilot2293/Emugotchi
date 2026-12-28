@@ -191,13 +191,46 @@ class PixCameraFeedController(
         }
     }
 
+    @Volatile
+    var preferFrontCamera: Boolean = false
+        private set
+
+    fun hasMultipleCameras(): Boolean {
+        return runCatching {
+            val mgr = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return false
+            var hasBack = false
+            var hasFront = false
+            for (id in mgr.cameraIdList) {
+                val facing = mgr.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
+                if (facing == CameraCharacteristics.LENS_FACING_BACK) hasBack = true
+                if (facing == CameraCharacteristics.LENS_FACING_FRONT) hasFront = true
+            }
+            hasBack && hasFront
+        }.getOrDefault(false)
+    }
+
+    /** Switches between Rear and Front cameras, restarting the active capture session cleanly if running. */
+    fun toggleCameraFacing(): Boolean {
+        preferFrontCamera = !preferFrontCamera
+        if (isRunning) {
+            stop()
+            start()
+        }
+        return preferFrontCamera
+    }
+
     private fun selectCameraId(mgr: CameraManager): String? {
+        val targetFacing = if (preferFrontCamera) {
+            CameraCharacteristics.LENS_FACING_FRONT
+        } else {
+            CameraCharacteristics.LENS_FACING_BACK
+        }
         var fallback: String? = null
         for (id in mgr.cameraIdList) {
             val facing = runCatching {
                 mgr.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
             }.getOrNull()
-            if (facing == CameraCharacteristics.LENS_FACING_BACK) return id
+            if (facing == targetFacing) return id
             if (fallback == null) fallback = id
         }
         return fallback

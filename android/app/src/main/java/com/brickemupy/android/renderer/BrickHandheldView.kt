@@ -95,6 +95,8 @@ class BrickHandheldView(context: Context) : View(context) {
             }
         }
 
+    var isPixMode: Boolean = false
+
     var onButtonPressed: ((String) -> Unit)? = null
     var onButtonReleased: ((String) -> Unit)? = null
     var onTouchMaskChanged: ((Int) -> Unit)? = null
@@ -109,6 +111,17 @@ class BrickHandheldView(context: Context) : View(context) {
     // Tamagotchi Smart 4-corner capacitive LCD touch tracking (pointerId -> pad bitmask)
     private val activeLcdTouchPointers = mutableMapOf<Int, Int>()
     private var lastEmittedTouchMask: Int = 0
+
+    // Tamagotchi Pix topCap shutter long-press (latches ~1.8s to reliably open Pix Camera app)
+    private var shutterPointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var shutterLongPressed: Boolean = false
+    private var shutterPressStartMs: Long = 0L
+    private val shutterLongPressRunnable = Runnable {
+        if (shutterPointerId != MotionEvent.INVALID_POINTER_ID && !shutterLongPressed) {
+            shutterLongPressed = true
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        }
+    }
 
     // Tamagotchi Paradise SVG zoomDial swipe/tap/long-press gesture tracking
     private var dialPointerId: Int = MotionEvent.INVALID_POINTER_ID
@@ -563,6 +576,41 @@ class BrickHandheldView(context: Context) : View(context) {
         return bestId
     }
 
+    /**
+     * Continuous capacitive touch strip across Tamagotchi Pix's 3 bottom buttons (`btnA`, `btnB`, `btnC`).
+     * Eliminates dead zones in the gaps between A, B, and C so swiping left <-> right cleanly
+     * triggers Pix's clock screen and petting gestures.
+     */
+    private fun hitTestPixSwipeStrip(viewX: Float, viewY: Float): String? {
+        val s = scene ?: return null
+        if (!isPixMode || fullScreenLcdMode) return null
+        val bA = s.buttonBounds.firstOrNull { it.buttonId.equals("btnA", ignoreCase = true) } ?: return null
+        val bB = s.buttonBounds.firstOrNull { it.buttonId.equals("btnB", ignoreCase = true) } ?: return null
+        val bC = s.buttonBounds.firstOrNull { it.buttonId.equals("btnC", ignoreCase = true) } ?: return null
+        tempPoint[0] = viewX
+        tempPoint[1] = viewY
+        inverseMatrix.mapPoints(tempPoint)
+        val sx = tempPoint[0]
+        val sy = tempPoint[1]
+
+        val minX = minOf(bA.bounds.left, bB.bounds.left, bC.bounds.left)
+        val maxX = maxOf(bA.bounds.right, bB.bounds.right, bC.bounds.right)
+        val minY = minOf(bA.bounds.top, bB.bounds.top, bC.bounds.top)
+        val maxY = maxOf(bA.bounds.bottom, bB.bounds.bottom, bC.bounds.bottom)
+        val padX = bB.bounds.width() * 0.45f
+        val padY = bB.bounds.height() * 1.15f
+        if (sx < minX - padX || sx > maxX + padX || sy < minY - padY || sy > maxY + padY) {
+            return null
+        }
+        val midAB = (bA.bounds.centerX() + bB.bounds.centerX()) * 0.5f
+        val midBC = (bB.bounds.centerX() + bC.bounds.centerX()) * 0.5f
+        return when {
+            sx < midAB -> bA.buttonId
+            sx <= midBC -> bB.buttonId
+            else -> bC.buttonId
+        }
+    }
+
     private fun hitTestZoomDial(viewX: Float, viewY: Float): Boolean {
         val s = scene ?: return false
         if (fullScreenLcdMode || onDialSwipe == null) return false
@@ -687,11 +735,18 @@ class BrickHandheldView(context: Context) : View(context) {
                     return true
                 }
 
-                // 3. Direct faceplate SVG buttons
-                val hit = hitTestFaceplateButton(px, py)
+                // 3. Direct faceplate SVG buttons (with continuous Pix capacitive touch strip fallback)
+                val hit = hitTestFaceplateButton(px, py) ?: hitTestPixSwipeStrip(px, py)
                 if (hit != null) {
                     isPanning = false
                     activePointers[pid] = hit
+                    if (isPixMode && hit.equals("topCap", ignoreCase = true) && shutterPointerId == MotionEvent.INVALID_POINTER_ID) {
+                        shutterPointerId = pid
+                        shutterLongPressed = false
+                        shutterPressStartMs = android.os.SystemClock.uptimeMillis()
+                        removeCallbacks(shutterLongPressRunnable)
+                        postDelayed(shutterLongPressRunnable, 380L)
+                    }
                     if (pressedButtons.add(hit)) {
                         onButtonPressed?.invoke(hit)
                         invalidate()
@@ -754,11 +809,16 @@ class BrickHandheldView(context: Context) : View(context) {
                     lastPanFocusY = y
                     clampPan()
                     invalidate()
-                } else if (controlSettings.slideAcrossButtons && activePointers.isNotEmpty()) {
+                } else if ((isPixMode || controlSettings.slideAcrossButtons) && activePointers.isNotEmpty()) {
                     for (i in 0 until event.pointerCount) {
                         val pid = event.getPointerId(i)
                         val oldBtn = activePointers[pid] ?: continue
-                        val newBtn = hitTestFaceplateButton(event.getX(i), event.getY(i))
+                        val newBtn = if (isPixMode && !oldBtn.equals("topCap", ignoreCase = true)) {
+                            hitTestPixSwipeStrip(event.getX(i), event.getY(i))
+                                ?: hitTestFaceplateButton(event.getX(i), event.getY(i))
+                        } else {
+                            hitTestFaceplateButton(event.getX(i), event.getY(i))
+                        }
                         if (newBtn != oldBtn) {
                             if (newBtn != null) {
                                 activePointers[pid] = newBtn
@@ -809,10 +869,39 @@ class BrickHandheldView(context: Context) : View(context) {
                     }
                 }
 
-                val oldBtn = activePointers.remove(pid)
-                if (oldBtn != null) {
-                    releaseIfUnused(oldBtn)
-                    invalidate()
+                if (pid == shutterPointerId) {
+                    removeCallbacks(shutterLongPressRunnable)
+                    val wasLongPress = shutterLongPressed
+                    val heldMs = android.os.SystemClock.uptimeMillis() - shutterPressStartMs
+                    shutterPointerId = MotionEvent.INVALID_POINTER_ID
+                    shutterLongPressed = false
+                    val oldShutter = activePointers.remove(pid)
+                    if (oldShutter != null) {
+                        if (wasLongPress) {
+                            // Keep topCap shutter held for ~1.8s total so Pix opens the Camera app reliably!
+                            val remMs = (1800L - heldMs).coerceAtLeast(0L)
+                            if (remMs > 0L) {
+                                postDelayed({
+                                    if (shutterPointerId == MotionEvent.INVALID_POINTER_ID) {
+                                        releaseIfUnused(oldShutter)
+                                        invalidate()
+                                    }
+                                }, remMs)
+                            } else {
+                                releaseIfUnused(oldShutter)
+                                invalidate()
+                            }
+                        } else {
+                            releaseIfUnused(oldShutter)
+                            invalidate()
+                        }
+                    }
+                } else {
+                    val oldBtn = activePointers.remove(pid)
+                    if (oldBtn != null) {
+                        releaseIfUnused(oldBtn)
+                        invalidate()
+                    }
                 }
                 if (event.pointerCount <= 1) {
                     isPanning = false
@@ -821,6 +910,7 @@ class BrickHandheldView(context: Context) : View(context) {
 
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(dialLongPressRunnable)
+                removeCallbacks(shutterLongPressRunnable)
                 val wasLongPress = dialLongPressed
                 val toRelease = pressedButtons.toList()
                 activePointers.clear()
@@ -833,6 +923,8 @@ class BrickHandheldView(context: Context) : View(context) {
                 dialDidSwipe = false
                 dialLongPressed = false
                 dialActive = false
+                shutterPointerId = MotionEvent.INVALID_POINTER_ID
+                shutterLongPressed = false
                 isPanning = false
                 if (wasLongPress) {
                     onButtonReleased?.invoke("btnDialPress")

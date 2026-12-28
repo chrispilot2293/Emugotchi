@@ -199,9 +199,9 @@ data class BrickGameEntry(
         val b = other.linkProtocolKey ?: return false
         if (a == b) return true
         return when (a) {
-            "S1C33_PLUS_COLOR" -> b == "S1C33_ID" || b == "S1C33_IDL"
+            "S1C33_PLUS_COLOR" -> b == "S1C33_ID"
             "S1C33_ID" -> b == "S1C33_PLUS_COLOR" || b == "S1C33_IDL"
-            "S1C33_IDL" -> b == "S1C33_PLUS_COLOR" || b == "S1C33_ID" || b == "S1C33_PS"
+            "S1C33_IDL" -> b == "S1C33_ID" || b == "S1C33_PS"
             "S1C33_PS" -> b == "S1C33_IDL"
             else -> false
         }

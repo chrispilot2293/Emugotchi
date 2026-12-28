@@ -32,9 +32,12 @@ import com.brickemupy.android.model.LcdStyleConfig
 import com.brickemupy.android.renderer.BrickHandheldView
 import com.brickemupy.android.renderer.BrickSvgScene
 import android.hardware.usb.UsbDevice
+import com.brickemupy.android.BuildConfig
 import com.brickemupy.android.irda.UsbIrdaDeviceInfo
 import com.brickemupy.android.irda.UsbIrdaManager
 import com.brickemupy.android.irda.UsbIrdaState
+import com.brickemupy.android.util.AppUpdateManager
+import com.brickemupy.android.util.AppUpdateUiState
 import com.brickemupy.android.util.PhoneAttentionNotifier
 import com.brickemupy.android.util.PixCameraFeedController
 import com.brickemupy.android.wearsync.PairedWatchInfo
@@ -101,7 +104,10 @@ data class EmulatorUiState(
     val pixCameraLive: Boolean = false,
     val pixCameraPermissionGranted: Boolean = false,
     val pixCameraStatus: String? = null,
+    val pixUseFrontCamera: Boolean = false,
+    val pixHasMultipleCameras: Boolean = false,
     val usbIrdaState: UsbIrdaState = UsbIrdaState(),
+    val appUpdate: AppUpdateUiState = AppUpdateUiState(currentVersion = BuildConfig.VERSION_NAME),
     val prefsLoaded: Boolean = false,
     val romPackDownloadInProgress: Boolean = false,
     val romPackDownloadPercent: Int = 0,
@@ -214,9 +220,13 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 pixCameraPermissionGranted = pixCameraController.hasCameraPermission(),
+                pixUseFrontCamera = pixCameraController.preferFrontCamera,
+                pixHasMultipleCameras = pixCameraController.hasMultipleCameras(),
                 usbIrdaState = usbIrdaManager.currentState
             )
         }
+        // Silently check GitHub apk-releases for a newer Emugotchi APK on every app launch
+        checkForAppUpdates(silent = true)
 
         viewModelScope.launch {
             settingsStore.stateFlow.collect { prefs ->
@@ -891,10 +901,16 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     fun setFullScreenLcdMode(enabled: Boolean) {
         viewModelScope.launch {
             settingsStore.setFullScreenLcdMode(enabled)
-            // When expanding LCD full-width (hiding faceplate buttons), ensure overlay controls are visible
-            if (enabled && !_uiState.value.prefs.globalControls.showOverlayControls) {
+            val currentOverlay = _uiState.value.prefs.globalControls.showOverlayControls
+            // Entering full-screen LCD hides faceplate buttons -> show overlay controls;
+            // exiting full-screen LCD restores the faceplate -> hide overlay controls automatically.
+            if (enabled && !currentOverlay) {
                 settingsStore.updateGlobalControls(
                     _uiState.value.prefs.globalControls.copy(showOverlayControls = true)
+                )
+            } else if (!enabled && currentOverlay) {
+                settingsStore.updateGlobalControls(
+                    _uiState.value.prefs.globalControls.copy(showOverlayControls = false)
                 )
             }
         }
@@ -1944,6 +1960,25 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         releaseButton("topCap")
     }
 
+    /** Latched 1.8 s topCap shutter hold so long-pressing reliably opens the Pix Camera app. */
+    fun triggerPixShutterLongPress() {
+        viewModelScope.launch {
+            pressButton("topCap")
+            delay(1_800L)
+            releaseButton("topCap")
+        }
+    }
+
+    fun switchPixCameraFacing() {
+        val nowFront = pixCameraController.toggleCameraFacing()
+        _uiState.update {
+            it.copy(
+                pixUseFrontCamera = nowFront,
+                statusMessage = if (nowFront) "Pix camera switched to Front" else "Pix camera switched to Rear"
+            )
+        }
+    }
+
     fun onCameraPermissionResult(granted: Boolean) {
         _uiState.update {
             it.copy(
@@ -1983,12 +2018,147 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             _uiState.update {
                 it.copy(
                     statusMessage = if (started) {
-                        "Live Android camera streaming to Tamagotchi Pix"
+                        val side = if (pixCameraController.preferFrontCamera) "Front" else "Rear"
+                        "Live $side Android camera streaming to Tamagotchi Pix"
                     } else {
                         "Could not open Android camera"
                     }
                 )
             }
+        }
+    }
+
+    // --- App Auto-Update (Silent Check on Launch + Manual Check & In-App Installer) ---
+    fun checkForAppUpdates(silent: Boolean = false) {
+        if (_uiState.value.appUpdate.isChecking || _uiState.value.appUpdate.isDownloading) return
+        val currentVersion = _uiState.value.appUpdate.currentVersion.ifBlank { BuildConfig.VERSION_NAME }
+        viewModelScope.launch {
+            _uiState.update { st ->
+                st.copy(
+                    appUpdate = st.appUpdate.copy(
+                        currentVersion = currentVersion,
+                        isChecking = true,
+                        statusText = if (silent) st.appUpdate.statusText else "Checking for updates…"
+                    )
+                )
+            }
+            val result = AppUpdateManager.checkForUpdate(currentVersion)
+            result.fold(
+                onSuccess = { latest ->
+                    _uiState.update { st ->
+                        if (latest != null) {
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    isChecking = false,
+                                    availableUpdate = latest,
+                                    // Manual check re-surfaces the dialog even if previously dismissed
+                                    dismissedVersion = if (silent) st.appUpdate.dismissedVersion else null,
+                                    statusText = "Emugotchi v${latest.versionName} is available!"
+                                ),
+                                statusMessage = if (silent) st.statusMessage else "Update available: Emugotchi v${latest.versionName}"
+                            )
+                        } else {
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    isChecking = false,
+                                    availableUpdate = null,
+                                    statusText = "Up to date (v$currentVersion)"
+                                ),
+                                statusMessage = if (silent) st.statusMessage else "Emugotchi v$currentVersion is already up to date"
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { st ->
+                        st.copy(
+                            appUpdate = st.appUpdate.copy(
+                                isChecking = false,
+                                statusText = if (silent) st.appUpdate.statusText else "Update check failed: ${err.message ?: "Network error"}"
+                            ),
+                            statusMessage = if (silent) st.statusMessage else "Update check failed: ${err.message ?: "Check internet connection"}"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun dismissAvailableUpdate() {
+        val ver = _uiState.value.appUpdate.availableUpdate?.versionName ?: return
+        _uiState.update { st ->
+            st.copy(appUpdate = st.appUpdate.copy(dismissedVersion = ver))
+        }
+    }
+
+    fun downloadAndInstallAppUpdate() {
+        val update = _uiState.value.appUpdate.availableUpdate ?: return
+        if (_uiState.value.appUpdate.isDownloading) return
+        val currentVersion = _uiState.value.appUpdate.currentVersion.ifBlank { BuildConfig.VERSION_NAME }
+        viewModelScope.launch {
+            _uiState.update { st ->
+                st.copy(
+                    appUpdate = st.appUpdate.copy(
+                        isDownloading = true,
+                        downloadPercent = 1,
+                        statusText = "Downloading Emugotchi v${update.versionName}…"
+                    )
+                )
+            }
+            val result = AppUpdateManager.downloadUpdateApk(
+                context = appContext,
+                update = update,
+                currentVersion = currentVersion,
+                onProgress = { pct ->
+                    _uiState.update { st ->
+                        st.copy(
+                            appUpdate = st.appUpdate.copy(
+                                downloadPercent = pct,
+                                statusText = "Downloading v${update.versionName} ($pct%)…"
+                            )
+                        )
+                    }
+                }
+            )
+            result.fold(
+                onSuccess = { apkFile ->
+                    val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        !appContext.packageManager.canRequestPackageInstalls()
+                    val installIntent = AppUpdateManager.createInstallIntent(appContext, apkFile)
+                    val launchError = runCatching { appContext.startActivity(installIntent) }.exceptionOrNull()
+                    _uiState.update { st ->
+                        st.copy(
+                            appUpdate = st.appUpdate.copy(
+                                isDownloading = false,
+                                downloadPercent = 100,
+                                dismissedVersion = if (needsPermission) st.appUpdate.dismissedVersion else update.versionName,
+                                statusText = when {
+                                    launchError != null -> "Install launch failed: ${launchError.message}"
+                                    needsPermission -> "Enable 'Install unknown apps' for Emugotchi, then tap Install again"
+                                    else -> "Installer opened for Emugotchi v${update.versionName}"
+                                }
+                            ),
+                            statusMessage = when {
+                                launchError != null -> "Could not launch installer: ${launchError.message}"
+                                needsPermission -> "Allow 'Install unknown apps' for Emugotchi, then tap Download & Install again"
+                                else -> "Installing Emugotchi v${update.versionName}…"
+                            }
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { st ->
+                        st.copy(
+                            appUpdate = st.appUpdate.copy(
+                                isDownloading = false,
+                                downloadPercent = 0,
+                                statusText = "Download failed: ${err.message ?: "Network error"}"
+                            ),
+                            statusMessage = "Update download failed: ${err.message ?: "Please try again"}"
+                        )
+                    }
+                }
+            )
         }
     }
 

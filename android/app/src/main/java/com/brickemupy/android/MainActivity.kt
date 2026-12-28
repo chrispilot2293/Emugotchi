@@ -49,13 +49,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -453,6 +458,73 @@ private fun BrickEmuRootScaffold(
                     .statusBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             )
+
+            // In-App Auto-Update Available Dialog (triggered by silent launch check or manual Check for Updates)
+            val updateInfo = uiState.appUpdate.availableUpdate
+            if (!showOnboarding &&
+                updateInfo != null &&
+                updateInfo.versionName != uiState.appUpdate.dismissedVersion
+            ) {
+                AlertDialog(
+                    onDismissRequest = {
+                        if (!uiState.appUpdate.isDownloading) {
+                            viewModel.dismissAvailableUpdate()
+                        }
+                    },
+                    shape = MaterialTheme.shapes.extraLarge,
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    title = { Text("Update Available") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Emugotchi v${updateInfo.versionName} is ready to install (you're on v${uiState.appUpdate.currentVersion}).",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            if (uiState.appUpdate.isDownloading) {
+                                LinearProgressIndicator(
+                                    progress = { (uiState.appUpdate.downloadPercent / 100f).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text(
+                                    text = uiState.appUpdate.statusText.ifBlank {
+                                        "Downloading (${uiState.appUpdate.downloadPercent}%)…"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            } else if (uiState.appUpdate.statusText.isNotBlank()) {
+                                Text(
+                                    text = uiState.appUpdate.statusText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = { viewModel.downloadAndInstallAppUpdate() },
+                            enabled = !uiState.appUpdate.isDownloading
+                        ) {
+                            Text(if (uiState.appUpdate.isDownloading) "Downloading…" else "Download & Install")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { viewModel.dismissAvailableUpdate() },
+                            enabled = !uiState.appUpdate.isDownloading
+                        ) {
+                            Text("Later")
+                        }
+                    }
+                )
+            }
         }
     }
 }

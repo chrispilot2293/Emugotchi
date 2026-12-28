@@ -673,11 +673,12 @@ class BrickEmuUnitTest {
         assertFalse(v3.canLinkWith(ura))
         assertFalse(ura.canLinkWith(v3))
 
-        // Plus Color / Hexagontchi compatible ONLY with +C, iD, iD L
+        // Plus Color / Hexagontchi compatible ONLY with +C, Hexagontchi, and iD (not iD L)
         assertTrue(plusC.canLinkWith(plusC))
         assertTrue(plusC.canLinkWith(hexa))
         assertTrue(plusC.canLinkWith(id))
-        assertTrue(plusC.canLinkWith(idl))
+        assertFalse(plusC.canLinkWith(idl))
+        assertFalse(idl.canLinkWith(plusC))
         assertFalse(plusC.canLinkWith(ps))
         assertFalse(plusC.canLinkWith(t4u))
         assertFalse(plusC.canLinkWith(t4up))
@@ -1224,7 +1225,86 @@ class BrickEmuUnitTest {
         assertEquals(listOf("${repo.ID_ON_MEETS}__some_magic"), repo.matchArchiveRomFilename("SomeMagic.bin"))
         assertEquals(listOf(repo.ID_PARADISE_MYLAB), repo.matchArchiveRomFilename("ParadiseMyLab.bin"))
     }
+
+    @Test
+    fun v356_releaseFixesVerification() {
+        val repoAssets = java.io.File("../assets").let { if (it.isDirectory) it else java.io.File("../../assets") }
+        assertTrue("Expected repo assets dir at ${repoAssets.absolutePath}", repoAssets.isDirectory)
+
+        // 1. Every SVG in assets/ and assets/shells/ (including MorinoBrown.svg & MorinoWhite.svg) must be valid XML
+        val dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+        val svgFiles = mutableListOf<java.io.File>()
+        repoAssets.listFiles { f -> f.isFile && f.extension.equals("svg", ignoreCase = true) }?.let { svgFiles += it }
+        java.io.File(repoAssets, "shells")
+            .listFiles { f -> f.isFile && f.extension.equals("svg", ignoreCase = true) }
+            ?.let { svgFiles += it }
+        assertTrue("Expected at least 100 SVG files", svgFiles.size >= 100)
+        for (svg in svgFiles) {
+            try {
+                dbf.newDocumentBuilder().parse(svg)
+            } catch (e: Exception) {
+                throw AssertionError("Malformed SVG XML in ${svg.name}: ${e.message}", e)
+            }
+        }
+
+        // 2. TamagotchiParadiseMyLab.brick uses SONIX_CM3 and links bidirectionally with TamagotchiParadise
+        val myLabJson = org.json.JSONObject(java.io.File(repoAssets, "TamagotchiParadiseMyLab.brick").readText())
+        assertEquals("SONIX_CM3", myLabJson.getString("core"))
+        val paradiseEntry = com.brickemupy.android.model.BrickGameEntry(
+            id = "par",
+            fileName = "TamagotchiParadise.brick",
+            displayName = "Tamagotchi Paradise",
+            core = "SONIX_CM3",
+            clockHz = 96_000_000L,
+            category = com.brickemupy.android.model.GameCategory.TAMAGOTCHI,
+            credits = "",
+            facePathRaw = "TamagotchiParadise.svg",
+            romPathRaw = "rom.bin",
+            soundRomPathRaw = null,
+            hasBundledRom = false,
+            hasExternalRom = true,
+            isImported = false,
+            colorDeviceKeyOverride = "paradise"
+        )
+        val myLabEntry = com.brickemupy.android.model.BrickGameEntry(
+            id = "mylab",
+            fileName = "TamagotchiParadiseMyLab.brick",
+            displayName = "Tamagotchi Paradise MyLab",
+            core = myLabJson.getString("core"),
+            clockHz = 96_000_000L,
+            category = com.brickemupy.android.model.GameCategory.TAMAGOTCHI,
+            credits = "",
+            facePathRaw = "shells/Tamagotchi_Paradise_MyLab.svg",
+            romPathRaw = "rom.bin",
+            soundRomPathRaw = null,
+            hasBundledRom = false,
+            hasExternalRom = true,
+            isImported = false,
+            colorDeviceKeyOverride = "paradise-mylab"
+        )
+        assertTrue(paradiseEntry.canLinkWith(myLabEntry))
+        assertTrue(myLabEntry.canLinkWith(paradiseEntry))
+
+        // 3. AppUpdateManager semver comparison & SHA256SUMS.txt parsing
+        val mgr = com.brickemupy.android.util.AppUpdateManager
+        assertTrue(mgr.compareVersions("3.5.6", "3.5.5") > 0)
+        assertTrue(mgr.compareVersions("3.10.0", "3.5.9") > 0)
+        assertEquals(0, mgr.compareVersions("v3.5.6", "3.5.6"))
+        assertTrue(mgr.compareVersions("3.5.5", "3.5.6") < 0)
+
+        val sampleSums = """
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  Emugotchi-Android-v3.5.5-signed.apk
+            bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  Emugotchi-Android-v3.5.6-signed.apk
+            cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  Emugotchi-WearOS-v3.5.6-signed.apk
+        """.trimIndent()
+        val latest = mgr.parseLatestFromSha256Sums(sampleSums)
+        org.junit.Assert.assertNotNull(latest)
+        assertEquals("3.5.6", latest!!.versionName)
+        assertEquals("Emugotchi-Android-v3.5.6-signed.apk", latest.apkFileName)
+        assertEquals("b".repeat(64), latest.expectedSha256)
+    }
 }
+
 
 
 

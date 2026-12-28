@@ -1,6 +1,6 @@
 {
     "id": "c0300003-c3a0-4c03-b003-000000000003",
-    "core": "CAPYBARA",
+    "core": "SONIX_CM3",
     "clock": 96000000,
     "face_path": "./assets/shells/Tamagotchi_Paradise_MyLab_White.svg",
     "credits": "Tamagotchi Paradise MyLab Sonix Cortex-M3 Kotlin core ported from infinition/capybara",

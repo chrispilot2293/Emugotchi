@@ -3,13 +3,16 @@ package com.brickemupy.android.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,17 +27,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.CenterFocusWeak
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -42,6 +51,7 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Nfc
 import androidx.compose.material.icons.rounded.OpenWith
@@ -51,6 +61,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Style
@@ -58,15 +69,16 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UnfoldLess
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledIconToggleButton
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FloatingToolbarDefaults
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
@@ -91,19 +103,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.SettingsRemote
-import androidx.compose.material.icons.rounded.Usb
-import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.VideocamOff
-import androidx.compose.ui.input.pointer.pointerInput
 import com.brickemupy.android.data.DeviceShellOption
 import com.brickemupy.android.model.BrickGameEntry
 import com.brickemupy.android.model.LcdColorPresets
@@ -135,17 +140,18 @@ fun PlayScreen(
     var showVdpSheet by remember { mutableStateOf(false) }
     var show4uNfcSheet by remember { mutableStateOf(false) }
     var showUsbIrdaSheet by remember { mutableStateOf(false) }
+    var controlsFabExpanded by remember { mutableStateOf(false) }
     val pick4uNfcLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.stage4uNfcFile(uri)
     }
 
-    val bottomToolbarLift = if (hasBottomFloatingNav) 86.dp else 12.dp
+    val bottomFabLift = if (hasBottomFloatingNav) 96.dp else 18.dp
     val canvasBottomPad = when {
         uiCollapsed -> 10.dp
-        hasBottomFloatingNav -> 154.dp
-        else -> 80.dp
+        hasBottomFloatingNav -> 92.dp
+        else -> 14.dp
     }
 
     Box(
@@ -166,6 +172,8 @@ fun PlayScreen(
             val isDualActive = uiState.linkedPeerGame != null && uiState.linkedPeerScene != null
             val primaryIsSmart = uiState.activeGame?.isTouchScreenTama == true
             val peerIsSmart = uiState.linkedPeerGame?.isTouchScreenTama == true
+            val primaryIsPix = uiState.activeGame?.isPixTama == true
+            val peerIsPix = uiState.linkedPeerGame?.isPixTama == true
             val primaryIsParadise = uiState.activeGame?.isParadiseTama == true
             val peerIsParadise = uiState.linkedPeerGame?.isParadiseTama == true
 
@@ -208,6 +216,7 @@ fun PlayScreen(
                                         view.fullScreenLcdMode = uiState.prefs.fullScreenLcdMode
                                         view.controlSettings = uiState.prefs.globalControls
                                         view.isTouchScreenMode = primaryIsSmart
+                                        view.isPixMode = primaryIsPix
                                         view.onDialSwipe = if (primaryIsParadise) {
                                             { dir -> viewModel.triggerDialZoomStep(dir) }
                                         } else {
@@ -261,6 +270,7 @@ fun PlayScreen(
                                         view.fullScreenLcdMode = uiState.prefs.fullScreenLcdMode
                                         view.controlSettings = uiState.prefs.globalControls
                                         view.isTouchScreenMode = peerIsSmart
+                                        view.isPixMode = peerIsPix
                                         view.onDialSwipe = if (peerIsParadise) {
                                             { dir -> viewModel.triggerPeerDialZoomStep(dir) }
                                         } else {
@@ -336,6 +346,7 @@ fun PlayScreen(
                         view.fullScreenLcdMode = uiState.prefs.fullScreenLcdMode
                         view.controlSettings = uiState.prefs.globalControls
                         view.isTouchScreenMode = primaryIsSmart
+                        view.isPixMode = primaryIsPix
                         view.onDialSwipe = if (primaryIsParadise) {
                             { dir -> viewModel.triggerDialZoomStep(dir) }
                         } else {
@@ -537,7 +548,8 @@ fun PlayScreen(
                     }
                 }
 
-                // Tamagotchi Pix Camera Shutter (4th topCap button) + Live Android Camera2 quick bar
+                // Tamagotchi Pix Camera Shutter (4th topCap button — tap to snap, long-press to open camera)
+                // + Live Android Camera2 toggle + Rear/Front camera switcher
                 if (uiState.activeGame?.isPixTama == true && !uiState.isStopped && uiState.missingRomPrompt == null) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -551,11 +563,18 @@ fun PlayScreen(
                             modifier = Modifier.pointerInput(Unit) {
                                 detectTapGestures(
                                     onPress = {
+                                        val startMs = android.os.SystemClock.uptimeMillis()
                                         viewModel.pressPixShutter()
                                         try {
                                             tryAwaitRelease()
                                         } finally {
-                                            viewModel.releasePixShutter()
+                                            val heldMs = android.os.SystemClock.uptimeMillis() - startMs
+                                            if (heldMs >= 380L && heldMs < 1_800L) {
+                                                // Latch shutter hold so Pix opens its camera app reliably
+                                                viewModel.triggerPixShutterLongPress()
+                                            } else {
+                                                viewModel.releasePixShutter()
+                                            }
                                         }
                                     }
                                 )
@@ -568,12 +587,12 @@ fun PlayScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.CameraAlt,
-                                    contentDescription = "Pix Shutter Button",
+                                    contentDescription = "Pix Shutter Button (Hold to open camera)",
                                     tint = if (shutterPressed) colorScheme.onPrimary else colorScheme.onPrimaryContainer,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "Camera Shutter",
+                                    text = "Shutter",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                     color = if (shutterPressed) colorScheme.onPrimary else colorScheme.onPrimaryContainer
                                 )
@@ -603,13 +622,44 @@ fun PlayScreen(
                                 )
                                 Text(
                                     text = when {
-                                        uiState.pixCameraLive -> "Live Cam ON"
-                                        uiState.pixCameraPermissionGranted -> "Live Cam"
+                                        uiState.pixCameraLive -> "Live Cam"
+                                        uiState.pixCameraPermissionGranted -> "Cam Off"
                                         else -> "Enable Cam"
                                     },
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = if (uiState.pixCameraLive) colorScheme.onTertiaryContainer else colorScheme.onSurfaceVariant
                                 )
+                            }
+                        }
+
+                        if (uiState.pixHasMultipleCameras) {
+                            Surface(
+                                onClick = { viewModel.switchPixCameraFacing() },
+                                shape = CircleShape,
+                                color = if (uiState.pixUseFrontCamera) {
+                                    colorScheme.secondaryContainer.copy(alpha = 0.95f)
+                                } else {
+                                    colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+                                },
+                                shadowElevation = 2.dp
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Cameraswitch,
+                                        contentDescription = "Switch Rear / Front Camera",
+                                        tint = if (uiState.pixUseFrontCamera) colorScheme.onSecondaryContainer else colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (uiState.pixUseFrontCamera) "Front" else "Rear",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (uiState.pixUseFrontCamera) colorScheme.onSecondaryContainer else colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -839,72 +889,162 @@ fun PlayScreen(
             }
         }
 
-        // 7. Material 3 Expressive HorizontalFloatingToolbar at Bottom (hidden when collapsed into FABs)
+        // 7. Collapsible Vertical-Expanding Action FAB (collapsed by default so it never overlaps the pill nav bar)
         AnimatedVisibility(
             visible = !uiState.isEditingOverlay && !uiCollapsed && uiState.missingRomPrompt == null,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn() + scaleIn(),
+            exit = fadeOut() + scaleOut(),
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = bottomToolbarLift)
+                .align(Alignment.BottomEnd)
+                .padding(end = 14.dp, bottom = bottomFabLift, top = 74.dp)
         ) {
-            HorizontalFloatingToolbar(
-                expanded = true,
-                colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors()
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom)
             ) {
-                IconButton(onClick = { viewModel.togglePause() }) {
-                    Icon(
-                        imageVector = if (uiState.isPaused || uiState.isStopped) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                        contentDescription = when {
-                            uiState.isStopped -> "Power On"
-                            uiState.isPaused -> "Resume"
-                            else -> "Pause"
+                AnimatedVisibility(
+                    visible = controlsFabExpanded,
+                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 2.dp),
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SmallFloatingActionButton(
+                            onClick = {
+                                controlsFabExpanded = false
+                                viewModel.toggleEditOverlayMode()
+                            },
+                            shape = CircleShape,
+                            containerColor = colorScheme.surfaceContainerHigh,
+                            contentColor = colorScheme.onSurface
+                        ) {
+                            Icon(Icons.Rounded.OpenWith, contentDescription = "Edit overlay layout")
                         }
-                    )
-                }
-                IconButton(
-                    onClick = { viewModel.stopEmulation() },
-                    enabled = !uiState.isStopped && uiState.activeGame != null
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Stop,
-                        contentDescription = "Stop ROM"
-                    )
-                }
-                IconButton(onClick = { viewModel.resetEmulation() }) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Reset")
-                }
-                IconButton(onClick = { viewModel.cycleSpeed() }) {
-                    Icon(Icons.Rounded.Speed, contentDescription = "Speed ${uiState.prefs.emulationSpeed}x")
-                }
-                IconButton(onClick = { viewModel.toggleAudioMute() }) {
-                    Icon(
-                        imageVector = if (uiState.prefs.audioMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = "Toggle audio"
-                    )
-                }
-                IconButton(onClick = { viewModel.setShowQuickLcdSheet(true) }) {
-                    Icon(Icons.Rounded.Palette, contentDescription = "LCD pixel colors")
-                }
-                FilledIconToggleButton(
-                    checked = uiState.prefs.fullScreenLcdMode,
-                    onCheckedChange = { checked -> viewModel.setFullScreenLcdMode(checked) }
-                ) {
-                    Icon(
-                        imageVector = if (uiState.prefs.fullScreenLcdMode) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                        contentDescription = "Full-Screen LCD mode"
-                    )
-                }
-                FilledIconToggleButton(
-                    checked = uiState.prefs.globalControls.showOverlayControls,
-                    onCheckedChange = { checked ->
-                        viewModel.updateGlobalControls { it.copy(showOverlayControls = checked) }
+                        val overlayOn = uiState.prefs.globalControls.showOverlayControls
+                        SmallFloatingActionButton(
+                            onClick = {
+                                viewModel.updateGlobalControls { it.copy(showOverlayControls = !overlayOn) }
+                            },
+                            shape = CircleShape,
+                            containerColor = if (overlayOn) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                            contentColor = if (overlayOn) colorScheme.onPrimaryContainer else colorScheme.onSurface
+                        ) {
+                            Icon(Icons.Rounded.Gamepad, contentDescription = "Toggle overlay controls")
+                        }
+                        val fullLcdOn = uiState.prefs.fullScreenLcdMode
+                        SmallFloatingActionButton(
+                            onClick = { viewModel.setFullScreenLcdMode(!fullLcdOn) },
+                            shape = CircleShape,
+                            containerColor = if (fullLcdOn) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                            contentColor = if (fullLcdOn) colorScheme.onPrimaryContainer else colorScheme.onSurface
+                        ) {
+                            Icon(
+                                imageVector = if (fullLcdOn) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                contentDescription = "Full-Screen LCD mode"
+                            )
+                        }
+                        SmallFloatingActionButton(
+                            onClick = {
+                                controlsFabExpanded = false
+                                viewModel.setShowQuickLcdSheet(true)
+                            },
+                            shape = CircleShape,
+                            containerColor = colorScheme.surfaceContainerHigh,
+                            contentColor = colorScheme.onSurface
+                        ) {
+                            Icon(Icons.Rounded.Palette, contentDescription = "LCD pixel colors")
+                        }
+                        SmallFloatingActionButton(
+                            onClick = { viewModel.toggleAudioMute() },
+                            shape = CircleShape,
+                            containerColor = if (uiState.prefs.audioMuted) colorScheme.tertiaryContainer else colorScheme.surfaceContainerHigh,
+                            contentColor = if (uiState.prefs.audioMuted) colorScheme.onTertiaryContainer else colorScheme.onSurface
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.prefs.audioMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = "Toggle audio"
+                            )
+                        }
+                        SmallFloatingActionButton(
+                            onClick = { viewModel.cycleSpeed() },
+                            shape = CircleShape,
+                            containerColor = if (kotlin.math.abs(uiState.prefs.emulationSpeed - 1.0f) > 0.05f) {
+                                colorScheme.secondaryContainer
+                            } else {
+                                colorScheme.surfaceContainerHigh
+                            },
+                            contentColor = if (kotlin.math.abs(uiState.prefs.emulationSpeed - 1.0f) > 0.05f) {
+                                colorScheme.onSecondaryContainer
+                            } else {
+                                colorScheme.onSurface
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Speed, contentDescription = "Speed ${uiState.prefs.emulationSpeed}x")
+                        }
+                        SmallFloatingActionButton(
+                            onClick = { viewModel.resetEmulation() },
+                            shape = CircleShape,
+                            containerColor = colorScheme.surfaceContainerHigh,
+                            contentColor = colorScheme.onSurface
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Reset")
+                        }
+                        if (!uiState.isStopped && uiState.activeGame != null) {
+                            SmallFloatingActionButton(
+                                onClick = {
+                                    controlsFabExpanded = false
+                                    viewModel.stopEmulation()
+                                },
+                                shape = CircleShape,
+                                containerColor = colorScheme.errorContainer,
+                                contentColor = colorScheme.onErrorContainer
+                            ) {
+                                Icon(Icons.Rounded.Stop, contentDescription = "Stop ROM")
+                            }
+                        }
+                        SmallFloatingActionButton(
+                            onClick = { viewModel.togglePause() },
+                            shape = CircleShape,
+                            containerColor = if (uiState.isPaused || uiState.isStopped) {
+                                colorScheme.primaryContainer
+                            } else {
+                                colorScheme.surfaceContainerHigh
+                            },
+                            contentColor = if (uiState.isPaused || uiState.isStopped) {
+                                colorScheme.onPrimaryContainer
+                            } else {
+                                colorScheme.onSurface
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.isPaused || uiState.isStopped) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = when {
+                                    uiState.isStopped -> "Power On"
+                                    uiState.isPaused -> "Resume"
+                                    else -> "Pause"
+                                }
+                            )
+                        }
                     }
-                ) {
-                    Icon(Icons.Rounded.Gamepad, contentDescription = "Toggle overlay controls")
                 }
-                IconButton(onClick = { viewModel.toggleEditOverlayMode() }) {
-                    Icon(Icons.Rounded.OpenWith, contentDescription = "Edit overlay layout")
+
+                FloatingActionButton(
+                    onClick = { controlsFabExpanded = !controlsFabExpanded },
+                    shape = CircleShape,
+                    containerColor = if (controlsFabExpanded) colorScheme.primary else colorScheme.primaryContainer,
+                    contentColor = if (controlsFabExpanded) colorScheme.onPrimary else colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(52.dp)
+                ) {
+                    Icon(
+                        imageVector = if (controlsFabExpanded) Icons.Rounded.Close else Icons.Rounded.MoreVert,
+                        contentDescription = if (controlsFabExpanded) "Collapse actions" else "Expand play actions"
+                    )
                 }
             }
         }

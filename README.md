@@ -2,11 +2,11 @@
 
 **Emugotchi supports ALL generations of currently dumped Tamagotchi (Vintage/Connection), Tamagotchi Color, Digimon, and Digimon Color/Pendulum Color devices.**
 
-**Emugotchi** is a native Android and Wear OS handheld LCD & virtual pet emulator powered by **100% pure-Kotlin (ART)** emulation cores ported from [azya52/BrickEmuPy](https://github.com/azya52/BrickEmuPy), [maragotchi/tamaemu](https://github.com/maragotchi/tamaemu) (`S1C33`), [maragotchi/tamacube](https://github.com/maragotchi/tamacube) (`Pix`, `Tama-Go`, `Friends`), [WavieGotchi/TamaNest](https://github.com/WavieGotchi/TamaNest) (`M!x`, `4U/4U+ NFC/BUMP/Touch Card`, `Devilgotchi`, `Digimon Color`, `Digimon Pendulum Color`), [TryTheSauceBoss/tamagotchi-libretro](https://github.com/TryTheSauceBoss/tamagotchi-libretro) (`Smart` u'nSP 2.0, `ON/Meets` IR), [oreo-fox/nijiiro-egg](https://github.com/oreo-fox/nijiiro-egg) (`GPBT03` ARM926 — Tamagotchi ON / Meets / Some), [infinition/capybara](https://github.com/infinition/capybara) (`SONIX_CM3` Cortex-M3 — Tamagotchi Paradise & Paradise MyLab), and [chrispilot2293/Irdroid-USB](https://github.com/chrispilot2293/Irdroid-USB) (real USB IrDA hardware transceiver support). Built with a redesigned **Material 3 Expressive** interface (floating pill navigation, "Your Mix"-inspired circular-to-capsule Library, and Android 17 foldable/tablet adaptive layouts), **155+ switchable vector device shells**, **Dual-Device Concurrent Emulation & Virtual Linking**, **Real Hardware USB IrDA Linking**, **Tamagotchi Pix Live Android Camera & Shutter**, **Tamagotchi P's Virtual Deco Pierce (VDP)**, **4U/4U+ NFC, BUMP & Touch Card Support**, **First-Run Setup Wizard with Smart ROM Pack Auto-Installer & Custom URL Changer**, **Portable Save Backup Export/Restore**, **real-time Home Screen Widgets** (including **Frameless SVG Controls** with live audio), an **integrated Wear OS companion app**, and a **live interactive WFF Watch Face**.
+**Emugotchi** is a native Android and Wear OS handheld LCD & virtual pet emulator powered by **100% pure-Kotlin (ART)** emulation cores ported from [azya52/BrickEmuPy](https://github.com/azya52/BrickEmuPy), [maragotchi/tamaemu](https://github.com/maragotchi/tamaemu) (`S1C33`), [maragotchi/tamacube](https://github.com/maragotchi/tamacube) (`Pix`, `Tama-Go`, `Friends`), [WavieGotchi/TamaNest](https://github.com/WavieGotchi/TamaNest) (`M!x`, `4U/4U+ NFC/BUMP/Touch Card`, `Devilgotchi`, `Digimon Color`, `Digimon Pendulum Color`), [TryTheSauceBoss/tamagotchi-libretro](https://github.com/TryTheSauceBoss/tamagotchi-libretro) (`Smart` u'nSP 2.0, `ON/Meets` IR), [oreo-fox/nijiiro-egg](https://github.com/oreo-fox/nijiiro-egg) (`GPBT03` ARM926 — Tamagotchi ON / Meets / Some), [infinition/capybara](https://github.com/infinition/capybara) (`SONIX_CM3` Cortex-M3 — Tamagotchi Paradise & Paradise MyLab), and [chrispilot2293/Irdroid-USB](https://github.com/chrispilot2293/Irdroid-USB) (real USB IrDA hardware transceiver support). Built with a **Material 3 Expressive** interface (floating pill navigation, collapsible Play action FAB, tile-grid Library, and Android 17 foldable/tablet adaptive layouts), **155+ switchable vector device shells**, **Dual-Device Concurrent Emulation & Virtual Linking**, **Real Hardware USB IrDA Linking**, **Tamagotchi Pix Live Rear/Front Android Camera, Touch-Swipe & Shutter**, **Tamagotchi P's Virtual Deco Pierce (VDP)**, **4U/4U+ NFC, BUMP & Touch Card Support**, **In-App Auto-Updater**, **First-Run Setup Wizard with Smart ROM Pack Auto-Installer & Custom URL Changer**, **Portable Save Backup Export/Restore**, **real-time Home Screen Widgets** (including **Frameless SVG Controls** with live audio), an **integrated Wear OS companion app**, and a **live interactive WFF Watch Face**.
 
-> **ℹ️ Notes for v3.5.5:**
-> - All major v3.5.3 issues have been resolved in this release (Tamagotchi Pix top shutter button + live camera, Tamagotchi Paradise performance + MyLab, 4U / 4U+ device-to-device NFC linking, Tamagotchi Monster early-button init bug, and Tama-Go / Tamagotchi Friends button-press freeze).
-> - Plus Color ↔ iD / iD L cross-device IR linking continues to be refined alongside hardware USB IrDA testing.
+> **ℹ️ Notes for v3.5.6:**
+> - Fixed Morino shell crash (`MorinoBrown.svg` / `MorinoWhite.svg`), Paradise MyLab boot + Paradise ↔ MyLab linking, Paradise emulation speed & audio clipping, and Wear OS Tamagotchi Monster standalone/mirror display.
+> - Removed incompatible `+Color ↔ iD L` link options (`+C` links with `+C`, `Hexagontchi`, and `iD`; `+C ↔ iD` cross-device handshake continues to be refined).
 
 <p align="center">
   <img src="docs/screenshots/tamagotchi-umino.png" width="215" alt="Tamagotchi Umino on Emugotchi Android" />
@@ -15,27 +15,23 @@
   <img src="docs/screenshots/wearos-clock-sync.png" width="215" alt="Device Clock Sync and Wear OS Watch Companion settings" />
 </p>
 
-## What's New in v3.5.5
+## What's New in v3.5.6
 
-- **Material 3 Expressive UI Redesign & Android 17 Foldable/Tablet Layouts**:
-  - **Floating Pill Navigation Bar**: Replaced the standard bottom bar with Google's Material 3 Expressive floating pill capsule, automatically adapting to a floating vertical pill Navigation Rail on unfolded foldables, tablets, and desktop windows (`>= 600dp`).
-  - **"Your Mix"-Inspired Library**: Unselected handhelds appear as compact circular SVG preview bubbles alongside a bold expressive hero header and circular quick-play FAB; tapping any circle dynamically spring-expands it into an organic expressive hero capsule revealing editions, SVG shells, ROM controls, and `+ Start New Tama`.
-- **Tamagotchi Pix 4th Shutter Button & Live Android Camera**:
-  - Wired the top shell **Camera Shutter (`topCap`)** button across all 6 Pix SVGs plus a dedicated Play-screen shutter pill (allowing setup completion and taking photos).
-  - Connected Android's native `Camera2` feed (`320×240 YUYV`) directly into Pix's emulated GC0308 camera sensor with graceful fallback to the built-in color feed when camera permission is disabled.
-- **Real Hardware USB IrDA Support (`chrispilot2293/Irdroid-USB`)**:
-  - Added pure-Kotlin Android USB Host drivers for **Irdroid-USB / Dangerous Prototypes USB IR Toy**, **MosChip MCS7780 Fast IrDA**, **USB-UIRT**, and **FTDI / CP210x / CH340 / PL2303 Serial IrDA** adapters so Emugotchi can connect directly with physical Tamagotchi toys (Connection V3, Uratama, Plus Color / Hexagontchi, iD, iD L, P's, M!x, ON / Meets / Some).
-- **Tamagotchi Paradise Optimization + MyLab Support & Tamagotchi Some**:
-  - Ported the latest `infinition/capybara` Cortex-M3 16K direct-mapped instruction cache (`PR #25`), tight `executerDAffilee()` batch loop, TE-signature caching, and virtual FAT32 SD card to significantly speed up **Tamagotchi Paradise** and add **Tamagotchi Paradise MyLab** support.
-  - Added **Tamagotchi Some** (`Some Fairy (KR)` & `Some Magic (KR)`) under the **Tamagotchi ON / Meets / Some** Library section.
-- **All v3.5.3 Bug Fixes**:
-  - **Tama-Go & Tamagotchi Friends**: Fixed button-press freeze caused by STOP suppression on `R_CLKCTL = 0x07` and hardened interrupt vector dispatch.
-  - **4U / 4U+ Device-to-Device NFC**: Fixed PN512 peer RF carrier handshake (`0xFE` carrier notify, active-low `IRQ` pin on `0x300392` bit 4, 250 ms peer-frame window, fine dual-link lockstep slices, and `IRQ_IDLE` completion).
-  - **Tamagotchi Monster (Devilgotchi Color)**: Fixed early button-press initialization bug during egg hatching and non-interactive attention cutscenes (works for both existing and newly built `TamagotchiMonster.bin` ROMs).
-- **155+ Vector Shells, Icon Fixes & ROM Pack Auto-Attachment**:
-  - Imported 14 new vector shells (Meets Fairy/Magic/Fantasy/Pastel/Sanrio/Sweets, Some Fairy/Magic, Paradise MyLab White, and more).
-  - Applied the default Morino icon set to `MorinoBrown.svg` and `MorinoWhite.svg`, fixed **TamaOtch** icon illumination (`CLS_TAMA` VRAM IDs across all 8 icons), fixed the default **Yasashii** shell's buttons staying permanently red, and renamed `Yasashii (EN)` to **Yasashii English Patched**.
-  - Audited and updated the smart ROM pack scanner so **Hexagontchi (JP/EN)**, **Plus Color (EN)**, **iD L 15th (EN)**, **Devilgotchi (`.tnx`)**, **Some**, **Paradise MyLab**, **Digimon Color**, and **Digimon Pendulum Color (V0–V9)** attach cleanly on first scan.
+- **Tamagotchi Pix Camera & Touch Enhancements**:
+  - Added a **Rear / Front Camera** toggle pill right alongside Live Cam when multiple cameras are available.
+  - Added continuous **Left ↔ Right Swipe** across the three Pix capacitive touch buttons for clock screen access and petting.
+  - Added **Long-Press** on the top shutter button / Play-screen Shutter pill to reliably open the Pix Camera app.
+- **Tamagotchi Paradise, MyLab, Morino & Wear OS Fixes**:
+  - **Paradise Speed & Audio**: Enforced exact 96 MHz cycle budgets across TE-wait skips in `CapybaraColorCore` and added de-click audio envelope ramping in `CapybaraAudio` to fix fast emulation speed and audio clipping.
+  - **Paradise MyLab Boot & Linking**: Fixed `TamagotchiParadiseMyLab.brick` core routing (`SONIX_CM3`) and wired `"paradise-mylab"` in `TamaColorEngine`, enabling both MyLab booting and bidirectional **Paradise ↔ MyLab** linking.
+  - **Morino Shells Crash Fix**: Fixed malformed closing `</g>` XML in `MorinoBrown.svg` and `MorinoWhite.svg`.
+  - **Wear OS Monster Support**: Registered `MONSTER_ROM`, `GPCE4_DMC`, and `GPCE4_PENC` as color cores in `WearSyncedStore` so **Tamagotchi Monster** loads in standalone mode and displays properly on the Wear OS watch app.
+  - **Link Matrix Cleanup**: Removed `+Color ↔ iD L` from both link menus (`+C` links only with `+C`, `Hexagontchi`, and `iD`).
+- **UI Refinements & In-App Auto-Updater**:
+  - **Library & Pill Navigation**: Restored the clean v3.5.3 expandable tile-grid Library layout while keeping the Material 3 Expressive floating pill bottom nav bar (and vertical pill rail on foldables/tablets).
+  - **Collapsible Play Action FAB**: Replaced the bottom Play toolbar with a vertical-expanding circular FAB (collapsed by default) so it never overlaps the floating pill nav bar, and automatically hides overlay buttons when exiting Full-Screen LCD mode.
+  - **Cleaner Controls Tab**: Moved **Wear OS Watch Companion** to the top and collapsed **Touch & Overlay Input** and **Buttons & Keymap** by default.
+  - **Auto-Update**: Emugotchi now silently checks for signed release updates on every app launch and adds a **Check for Updates** button with SHA-256 verified in-app download & install.
 
 ---
 
@@ -43,22 +39,22 @@
 
 ### 1. Install on Android Phone or Tablet
 1. Download the latest signed APK:
-   - **[Emugotchi-Android-v3.5.5-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.5-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
+   - **[Emugotchi-Android-v3.5.6-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.6-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
    - Verification checksums: **[SHA256SUMS.txt](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/SHA256SUMS.txt)**
 2. Open the downloaded `.apk` file on your Android device.
 3. If prompted, allow **Install unknown apps** for your browser or file manager, then tap **Install**.
-4. Open **Emugotchi** and follow the quick **First-Run Setup Wizard** to configure background running, notifications, color screen keep-awake, and ROM setup (including an optional custom ROM pack URL override).
+4. Open **Emugotchi** and follow the quick **First-Run Setup Wizard** to configure background running, notifications, color screen keep-awake, and ROM setup (including an optional custom ROM pack URL override). Future updates can be installed directly inside the app via **Controls → App Updates**.
 
 ### 2. Install the Wear OS Companion App & Watch Face on Your Watch
 Because Emugotchi is distributed directly as an APK rather than through Google Play, the phone app includes a built-in **Direct Wireless ADB Installer**:
-1. Open **Emugotchi** on your phone and go to the **Controls** tab → **Wear OS Watch Companion**.
+1. Open **Emugotchi** on your phone and go to the **Controls** tab → **Wear OS Watch Companion** *(at the top)*.
 2. Tap **Direct Install to Watch (Wireless ADB)** and follow the 3-step on-screen wizard:
    - Connect your watch and phone to the same Wi-Fi network.
    - On your watch, unlock **Developer options** (*Settings → About watch → Software info → tap Build number 7 times*), then enable **ADB debugging** and **Wireless debugging**.
    - Tap **Pair new device** on your watch, enter (or auto-scan) the IP, Pairing Port, and 6-digit Pairing Code, then enter the main Wireless debugging Connection Port to push, install, and launch both the **Emugotchi** Wear OS app and **Emugotchi Live** Watch Face directly on your watch.
 3. By default, the watch launches in **Live Phone Mirror** mode, or you can switch to **Standalone Watch** mode in the watch menu to play synced Classic & Color ROMs offline from local watch storage.
 
-*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v3.5.5-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.5-signed.apk)** and **[Emugotchi-WatchFace-v3.5.5-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.5-signed.apk)** directly.)*
+*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v3.5.6-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.6-signed.apk)** and **[Emugotchi-WatchFace-v3.5.6-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.6-signed.apk)** directly.)*
 
 ### 3. Add a Live Home Screen Widget
 1. Long-press an empty space on your Android home screen and open **Widgets**.
@@ -75,7 +71,7 @@ Several handhelds (such as Classic & Color Tamagotchi, Tamagotchi Monster, Digim
 
 Once you have a ROM file (`.bin` / `.srom` / `.tnx`) or custom `.brick` package on your phone:
 1. Open the **Library** tab in Emugotchi.
-2. Tap any device circle to expand its editions, then tap **ROM** (or the **Change ROM** icon on any playable edition) to attach or swap its `.bin` file directly via Android's system file selector, **or** tap the folder button next to search to **Link Folder** for a whole directory at once.
+2. Tap any device tile to expand its editions, then tap **ROM** (or the **Change ROM** icon on any playable edition) to attach or swap its `.bin` file directly via Android's system file selector, **or** tap **Link Folder** to attach a whole directory at once.
 
 ---
 

@@ -154,7 +154,9 @@ class CapybaraColorCore private constructor(
             var chunks = 0
 
             while (chunks == 0 || ((cpu.cycles - startCycles) < targetCycles && System.nanoTime() < deadlineNs)) {
-                val res = runChunk()
+                val remainingCycles = (targetCycles - (cpu.cycles - startCycles)).coerceAtLeast(1L)
+                val chunkCycleBudget = minOf(remainingCycles, CYCLES_PER_CHUNK * mult.toLong())
+                val res = runChunk(chunkCycleBudget)
                 chunks++
                 forwardPeerUart()
                 drainPendingPeerRx()
@@ -484,13 +486,13 @@ class CapybaraColorCore private constructor(
         return te != null && te.boucle(cpu.regs.pc) >= 0
     }
 
-    private fun sauterUneAttente(): Int {
-        val sleepSkipped = sauterVeilleProfonde()
+    private fun sauterUneAttente(maxCycles: Int): Int {
+        val sleepSkipped = sauterVeilleProfonde(maxCycles)
         if (sleepSkipped != 0) return sleepSkipped
-        return sauterAttenteTe()
+        return sauterAttenteTe(maxCycles)
     }
 
-    private fun sauterVeilleProfonde(): Int {
+    private fun sauterVeilleProfonde(maxCycles: Int): Int {
         if (!(periph.snsys.powerDownRequested || periph.pmu.deepSleepActive)) {
             if (veilleWfiVu >= 0) veilleWfiVu = -1
             return 0
@@ -504,7 +506,7 @@ class CapybaraColorCore private constructor(
             veilleWfiVu = pc
             return 0
         }
-        return cpu.laisserPasserVeille(periph, PLAFOND_ATTENTE)
+        return cpu.laisserPasserVeille(periph, minOf(PLAFOND_ATTENTE, maxCycles.coerceAtLeast(1)))
     }
 
     private var attenteTeFlashRev: Long = -1L
@@ -515,7 +517,7 @@ class CapybaraColorCore private constructor(
         CapybaraMyLabSd.create(sdDir)
     } else null
 
-    private fun sauterAttenteTe(): Int {
+    private fun sauterAttenteTe(maxCycles: Int): Int {
         val attente = attenteTe ?: return 0
         val mode = attente.boucle(cpu.regs.pc)
         if (mode < 0) return 0
@@ -534,7 +536,7 @@ class CapybaraColorCore private constructor(
         }
         val tantQueHaut = mode == 1
         val mask = 1 shl GpioPort.TE_PIN
-        return cpu.laisserPasserTe(periph, PLAFOND_ATTENTE, mask, tantQueHaut)
+        return cpu.laisserPasserTe(periph, minOf(PLAFOND_ATTENTE, maxCycles.coerceAtLeast(1)), mask, tantQueHaut)
     }
 
     /**
@@ -605,7 +607,7 @@ class CapybaraColorCore private constructor(
         return true
     }
 
-    private fun runChunk(): Int {
+    private fun runChunk(cycleBudget: Long): Int {
         actualiserAttenteTe()
         val pb = bus.pixBoard
         val te = attenteTe
@@ -613,16 +615,22 @@ class CapybaraColorCore private constructor(
         val w1 = te?.teteTantQueBas0 ?: -1
         val w2 = te?.teteTantQueBas1 ?: -1
         val canFastBatch = (pb == null) && (myLabCard == null)
+        val chunkStartCycles = cpu.cycles
         var executed = 0
         while (executed < INSTRUCTIONS_PER_CHUNK) {
+            val elapsedCycles = cpu.cycles - chunkStartCycles
+            if (elapsedCycles >= cycleBudget) break
+            val remCycles = (cycleBudget - elapsedCycles).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
             if (periph.snsys.reveilDemande && reveilMateriel()) {
                 executed++
                 continue
             }
             val pc = cpu.regs.pc
-            // Fast-forward Paradise PRAM busy-wait countdown loops (SUBS r0,#1; NOP; BPL -4) in O(1)
+            // Fast-forward Paradise PRAM busy-wait countdown loops (SUBS r0,#1; NOP; BPL -4) bounded by remCycles
             if (pc in 1 until MemoryMap.PRAM_SIZE) {
-                val cdSteps = cpu.stepCountdown(bus, periph, INSTRUCTIONS_PER_CHUNK - executed)
+                val cdMaxInstr = minOf(INSTRUCTIONS_PER_CHUNK - executed, (remCycles / 4).coerceAtLeast(3))
+                val cdSteps = cpu.stepCountdown(bus, periph, cdMaxInstr)
                 if (cdSteps > 0) {
                     executed += cdSteps
                     continue
@@ -631,17 +639,18 @@ class CapybaraColorCore private constructor(
             if (periph.snsys.powerDownRequested || periph.pmu.deepSleepActive || veilleWfiVu >= 0 ||
                 (te != null && te.boucle(pc) >= 0)
             ) {
-                val skipped = sauterUneAttente()
+                val skipped = sauterUneAttente(remCycles)
                 if (skipped != 0) {
                     executed += 16
                     continue
                 }
             }
             if (canFastBatch && !cpu.nvic.resetRequested && !cpu.isHalted) {
+                val batchBudget = minOf(INSTRUCTIONS_PER_CHUNK - executed, remCycles.coerceAtLeast(1))
                 val batchRes = cpu.executerDAffilee(
                     bus = bus,
                     periph = periph,
-                    budget = INSTRUCTIONS_PER_CHUNK - executed,
+                    budget = batchBudget,
                     watch0 = w0,
                     watch1 = w1,
                     watch2 = w2
@@ -847,7 +856,8 @@ class CapybaraColorCore private constructor(
         private const val DRAPEAU_PILE_FAIBLE: Int = 1 shl 3
 
         private const val CYCLES_PER_FRAME: Long = 1_600_000L // 96 MHz / 60 Hz
-        private const val INSTRUCTIONS_PER_CHUNK: Int = 32_000
+        private const val CYCLES_PER_CHUNK: Long = 160_000L // 10 audio slices per 60 Hz frame
+        private const val INSTRUCTIONS_PER_CHUNK: Int = 8_000
         private const val MAX_CHUNKS_PER_FRAME: Int = 128
         private const val FRAME_BUDGET_NS: Long = 22_000_000L // 22 ms safety cap
         private const val PLAFOND_ATTENTE: Int = 65_536
@@ -897,16 +907,18 @@ class CapybaraColorCore private constructor(
             romPath: String,
             savPath: String,
             onProgress: ((percent: Int, message: String) -> Unit)? = null,
-            forcePix: Boolean = false
+            forcePix: Boolean = false,
+            forceMyLab: Boolean = false
         ): CapybaraColorCore? =
-            create(romPath, savPath, null, onProgress, forcePix)
+            create(romPath, savPath, null, onProgress, forcePix, forceMyLab)
 
         fun create(
             romPath: String,
             savPath: String,
             deviceKey: Int?,
             onProgress: ((percent: Int, message: String) -> Unit)? = null,
-            forcePix: Boolean = false
+            forcePix: Boolean = false,
+            forceMyLab: Boolean = false
         ): CapybaraColorCore? {
             val romFile = File(romPath)
             if (!romFile.isFile || romFile.length() < 8L) return null
@@ -917,13 +929,17 @@ class CapybaraColorCore private constructor(
             if (!report.bootable) return null
 
             val looksLikePix = forcePix || (
-                !report.encrypted &&
+                !forceMyLab &&
+                    !report.encrypted &&
                     romBytes.size <= (8 shl 20) &&
                     SonixLoadTable.startsWith(romBytes, 0, SonixLoadTable.MAGICS[0])
                 )
-            val isMyLab = !looksLikePix &&
-                SonixLoadTable.startsWith(bus.flash.data, 0x11000, MY_LAB_DRIVER) &&
-                !SonixLoadTable.startsWith(bus.flash.data, 0x19D100, MY_LAB_EXCLUDE)
+            val isMyLab = !looksLikePix && (
+                forceMyLab || (
+                    SonixLoadTable.startsWith(bus.flash.data, 0x11000, MY_LAB_DRIVER) &&
+                        !SonixLoadTable.startsWith(bus.flash.data, 0x19D100, MY_LAB_EXCLUDE)
+                    )
+                )
             val edition = CapybaraEdition.fromFilename(romPath)
 
             val core = CapybaraColorCore(
