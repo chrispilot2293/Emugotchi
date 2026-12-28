@@ -140,6 +140,8 @@ class SPLB32Core internal constructor(
     // CON_V3_IR peer linking state (exact cycle-accurate port of peripherals/CON_V3_IR.py)
     @Volatile
     private var linkPeer: KotlinClassicCore? = null
+    @Volatile
+    private var externalIrBridge: com.brickemupy.android.cores.ExternalIrBridge? = null
     private var irPrevTxPin = 0
     private var irTxBurstCycles = 0.0
     private var irTxSpaceCycles = 0.0
@@ -465,7 +467,9 @@ class SPLB32Core internal constructor(
                     }
                     irTxBitCount++
                     if (irTxBitCount == 8) {
-                        linkPeer?.onPeerIrBytes(byteArrayOf((irTxByte and 0xFF).toByte()))
+                        val b = byteArrayOf((irTxByte and 0xFF).toByte())
+                        linkPeer?.onPeerIrBytes(b)
+                        externalIrBridge?.onEmulatedIrUartTx(b, 9600)
                         irTxBitCount = 0
                     }
                 } else {
@@ -486,6 +490,10 @@ class SPLB32Core internal constructor(
                 pinHandler(irConfig.receiverPort, irConfig.receiverMask, 0)
             }
         }
+    }
+
+    override fun setExternalIrBridge(bridge: com.brickemupy.android.cores.ExternalIrBridge?) {
+        externalIrBridge = bridge
     }
 
     override fun onPeerIrBytes(data: ByteArray) {

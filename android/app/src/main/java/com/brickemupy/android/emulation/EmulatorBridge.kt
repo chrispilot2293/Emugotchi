@@ -40,6 +40,14 @@ class EmulatorBridge(private val context: Context) {
         }
     }
 
+    fun setExternalIrBridge(bridge: com.brickemupy.android.cores.ExternalIrBridge?) {
+        activeKotlinRunner.get()?.core?.setExternalIrBridge(bridge)
+    }
+
+    fun deliverExternalIrBytes(data: ByteArray) {
+        activeKotlinRunner.get()?.core?.onPeerIrBytes(data)
+    }
+
     fun startSession(
         configJson: String,
         callbacks: EmulatorCallbacks,

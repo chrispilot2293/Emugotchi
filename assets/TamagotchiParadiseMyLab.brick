@@ -1,0 +1,33 @@
+{
+    "id": "c0300003-c3a0-4c03-b003-000000000003",
+    "core": "CAPYBARA",
+    "clock": 96000000,
+    "face_path": "./assets/shells/Tamagotchi_Paradise_MyLab_White.svg",
+    "credits": "Tamagotchi Paradise MyLab Sonix Cortex-M3 Kotlin core ported from infinition/capybara",
+    "mask_options": {
+        "rom_path": "./assets/TamagotchiParadiseMyLab.bin",
+        "tamaemu_device": "paradise-mylab"
+    },
+    "buttons": {
+        "btnA": {
+            "hot_keys": [
+                65
+            ]
+        },
+        "btnB": {
+            "hot_keys": [
+                83
+            ]
+        },
+        "btnC": {
+            "hot_keys": [
+                68
+            ]
+        }
+    },
+    "display": {
+        "motion_blur": 0.0,
+        "ghost_segments": 0.0,
+        "shadow": 0
+    }
+}

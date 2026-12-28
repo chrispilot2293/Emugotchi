@@ -138,6 +138,23 @@ class CortexM3Cpu {
     var cycles: Long = 0L
     var isHalted: Boolean = false
     private var cyclesEnAttente: Int = 0
+    var entretienFait: Boolean = false
+
+    // Direct-mapped 16K instruction fetch cache (capybara PR #25 perf/instruction-cache)
+    private val cachePc = IntArray(CACHE_SIZE) { -1 }
+    private val cacheW1 = IntArray(CACHE_SIZE)
+    private val cacheW2 = IntArray(CACHE_SIZE)
+    private val cacheLong = BooleanArray(CACHE_SIZE)
+    private var cachePramVer: Long = -1L
+    private var cacheFlashRev: Long = -1L
+    private var cacheXipBase: Int = -1
+
+    fun invalidateCache() {
+        cachePc.fill(-1)
+        cachePramVer = -1L
+        cacheFlashRev = -1L
+        cacheXipBase = -1
+    }
 
     fun reset(bus: MemoryBus, periph: Peripherals) {
         regs.reset()
@@ -146,11 +163,141 @@ class CortexM3Cpu {
         cycles = 0L
         isHalted = false
         cyclesEnAttente = 0
+        entretienFait = false
+        invalidateCache()
 
         val sp = bus.readU32(nvic.vtor, periph, nvic)
         val pc = bus.readU32(nvic.vtor + 4, periph, nvic)
         regs.msp = sp
         regs.pc = pc and -2
+    }
+
+    /**
+     * Executes up to [budget] cached instructions in a tight batch loop (exact port of
+     * `capybara/src/emulator/cpu/mod.rs:executer_d_affilee`), yielding back to the outer loop on
+     * watchpoint PCs (TE-wait / console), exceptions, peripheral/code writes, or periodic ticks.
+     */
+    fun executerDAffilee(
+        bus: MemoryBus,
+        periph: Peripherals,
+        budget: Int,
+        watch0: Int,
+        watch1: Int,
+        watch2: Int
+    ): Int {
+        var executed = 0
+        bus.accesPeripherique = false
+        entretienFait = false
+
+        val pv = bus.pram.version
+        val fr = bus.flash.revision
+        val xb = periph.xip.base
+        if (pv != cachePramVer || fr != cacheFlashRev || xb != cacheXipBase) {
+            cachePc.fill(-1)
+            cachePramVer = pv
+            cacheFlashRev = fr
+            cacheXipBase = xb
+        }
+
+        val r = regs
+        val nv = nvic
+        val cPc = cachePc
+        val cW1 = cacheW1
+        val cW2 = cacheW2
+        val cLong = cacheLong
+
+        while (executed < budget) {
+            val pc = r.pc
+            if (pc == 0 || (pc and 0xFFFF_FFF0.toInt()) == 0xFFFF_FFF0.toInt() ||
+                pc == watch0 || pc == watch1 || pc == watch2
+            ) {
+                break
+            }
+            if (nv.svcPending || (nv.enAttente && !r.isHandlerMode && r.primask == 0)) {
+                break
+            }
+
+            val slot = (pc ushr 1) and CACHE_MASK
+            val w1: Int
+            val w2: Int
+            val is32: Boolean
+            if (cPc[slot] == pc) {
+                w1 = cW1[slot]
+                w2 = cW2[slot]
+                is32 = cLong[slot]
+            } else {
+                val packed = bus.fetchPairPacked(pc, periph)
+                if (packed >= 0L) {
+                    w1 = (packed and 0xFFFFL).toInt()
+                    is32 = isThumb32(w1)
+                    w2 = if (is32) ((packed ushr 16) and 0xFFFFL).toInt() else 0
+                    cPc[slot] = pc
+                    cW1[slot] = w1
+                    cW2[slot] = w2
+                    cLong[slot] = is32
+                } else {
+                    w1 = bus.readU16(pc, periph, nv)
+                    is32 = isThumb32(w1)
+                    w2 = if (is32) bus.readU16(pc + 2, periph, nv) else 0
+                }
+            }
+
+            r.pc = if (is32) pc + 4 else pc + 2
+
+            val inItBlock = (r.itstate and 0x0F) != 0
+            if (inItBlock) {
+                val cond = (r.itstate ushr 4) and 0xF
+                val taken = Thumb16.evalCondition(cond, r)
+                advanceItstate()
+                if (!taken) {
+                    finishExecution(1, periph)
+                    executed++
+                    if (entretienFait) break
+                    continue
+                }
+            }
+
+            // Fast-forward normal WFI (0xBF30) idle wait directly to next IRQ/timer
+            if (!is32 && w1 == 0xBF30 && !inItBlock && r.primask == 0 && !r.isHandlerMode && !nv.enAttente &&
+                !periph.snsys.powerDownRequested && !periph.pmu.deepSleepActive
+            ) {
+                val skipped = laisserPasserWfi(periph, 16_384)
+                executed += if (skipped > 0) 16 else 1
+                break
+            }
+
+            val savedFlags = r.xpsr and 0xF000_0000.toInt()
+            val res = if (is32) {
+                Thumb32.execute(w1, w2, r, bus, periph, nv)
+            } else {
+                Thumb16.execute(w1, r, bus, periph, nv)
+            }
+
+            if (inItBlock && !is32) {
+                val implicitFlags = w1 < 0x2000 ||
+                    (w1 in 0x2000 until 0x4000 && (w1 and 0xF800) != 0x2800) ||
+                    ((w1 and 0xFC00) == 0x4000 && run {
+                        val op = (w1 ushr 6) and 15
+                        op != 8 && op != 10 && op != 11
+                    })
+                if (implicitFlags) {
+                    r.xpsr = (r.xpsr and 0x0FFF_FFFF) or savedFlags
+                }
+            }
+
+            if (res >= 0) {
+                finishExecution(res, periph)
+                executed++
+            } else {
+                if (res == StepCode.HALT) isHalted = true
+                return res
+            }
+
+            if (bus.accesPeripherique || entretienFait) {
+                break
+            }
+        }
+        return executed
     }
 
     fun step(bus: MemoryBus, periph: Peripherals): Int {
@@ -360,6 +507,7 @@ class CortexM3Cpu {
             val elapsed = cyclesEnAttente
             cyclesEnAttente = 0
             entretenirPeripheriques(elapsed, periph)
+            entretienFait = true
         }
     }
 
@@ -537,10 +685,14 @@ class CortexM3Cpu {
         cycles = inp.readLong()
         isHalted = inp.readBoolean()
         cyclesEnAttente = inp.readInt()
+        entretienFait = false
+        invalidateCache()
     }
 
     companion object {
         const val GRAIN_PERIPHERIQUES: Int = 256
+        const val CACHE_SIZE: Int = 1 shl 14
+        const val CACHE_MASK: Int = CACHE_SIZE - 1
 
         fun isThumb32(w: Int): Boolean {
             val top = w and 0xF800

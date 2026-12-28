@@ -847,17 +847,19 @@ class MonsterCartridgeEntry : MonsterRomCartridge {
     }
 
     private fun tickGame() {
+        val interactiveNow = when {
+            values[34] == 0 && values[35] == 0 -> false
+            loopMode == 4 && (fgFlags and 0x0B) == 0 -> false
+            else -> true
+        }
         val key = if (keyHead != keyTail) {
             val k = keyQueue[keyHead]
             keyHead = (keyHead + 1) % keyQueue.size
-            k
+            if (interactiveNow) k else -1
         } else -1
         curInput = key
         inputCleared = false
 
-        if (curInput == 1 || curInput == 2 || curInput == 3) {
-            queueSound(4102)
-        }
         if (curInput != -1) timers[0].start(curNowMs, 20_000L)
 
         if (loopMode != 4) {

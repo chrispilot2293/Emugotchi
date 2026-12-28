@@ -189,6 +189,9 @@ class PixMachineCore private constructor(
     private var clockTicks: Long = 0L
     private var downButtons = 0
     private var shutterHeld = false
+    private var shutterDialHeld = false
+    private var prevShutterRaw = false
+    private var shutterHoldFrames = 0
     private var dispBlank = false
     private var frameAccum = 0.0
     private val adcLevel = IntArray(8) { 0x3FF }
@@ -204,11 +207,17 @@ class PixMachineCore private constructor(
     private var rtcHasAlarmChecked = false
     private var rtcAlarmChecked: Long = 0L
 
-    // GC0308 Camera Sensor + synthetic colorful YUYV feed
+    // GC0308 Camera Sensor + live Android Camera2 YUYV feed (fallback to synthetic color pattern)
     private val sensorRegs = ByteArray(256)
     private var sensorPtr = 0
     private var sensorFirst = false
     private val syntheticCamera: ByteArray by lazy { buildSyntheticCameraYuyv() }
+    private val liveCameraLock = Any()
+    private val liveCameraBuf = ByteArray(CAM_BYTES)
+    @Volatile
+    private var hasLiveCameraFrame = false
+    @Volatile
+    private var cameraActiveRecentFrames = 0
 
     // I2C controllers (0 = sensor 0x21, 1 = RTC 0x51, 2 = unused)
     private class I2cBus {
@@ -647,10 +656,11 @@ class PixMachineCore private constructor(
     }
 
     private fun capEmitLine() {
+        cameraActiveRecentFrames = 30
         val w = ioGet(CAP + 0x10).let { if (it != 0) it else PIX_CAM_W }
         val n = w * 2
         val at = capLine * n
-        val cam = syntheticCamera
+        val cam = if (hasLiveCameraFrame) liveCameraBuf else syntheticCamera
         if (at + n <= CAM_BYTES) {
             if ((ioGet(CAP) and 0x200) != 0 && (n % 32) == 0) {
                 val base = capPtr - (capLine and 7) * n
@@ -1490,6 +1500,17 @@ class PixMachineCore private constructor(
 
     // ---- KotlinColorCore Implementation ----
 
+    override val isCameraActive: Boolean
+        get() = capOn() || cameraActiveRecentFrames > 0
+
+    override fun updateCameraFrameYuyv(yuyv: ByteArray) {
+        if (yuyv.size < CAM_BYTES) return
+        synchronized(liveCameraLock) {
+            yuyv.copyInto(liveCameraBuf, 0, 0, CAM_BYTES)
+            hasLiveCameraFrame = true
+        }
+    }
+
     override fun reset() {
         adcLevel.fill(0x3FF)
         rtcRegs.fill(0)
@@ -1498,7 +1519,9 @@ class PixMachineCore private constructor(
         val nowSec = System.currentTimeMillis() / 1000L
         clockTicks = nowSec * PIX_TICKS_PER_SECOND
         frameAccum = 0.0
-        downButtons = 0; shutterHeld = false
+        downButtons = 0; shutterHeld = false; shutterDialHeld = false
+        prevShutterRaw = false; shutterHoldFrames = 0
+        cameraActiveRecentFrames = 0
         pendingPcm = null
         powerUp()
     }
@@ -1511,7 +1534,24 @@ class PixMachineCore private constructor(
         outPixels: IntArray
     ): ByteArray {
         downButtons = btnMask and 7
-        shutterHeld = (btnMask and 8) != 0
+        val rawShutter = ((btnMask and 8) != 0) || shutterDialHeld
+        // TamaCube INPUT_TAP_MS (~150ms = 9 frames at 60Hz): Pix polls shutter 3x in a row
+        if (rawShutter && !prevShutterRaw) {
+            shutterHoldFrames = 9
+        }
+        prevShutterRaw = rawShutter
+        if (rawShutter) {
+            shutterHeld = true
+            if (shutterHoldFrames > 0) shutterHoldFrames--
+        } else if (shutterHoldFrames > 0) {
+            shutterHeld = true
+            shutterHoldFrames--
+        } else {
+            shutterHeld = false
+        }
+        if (cameraActiveRecentFrames > 0 && !capOn()) {
+            cameraActiveRecentFrames--
+        }
         val mult = rtcMult.coerceIn(1, 4)
         // Pix runs natively at 75 Hz; advance 75/60 = 1.25 Pix frames per 60 Hz Android frame
         frameAccum += (FPS.toDouble() / 60.0) * mult.toDouble()
@@ -1548,7 +1588,8 @@ class PixMachineCore private constructor(
 
     override fun setDialEvent(delta: Int, pressed: Boolean) {
         // Shutter button on Pix top shell can also be triggered via dial-press / shutter input
-        shutterHeld = pressed
+        shutterDialHeld = pressed
+        if (pressed) shutterHoldFrames = maxOf(shutterHoldFrames, 9)
     }
 
     // ---- Flash Overlay (.sav) & Save State Serialization ----

@@ -107,6 +107,7 @@ class BootRom {
 class Pram {
     val data = ByteArray(PRAM_SIZE)
     var loaded: Boolean = false
+    var version: Long = 0L
 
     fun load(bytes: ByteArray, srcOffset: Int = 0, length: Int = bytes.size - srcOffset) {
         val len = minOf(length, data.size)
@@ -115,11 +116,13 @@ class Pram {
             data.fill(0, len, data.size)
         }
         loaded = true
+        version++
     }
 
     fun clear() {
         data.fill(0)
         loaded = false
+        version++
     }
 
     fun readU8(offset: Int): Int =
@@ -127,7 +130,11 @@ class Pram {
 
     fun writeU8(offset: Int, value: Int) {
         if (offset in 0 until data.size) {
-            data[offset] = value.toByte()
+            val b = value.toByte()
+            if (data[offset] != b) {
+                data[offset] = b
+                version++
+            }
         }
     }
 
@@ -246,6 +253,8 @@ class SpiFlash(val size: Int = DEFAULT_SIZE) {
  */
 class MemoryBus {
     var currentPc: Int = 0
+    /** Set whenever a guest write touches MMIO, NVIC, PRAM, or Flash so fast batch execution yields cleanly. */
+    var accesPeripherique: Boolean = false
     val flash = SpiFlash()
     val pram = Pram()
     val sram = InternalSram()
@@ -342,8 +351,12 @@ class MemoryBus {
             return
         }
         when {
-            (addr ushr 16) == 0 -> pram.writeU8(addr, value)
+            (addr ushr 16) == 0 -> {
+                accesPeripherique = true
+                pram.writeU8(addr, value)
+            }
             (addr ushr 20) == 0x100 -> {
+                accesPeripherique = true
                 val off = periph.xip.flashOffset(addr - MemoryMap.ICACHE_BASE)
                 flash.writeU8(off, value)
             }
@@ -368,8 +381,12 @@ class MemoryBus {
                 current = (current and (0xFF shl shift).inv()) or ((value and 0xFF) shl shift)
                 writeMmioU32(aligned, current, periph)
             }
-            (addr ushr 28) == 6 -> flash.writeU8(addr - MemoryMap.FLASH_BASE, value)
+            (addr ushr 28) == 6 -> {
+                accesPeripherique = true
+                flash.writeU8(addr - MemoryMap.FLASH_BASE, value)
+            }
             (addr ushr 12) == 0xE000E -> {
+                accesPeripherique = true
                 val shift = (addr and 3) shl 3
                 var current = nvic.readReg(aligned)
                 current = (current and (0xFF shl shift).inv()) or ((value and 0xFF) shl shift)
@@ -574,6 +591,7 @@ class MemoryBus {
     }
 
     private fun writeMmioU32(addr: Int, value: Int, p: Peripherals) {
+        accesPeripherique = true
         val page = addr and 0xFFF.inv()
         val pb = pixBoard
         if (pb != null && pb.claimsPage(page)) {

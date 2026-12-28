@@ -166,6 +166,7 @@ class GameRepository(private val context: Context) {
         const val ID_PIX = "c0300002-c3a0-4c02-b002-000000000002"
         const val ID_SMART = "c0500001-0502-4e01-a001-000000000001"
         const val ID_PARADISE = "c0300001-c3a0-4c01-b001-000000000001"
+        const val ID_PARADISE_MYLAB = "c0300003-c3a0-4c03-b003-000000000003"
 
         // Digimon Classic & Color IDs
         const val ID_DIGIMON_V1_JA = "cb3dff80-38c4-40c2-9132-87e16da202b1"
@@ -196,12 +197,15 @@ class GameRepository(private val context: Context) {
 
         private val ALL_DIGIMON_PENC_IDS: List<String> = listOf(
             ID_DIGIMON_PENC,
+            "${ID_DIGIMON_PENC}__v0",
             "${ID_DIGIMON_PENC}__v2",
             "${ID_DIGIMON_PENC}__v3",
             "${ID_DIGIMON_PENC}__v4",
             "${ID_DIGIMON_PENC}__v5",
             "${ID_DIGIMON_PENC}__v6",
             "${ID_DIGIMON_PENC}__v7",
+            "${ID_DIGIMON_PENC}__v8",
+            "${ID_DIGIMON_PENC}__v9",
             "${ID_DIGIMON_PENC}__godzilla"
         )
 
@@ -228,10 +232,11 @@ class GameRepository(private val context: Context) {
             ID_4U to ShellDefaultSpec("Blue", "shells/Tamagotchi_4U_Blue.svg"),
             ID_4U_PLUS to ShellDefaultSpec("Lime Green", "shells/Tamagotchi_4U_Plus_LimeGreen.svg"),
             ID_MIX to ShellDefaultSpec("Dream Pink", "shells/m!xDreamPink.svg"),
-            ID_ON_MEETS to ShellDefaultSpec("Magic White", "shells/Tamagotchi_ON_MagicWhite.svg"),
+            ID_ON_MEETS to ShellDefaultSpec("Meets Magical Pink", "shells/Tamagotchi_Meets_Magical_Pink.svg"),
             ID_PIX to ShellDefaultSpec("Floral Pink", "shells/Tamagotchi_Pix_Floral_Pink.svg"),
             ID_SMART to ShellDefaultSpec("Mintblue", "shells/Tamagotchi_Smart_Mintblue.svg"),
-            ID_PARADISE to ShellDefaultSpec("Pink Land", "shells/ParadisePinkLand.svg")
+            ID_PARADISE to ShellDefaultSpec("Pink Land", "shells/ParadisePinkLand.svg"),
+            ID_PARADISE_MYLAB to ShellDefaultSpec("MyLab White", "shells/Tamagotchi_Paradise_MyLab_White.svg")
         )
 
         private val MODEL_GROUPS: Map<String, ModelGroupMeta> = mapOf(
@@ -263,10 +268,11 @@ class GameRepository(private val context: Context) {
             ID_4U_PLUS to ModelGroupMeta(ID_4U_PLUS, "Tamagotchi 4U+", 124, "Jul 2015 • Color", "Japanese"),
             ID_MIX to ModelGroupMeta(ID_MIX, "Tamagotchi M!x", 125, "Jul 2016 • Color", "Dream V1 (JP)"),
             ID_MINI_2017 to ModelGroupMeta(ID_MINI_2017, "Tamagotchi Mini 2017", 126, "Oct 2017", "Standard"),
-            ID_ON_MEETS to ModelGroupMeta(ID_ON_MEETS, "Tamagotchi ON / Meets", 127, "Nov 2018 • Color", "Magic Meets (JP)"),
+            ID_ON_MEETS to ModelGroupMeta(ID_ON_MEETS, "Tamagotchi ON / Meets / Some", 127, "Nov 2018 • Color", "Magic Meets (JP)"),
             ID_PIX to ModelGroupMeta(ID_PIX, "Tamagotchi Pix", 128, "Dec 2021 • Color", "Wave 2"),
             ID_SMART to ModelGroupMeta(ID_SMART, "Tamagotchi Smart", 129, "Nov 2021 • Color", "Japanese"),
             ID_PARADISE to ModelGroupMeta(ID_PARADISE, "Tamagotchi Paradise", 130, "Jul 2025 • Color", "Land"),
+            ID_PARADISE_MYLAB to ModelGroupMeta(ID_PARADISE, "Tamagotchi Paradise", 130, "Jul 2025 • Color", "MyLab"),
             // Digimon models (grouped into tiles matching Tamagotchi layout!)
             ID_DIGIMON_V1_JA to ModelGroupMeta(ID_DIGIMON_V1_JA, "Digimon V1", 201, "Jun 1997", "Ver.1 (JP Rev A)"),
             ID_DIGIMON_V1_JB to ModelGroupMeta(ID_DIGIMON_V1_JA, "Digimon V1", 201, "Jun 1997", "Ver.1 (JP Rev B)"),
@@ -371,7 +377,7 @@ class GameRepository(private val context: Context) {
             ),
             BuiltinVariantSpec(
                 "${ID_YASASHII}__en", ID_YASASHII, ID_YASASHII, "Tamagotchi Yasashii",
-                "Yasashii (EN)", 109, "May 1998",
+                "Yasashii English Patched", 109, "May 1998",
                 romAliases = listOf("yasashiien.bin", "yasashii_en.bin", "yasashii-en.bin", "tamagotchiyasashiien.bin")
             ),
             BuiltinVariantSpec(
@@ -389,12 +395,12 @@ class GameRepository(private val context: Context) {
             BuiltinVariantSpec(
                 "${ID_PLUS_COLOR}__en", ID_PLUS_COLOR, ID_PLUS_COLOR, "Tamagotchi Plus Color",
                 "English", 115, "Nov 2008 • Color", "White", "shells/TMGC_PlusColor_White.svg", "plus-color",
-                listOf("plus-color-en.bin", "plus_color_en.bin", "tamagotchipluscolor_en.bin", "pluscoloren.bin")
+                listOf("pluscoloren.bin", "pluscoloren-tamagotchicenter.bin", "plus-color-en.bin", "plus_color_en.bin", "tamagotchipluscolor_en.bin")
             ),
             BuiltinVariantSpec(
                 "${ID_HEXAGONTCHI}__en", ID_HEXAGONTCHI, ID_PLUS_COLOR, "Tamagotchi Plus Color",
-                "Hexagontchi (EN)", 115, "Jul 2009 • Color", "Hexagontchi", null, "plus-color-hexa",
-                listOf("hexagontchi_en.bin", "plus-color-hexa-en.bin", "pluscolorhexagonen.bin")
+                "Hexagontchi (EN)", 115, "Jul 2009 • Color", "Hexagontchi White", "shells/HexagontchiWhite.svg", "plus-color-hexa",
+                listOf("hexagontchi_en.bin", "hexagontchien.bin", "pluscolorhexagonen-tamagotchicenter.bin", "plus-color-hexa-en.bin", "pluscolorhexagonen.bin")
             ),
 
             // iD: Japanese (base), English, Lovely/Melody (JP, base), Lovely/Melody (EN)
@@ -460,21 +466,23 @@ class GameRepository(private val context: Context) {
             BuiltinVariantSpec("${ID_MIX}__20th", ID_MIX, ID_MIX, "Tamagotchi M!x", "20th Anniversary Ver.", 125, "Nov 2016 • Color", "20th Royal White", "shells/m!x20thRoyalWhite.svg", "mix", listOf("m!x20thjp.bin", "mix_20th.bin")),
 
             // Official English Tamagotchi ON editions (Magic ON, Fairy ON, Wonder Garden ON)
-            // + Japanese & English-Patched Tamagotchi Meets editions (Magic, Fairy, Fantasy, Pastel, Sanrio, Sweets)
-            BuiltinVariantSpec("${ID_ON_MEETS}__magic_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Magic ON (EN)", 127, "Jul 2019 • Color", "Magic White", "shells/Tamagotchi_ON_MagicWhite.svg", "on_meets", listOf("onmagicen.bin", "on_magic.bin")),
-            BuiltinVariantSpec("${ID_ON_MEETS}__fairy_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Fairy ON (EN)", 127, "Jul 2019 • Color", "Fairy Blue", "shells/Tamagotchi_ON_FairyBlue.svg", "on_meets", listOf("onfairyen.bin", "on_fairy.bin")),
-            BuiltinVariantSpec("${ID_ON_MEETS}__wondergarden_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Wonder Garden ON (EN)", 127, "Jul 2020 • Color", "Wonder Garden Lavender", "shells/Tamagotchi_ON_WonderGardenLavender.svg", "on_meets", listOf("onwondergardenen.bin", "on_wondergarden.bin", "wondergarden.bin")),
-            BuiltinVariantSpec("${ID_ON_MEETS}__magic_meets_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Magic Meets (EN Patch)", 127, "Nov 2018 • Color", "Magic Green", "shells/Tamagotchi_ON_MagicGreen.svg", "on_meets", listOf("meetsmagicen-patched.bin", "meetsmagicen.bin", "meets_magic_en.bin")),
-            BuiltinVariantSpec("${ID_ON_MEETS}__fairy_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Fairy Meets (JP)", 127, "Nov 2018 • Color", "Fairy Pink", "shells/Tamagotchi_ON_FairyPink.svg", "on_meets", listOf("meetsfairyjp.bin", "meets_fairy.bin", "meets_fairy_jp.bin")),
-            BuiltinVariantSpec("${ID_ON_MEETS}__fairy_meets_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Fairy Meets (EN Patch)", 127, "Nov 2018 • Color", "Fairy Pink", "shells/Tamagotchi_ON_FairyPink.svg", "on_meets", listOf("meetsfairyen-patched.bin", "meetsfairyen.bin", "meets_fairy_en.bin")),
-            BuiltinVariantSpec("${ID_ON_MEETS}__fantasy_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Fantasy Meets (JP)", 127, "Jul 2019 • Color", "Wonder Garden Lavender", "shells/Tamagotchi_ON_WonderGardenLavender.svg", "on_meets", listOf("meetsfantasyjp.bin", "meets_fantasy.bin", "meets_fantasy_jp.bin")),
-            BuiltinVariantSpec("${ID_ON_MEETS}__fantasy_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Fantasy Meets (EN Patch)", 127, "Jul 2019 • Color", "Wonder Garden Turquoise", "shells/Tamagotchi_ON_WonderGardenTurquoise.svg", "on_meets", listOf("meetsfantasyen-patched.bin", "meetsfantasyenglish.bin", "meets_fantasy_en.bin", "on_fantasy.bin")),
-            BuiltinVariantSpec("${ID_ON_MEETS}__pastel_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Pastel Meets (JP)", 127, "Mar 2019 • Color", "Magic White", "shells/Tamagotchi_ON_MagicWhite.svg", "on_meets", listOf("meetspasteljp.bin", "meets_pastel.bin", "meets_pastel_jp.bin")),
-            BuiltinVariantSpec("${ID_ON_MEETS}__pastel_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Pastel Meets (EN Patch)", 127, "Mar 2019 • Color", "Magic White", "shells/Tamagotchi_ON_MagicWhite.svg", "on_meets", listOf("meetspastelen-patched.bin", "meetspastelen.bin", "meets_pastel_en.bin", "on_pastel.bin")),
-            BuiltinVariantSpec("${ID_ON_MEETS}__sanrio_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Sanrio Meets (JP)", 127, "Jun 2019 • Color", "Fairy Pink", "shells/Tamagotchi_ON_FairyPink.svg", "on_meets", listOf("meetssanriojp.bin", "meets_sanrio.bin", "meets_sanrio_jp.bin")),
-            BuiltinVariantSpec("${ID_ON_MEETS}__sanrio_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Sanrio Meets (EN Patch)", 127, "Jun 2019 • Color", "Fairy Pink", "shells/Tamagotchi_ON_FairyPink.svg", "on_meets", listOf("meetssanrioen-patched.bin", "meetssanrioen.bin", "meets_sanrio_en.bin", "on_sanrio.bin")),
-            BuiltinVariantSpec("${ID_ON_MEETS}__sweets_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Sweets Meets (JP)", 127, "Nov 2019 • Color", "Magic Green", "shells/Tamagotchi_ON_MagicGreen.svg", "on_meets", listOf("meetssweetsjp.bin", "meets_sweets.bin", "meets_sweets_jp.bin")),
-            BuiltinVariantSpec("${ID_ON_MEETS}__sweets_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets", "Sweets Meets (EN Patch)", 127, "Nov 2019 • Color", "Magic Green", "shells/Tamagotchi_ON_MagicGreen.svg", "on_meets", listOf("meetssweetsen-patched.bin", "meetssweetsen.bin", "meets_sweets_en.bin", "on_sweets.bin")),
+            // + Japanese & English-Patched Tamagotchi Meets editions + Korean Tamagotchi Some (Magic / Fairy)
+            BuiltinVariantSpec("${ID_ON_MEETS}__magic_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Magic ON (EN)", 127, "Jul 2019 • Color", "Magic White", "shells/Tamagotchi_ON_MagicWhite.svg", "on_meets", listOf("onmagicen.bin", "on_magic.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__fairy_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Fairy ON (EN)", 127, "Jul 2019 • Color", "Fairy Blue", "shells/Tamagotchi_ON_FairyBlue.svg", "on_meets", listOf("onfairyen.bin", "on_fairy.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__wondergarden_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Wonder Garden ON (EN)", 127, "Jul 2020 • Color", "Wonder Garden Lavender", "shells/Tamagotchi_ON_WonderGardenLavender.svg", "on_meets", listOf("onwondergardenen.bin", "on_wondergarden.bin", "wondergarden.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__magic_meets_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Magic Meets (EN Patch)", 127, "Nov 2018 • Color", "Meets Magical Pink", "shells/Tamagotchi_Meets_Magical_Pink.svg", "on_meets", listOf("meetsmagicen-patched.bin", "meetsmagicen.bin", "meets_magic_en.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__fairy_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Fairy Meets (JP)", 127, "Nov 2018 • Color", "Meets Fairy Yellow", "shells/Tamagotchi_Meets_Fairy_Yellow.svg", "on_meets", listOf("meetsfairyjp.bin", "meets_fairy.bin", "meets_fairy_jp.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__fairy_meets_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Fairy Meets (EN Patch)", 127, "Nov 2018 • Color", "Meets Fairy Yellow", "shells/Tamagotchi_Meets_Fairy_Yellow.svg", "on_meets", listOf("meetsfairyen-patched.bin", "meetsfairyen.bin", "meets_fairy_en.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__fantasy_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Fantasy Meets (JP)", 127, "Jul 2019 • Color", "Meets Fantasy Purple", "shells/Tamagotchi_Meets_Fantasy_Purple.svg", "on_meets", listOf("meetsfantasyjp.bin", "meets_fantasy.bin", "meets_fantasy_jp.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__fantasy_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Fantasy Meets (EN Patch)", 127, "Jul 2019 • Color", "Meets Fantasy Blue", "shells/Tamagotchi_Meets_Fantasy_Blue.svg", "on_meets", listOf("meetsfantasyen-patched.bin", "meetsfantasyenglish.bin", "meets_fantasy_en.bin", "on_fantasy.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__pastel_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Pastel Meets (JP)", 127, "Mar 2019 • Color", "Meets Pastel White", "shells/Tamagotchi_Meets_Pastel_White.svg", "on_meets", listOf("meetspasteljp.bin", "meets_pastel.bin", "meets_pastel_jp.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__pastel_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Pastel Meets (EN Patch)", 127, "Mar 2019 • Color", "Meets Pastel Purple", "shells/Tamagotchi_Meets_Pastel_Purple.svg", "on_meets", listOf("meetspastelen-patched.bin", "meetspastelen.bin", "meets_pastel_en.bin", "on_pastel.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__sanrio_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Sanrio Meets (JP)", 127, "Jun 2019 • Color", "Fairy Pink", "shells/Tamagotchi_ON_FairyPink.svg", "on_meets", listOf("meetssanriojp.bin", "meets_sanrio.bin", "meets_sanrio_jp.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__sanrio_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Sanrio Meets (EN Patch)", 127, "Jun 2019 • Color", "Fairy Pink", "shells/Tamagotchi_ON_FairyPink.svg", "on_meets", listOf("meetssanrioen-patched.bin", "meetssanrioen.bin", "meets_sanrio_en.bin", "on_sanrio.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__sweets_jp", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Sweets Meets (JP)", 127, "Nov 2019 • Color", "Meets Sweets White", "shells/Tamagotchi_Meets_Sweets_White.svg", "on_meets", listOf("meetssweetsjp.bin", "meets_sweets.bin", "meets_sweets_jp.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__sweets_en", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Sweets Meets (EN Patch)", 127, "Nov 2019 • Color", "Meets Sweets Pink", "shells/Tamagotchi_Meets_Sweets_Pink.svg", "on_meets", listOf("meetssweetsen-patched.bin", "meetssweetsen.bin", "meets_sweets_en.bin", "on_sweets.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__some_fairy", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Some Fairy (KR)", 127, "Nov 2019 • Color", "Some Fairy Pink", "shells/Tamagotchi_Some_Fairy_Pink.svg", "on_meets", listOf("somefairy.bin", "somefairykr.bin", "some_fairy.bin", "some_fairy_kr.bin", "tamagotchisomefairy.bin")),
+            BuiltinVariantSpec("${ID_ON_MEETS}__some_magic", ID_ON_MEETS, ID_ON_MEETS, "Tamagotchi ON / Meets / Some", "Some Magic (KR)", 127, "Nov 2019 • Color", "Some Magic White", "shells/Tamagotchi_Some_Magic_White.svg", "on_meets", listOf("somemagic.bin", "somemagickr.bin", "some_magic.bin", "some_magic_kr.bin", "tamagotchisomemagic.bin")),
 
             // Tamagotchi Pix: Wave 2 (base — Wave 1 removed), Party
             BuiltinVariantSpec("${ID_PIX}__party", ID_PIX, ID_PIX, "Tamagotchi Pix", "Party", 128, "Jun 2022 • Color", "Party Balloons", "shells/Tamagotchi_Pix_Party_Balloons.svg", "pix", listOf("pixparty.bin", "pix_party.bin")),
@@ -483,7 +491,7 @@ class GameRepository(private val context: Context) {
             BuiltinVariantSpec("${ID_SMART}__en", ID_SMART, ID_SMART, "Tamagotchi Smart", "English Patch", 129, "Nov 2021 • Color", "Mintblue", "shells/Tamagotchi_Smart_Mintblue.svg", "smart", listOf("smarten-patched.bin", "smarten.bin", "smart_en.bin")),
             BuiltinVariantSpec("${ID_SMART}__niziu", ID_SMART, ID_SMART, "Tamagotchi Smart", "NiziU Ver.", 129, "Nov 2021 • Color", "NiziU", "shells/Tamagotchi_Smart_NiziU.svg", "smart", listOf("smartniziu.bin", "smart_niziu.bin")),
 
-            // Paradise: Land (base), Water, Sky, Jade Forest, Tropical, Glacier, Neon Planets
+            // Paradise: Land (base), Water, Sky, Jade Forest, Tropical, Glacier, Neon Planets (+ MyLab base entry)
             BuiltinVariantSpec("${ID_PARADISE}__water", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Water", 130, "Jul 2025 • Color", "Blue Water", "shells/ParadiseBlueWater.svg", "paradise", listOf("paradisewater.bin", "paradise_water.bin", "tamagotchiparadise_water.bin")),
             BuiltinVariantSpec("${ID_PARADISE}__sky", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Sky", 130, "Jul 2025 • Color", "Purple Sky", "shells/ParadisePurpleSky.svg", "paradise", listOf("paradisesky.bin", "paradise_sky.bin", "tamagotchiparadise_sky.bin")),
             BuiltinVariantSpec("${ID_PARADISE}__jade_forest", ID_PARADISE, ID_PARADISE, "Tamagotchi Paradise", "Jade Forest", 130, "Jul 2025 • Color", "Jade Forest", "shells/ParadiseJadeForest.svg", "paradise", listOf("paradisejadeforest.bin", "paradise_jade_forest.bin", "paradise_jadeforest.bin")),
@@ -493,27 +501,30 @@ class GameRepository(private val context: Context) {
 
             // Digimon Color (V1-V5, Monster Hunter, Godzilla; JP & EN variants)
             BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v1_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.1 (EN)", 209, "Feb 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv1en.bin", "dmcv1en.bin", "dmc_v1_en.bin")),
-            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v2_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.2 (JP)", 209, "Feb 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv2.bin", "digimoncolorv2jp.bin", "dmcv2.bin", "dmc_v2.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v2_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.2 (JP)", 209, "Feb 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("dmc_v2_base.bin", "digimoncolorv2.bin", "digimoncolorv2jp.bin", "dmcv2.bin", "dmc_v2.bin")),
             BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v2_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.2 (EN)", 209, "Feb 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv2en.bin", "dmcv2en.bin", "dmc_v2_en.bin")),
-            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v3_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.3 (JP)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv3.bin", "digimoncolorv3jp.bin", "dmcv3.bin", "dmc_v3.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v3_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.3 (JP)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("dmc_v3_base.bin", "digimoncolorv3.bin", "digimoncolorv3jp.bin", "dmcv3.bin", "dmc_v3.bin")),
             BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v3_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.3 (EN)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv3en.bin", "dmcv3en.bin", "dmc_v3_en.bin")),
-            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v4_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.4 (JP)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv4.bin", "digimoncolorv4jp.bin", "dmcv4.bin", "dmc_v4.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v4_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.4 (JP)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("dmc_v4_base.bin", "digimoncolorv4.bin", "digimoncolorv4jp.bin", "dmcv4.bin", "dmc_v4.bin")),
             BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v4_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.4 (EN)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv4en.bin", "dmcv4en.bin", "dmc_v4_en.bin")),
-            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v5_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.5 (JP)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv5.bin", "digimoncolorv5jp.bin", "dmcv5.bin", "dmc_v5.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v5_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.5 (JP)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("dmc_v5_base.bin", "digimoncolorv5.bin", "digimoncolorv5jp.bin", "dmcv5.bin", "dmc_v5.bin")),
             BuiltinVariantSpec("${ID_DIGIMON_COLOR}__v5_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Ver.5 (EN)", 209, "Sep 2023 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorv5en.bin", "dmcv5en.bin", "dmc_v5_en.bin")),
-            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__mh_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Monster Hunter (JP)", 209, "Feb 2025 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolormonsterhunter.bin", "dmcmonsterhunter.bin", "dmc_mh.bin")),
-            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__mh_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Monster Hunter (EN)", 209, "Feb 2025 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolormonsterhunteren.bin", "dmcmonsterhunteren.bin", "dmc_mh_en.bin")),
-            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__godzilla_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Godzilla (JP)", 209, "Aug 2025 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorgodzilla.bin", "dmcgodzilla.bin", "dmc_godzilla.bin")),
-            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__godzilla_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Godzilla (EN)", 209, "Aug 2025 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("digimoncolorgodzillaen.bin", "dmcgodzillaen.bin", "dmc_godzilla_en.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__mh_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Monster Hunter (JP)", 209, "Feb 2025 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("dmc_mh.bin", "digimoncolormonsterhunter.bin", "dmcmonsterhunter.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__mh_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Monster Hunter (EN)", 209, "Feb 2025 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("dmc_monsterhunter_en.bin", "digimoncolormonsterhunteren.bin", "dmcmonsterhunteren.bin", "dmc_mh_en.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__godzilla_jp", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Godzilla (JP)", 209, "Aug 2025 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("dmc_godzilla.bin", "digimoncolorgodzilla.bin", "dmcgodzilla.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_COLOR}__godzilla_en", ID_DIGIMON_COLOR, ID_DIGIMON_COLOR, "Digimon Color", "Godzilla (EN)", 209, "Aug 2025 • Color", colorDeviceKeyOverride = "dmc", romAliases = listOf("dmc_godzilla_en.bin", "digimoncolorgodzillaen.bin", "dmcgodzillaen.bin")),
 
-            // Digimon Pendulum Color (V1-V7 & Godzilla)
-            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v2", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.2 Deep Savers", 210, "Feb 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("pendulumcolorv2.bin", "pencv2.bin", "deepsavers.bin")),
-            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v3", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.3 Nightmare Soldiers", 210, "Feb 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("pendulumcolorv3.bin", "pencv3.bin", "nightmaresoldiers.bin")),
-            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v4", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.4 Wind Guardians", 210, "Aug 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("pendulumcolorv4.bin", "pencv4.bin", "windguardians.bin")),
-            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v5", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.5 Metal Empire", 210, "Aug 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("pendulumcolorv5.bin", "pencv5.bin", "metalempire.bin")),
-            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v6", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.6 Saiyu Warriors", 210, "Aug 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("pendulumcolorv6.bin", "pencv6.bin", "saiyuwarriors.bin")),
-            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v7", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.7 Toho Braves", 210, "Aug 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("pendulumcolorv7.bin", "pencv7.bin", "tohobraves.bin")),
-            BuiltinVariantSpec("${ID_DIGIMON_PENC}__godzilla", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Godzilla", 210, "Aug 2025 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("pendulumcolorgodzilla.bin", "pencgodzilla.bin"))
+            // Digimon Pendulum Color (V0-V9 & Godzilla)
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v0", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.0 Virus Busters", 210, "Aug 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("penc_0_virusbusters.bin", "pendulumcolorv0.bin", "pencv0.bin", "virusbusters.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v2", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.2 Deep Savers", 210, "Feb 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("penc_2_deepsavers.bin", "pendulumcolorv2.bin", "pencv2.bin", "deepsavers.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v3", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.3 Nightmare Soldiers", 210, "Feb 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("penc_3_nightmaresoldiers.bin", "pendulumcolorv3.bin", "pencv3.bin", "nightmaresoldiers.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v4", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.4 Wind Guardians", 210, "Aug 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("penc_4_windguardians.bin", "pendulumcolorv4.bin", "pencv4.bin", "windguardians.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v5", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.5 Metal Empire", 210, "Aug 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("penc_5_metalempire.bin", "pendulumcolorv5.bin", "pencv5.bin", "metalempire.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v6", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.6 Saiyu Warriors", 210, "Aug 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("penc_6_saiyuwarriors.bin", "pendulumcolorv6.bin", "pencv6.bin", "saiyuwarriors.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v7", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.7 Toho Braves", 210, "Aug 2024 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("penc_7_tohobraves.bin", "pendulumcolorv7.bin", "pencv7.bin", "tohobraves.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v8", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.8 Celestial Walker", 210, "Feb 2025 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("penc_8_celestialwalker.bin", "pendulumcolorv8.bin", "pencv8.bin", "celestialwalker.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__v9", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Ver.9 Astral Sentinel", 210, "Feb 2025 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("penc_9_astralsentinel.bin", "pendulumcolorv9.bin", "pencv9.bin", "astralsentinel.bin")),
+            BuiltinVariantSpec("${ID_DIGIMON_PENC}__godzilla", ID_DIGIMON_PENC, ID_DIGIMON_PENC, "Digimon Pendulum Color", "Godzilla", 210, "Aug 2025 • Color", colorDeviceKeyOverride = "penc", romAliases = listOf("penc_godzilla.bin", "pendulumcolorgodzilla.bin", "pencgodzilla.bin"))
         )
 
         private val VARIANT_ROM_ALIASES: Map<String, List<String>> =
@@ -521,7 +532,7 @@ class GameRepository(private val context: Context) {
 
         private val COLOR_ROM_ALIASES: Map<String, List<String>> = mapOf(
             "plus-color" to listOf("tamagotchipluscolor.bin", "pluscolorjp.bin", "plus-color.bin", "plus_color.bin", "pluscolor.bin", "tmgc+c.bin", "tmgc_plus_color.bin"),
-            "plus-color-hexa" to listOf("tamagotchipluscolorhexagontchi.bin", "plus-color-hexa.bin", "hexagontchi.bin", "hexa.bin"),
+            "plus-color-hexa" to listOf("hexagontchi_jp.bin", "hexagontchijp.bin", "tamagotchipluscolorhexagontchi.bin", "plus-color-hexa.bin", "hexagontchi.bin", "hexa.bin"),
             "id" to listOf("tamagotchiid.bin", "idjp.bin", "id.bin", "tamagotchi_id.bin"),
             "id-melody" to listOf("tamagotchiidmelody.bin", "idlovemelo.bin", "id-melody.bin", "id_melody.bin", "idmelody.bin", "lovelymelody.bin"),
             "tamago" to listOf("tamatown-tama-go.bin", "tamagotchitamago.bin", "tamago.bin", "tama-go.bin"),
@@ -535,9 +546,10 @@ class GameRepository(private val context: Context) {
             "pix" to listOf("pixwave2.bin", "pix_wave2.bin", "tamagotchipix.bin", "pix.bin"),
             "smart" to listOf("smartjp.bin", "tamagotchismart.bin", "smart.bin"),
             "paradise" to listOf("paradiseland.bin", "tamagotchiparadise.bin", "paradise.bin", "paradise_land.bin", "paradise_water.bin", "paradise_sky.bin", "tamagotchi_paradise.bin"),
+            "paradise-mylab" to listOf("paradisemylab.bin", "paradise_mylab.bin", "mylab.bin", "tamagotchiparadisemylab.bin", "my_lab.bin"),
             "monster" to listOf("tamagotchimonster.bin", "monster.bin", "devilgotchicolor.bin"),
-            "dmc" to listOf("digimoncolorv1.bin", "digimoncolorv1jp.bin", "dmcv1.bin", "dmc_v1.bin"),
-            "penc" to listOf("pendulumcolorv1.bin", "pencv1.bin", "naturespirits.bin")
+            "dmc" to listOf("dmc_v1_base.bin", "digimoncolorv1.bin", "digimoncolorv1jp.bin", "dmcv1.bin", "dmc_v1.bin"),
+            "penc" to listOf("penc_1_naturespirits.bin", "pendulumcolorv1.bin", "pencv1.bin", "naturespirits.bin")
         )
 
         /**
@@ -581,7 +593,7 @@ class GameRepository(private val context: Context) {
                 "yasashiien.bin", "yasashii_en.bin", "yasashii-en.bin", "tamagotchiyasashiien.bin" -> listOf("${ID_YASASHII}__en")
                 "tamaotchjp.bin" -> listOf(ID_TAMAOTCH)
                 "tamaotchen.bin" -> listOf("${ID_TAMAOTCH}__en")
-                "devilgotchi.bin", "devilgotch.bin", "tamagotchidevilgotchi.bin", "devil.bin", "devil_r55.bin" -> listOf(ID_DEVILGOTCHI)
+                "devilgotchi.tnx", "devilgotchi.bin", "devilgotch.bin", "tamagotchidevilgotchi.bin", "devil.bin", "devil_r55.bin" -> listOf(ID_DEVILGOTCHI)
                 "tamagotchimonster.bin", "monster.bin", "devilgotchicolor.bin" -> listOf(ID_MONSTER)
                 "santaclautchijp.bin", "santaclautchjp.bin" -> listOf(ID_SANTACLAUTCH)
                 "santaclautchien.bin", "santaclautchen.bin" -> listOf("${ID_SANTACLAUTCH}__en")
@@ -593,16 +605,18 @@ class GameRepository(private val context: Context) {
                 "tamatown-tama-go.bin" -> listOf(ID_TAMAGO)
                 "tamagotchifriends.bin" -> listOf(ID_FRIENDS)
 
-                // Color Series: Plus Color, iD, iD L, P's, 4U, 4U+
+                // Color Series: Plus Color, Hexagontchi (JP & EN), iD, iD L, P's, 4U, 4U+
                 "pluscolorjp.bin" -> listOf(ID_PLUS_COLOR)
-                "pluscoloren.bin" -> listOf("${ID_PLUS_COLOR}__en")
-                "pluscolorhexagonen.bin" -> listOf("${ID_HEXAGONTCHI}__en", ID_HEXAGONTCHI)
+                "pluscoloren.bin", "pluscoloren-tamagotchicenter.bin" -> listOf("${ID_PLUS_COLOR}__en")
+                "hexagontchi_jp.bin", "hexagontchijp.bin", "hexagontchi.bin" -> listOf(ID_HEXAGONTCHI)
+                "hexagontchi_en.bin", "hexagontchien.bin", "pluscolorhexagonen.bin", "pluscolorhexagonen-tamagotchicenter.bin" -> listOf("${ID_HEXAGONTCHI}__en")
                 "idjp.bin" -> listOf(ID_ID)
                 "iden.bin" -> listOf("${ID_ID}__en")
                 "idlovemelo.bin" -> listOf(ID_ID_MELODY)
                 "idljp.bin" -> listOf(ID_IDL)
                 "idlen.bin", "idle.bin" -> listOf("${ID_IDL}__en")
-                "idl15th.bin" -> listOf("${ID_IDL}__15th_jp")
+                "idl15th.bin", "idl_15th_jp.bin" -> listOf("${ID_IDL}__15th_jp")
+                "idl_15th_en.bin", "idl15then.bin" -> listOf("${ID_IDL}__15th_en")
                 "idlprincessspacey.bin" -> listOf("${ID_IDL}__princess_spacy")
                 "psjp.bin" -> listOf(ID_PS)
                 "psen.bin" -> listOf("${ID_PS}__en")
@@ -620,7 +634,7 @@ class GameRepository(private val context: Context) {
                 "m!xgiftjp.bin" -> listOf("${ID_MIX}__gift")
                 "m!x20thjp.bin" -> listOf("${ID_MIX}__20th")
 
-                // Tamagotchi ON (Official EN) & Meets (JP + EN Patch)
+                // Tamagotchi ON (Official EN), Meets (JP + EN Patch), & Some (KR)
                 "meetsmagicjp.bin" -> listOf(ID_ON_MEETS)
                 "onmagicen.bin" -> listOf("${ID_ON_MEETS}__magic_en")
                 "meetsmagicen-patched.bin", "meetsmagicen.bin" -> listOf("${ID_ON_MEETS}__magic_meets_en")
@@ -636,8 +650,10 @@ class GameRepository(private val context: Context) {
                 "meetssweetsjp.bin" -> listOf("${ID_ON_MEETS}__sweets_jp")
                 "meetssweetsen-patched.bin", "meetssweetsen.bin" -> listOf("${ID_ON_MEETS}__sweets_en")
                 "onwondergardenen.bin" -> listOf("${ID_ON_MEETS}__wondergarden_en")
+                "somefairy.bin", "somefairykr.bin", "some_fairy.bin", "some_fairy_kr.bin" -> listOf("${ID_ON_MEETS}__some_fairy")
+                "somemagic.bin", "somemagickr.bin", "some_magic.bin", "some_magic_kr.bin" -> listOf("${ID_ON_MEETS}__some_magic")
 
-                // Pix (Wave 2 & Party only), Smart, Paradise
+                // Pix (Wave 2 & Party only), Smart, Paradise (+ MyLab)
                 "pixwave2.bin", "pix_wave2.bin" -> listOf(ID_PIX)
                 "pixparty.bin", "pix_party.bin" -> listOf("${ID_PIX}__party")
                 "smartjp.bin" -> listOf(ID_SMART)
@@ -650,6 +666,7 @@ class GameRepository(private val context: Context) {
                 "paradisetropical.bin" -> listOf("${ID_PARADISE}__tropical")
                 "paradiseglacier.bin" -> listOf("${ID_PARADISE}__glacier")
                 "paradiseneonplanets.bin" -> listOf("${ID_PARADISE}__neon_planets")
+                "paradisemylab.bin", "paradise_mylab.bin", "mylab.bin", "my_lab.bin" -> listOf(ID_PARADISE_MYLAB)
 
                 // Classic Digimon V1-V4
                 "digimonv1ja.bin", "digimon_v1_ja.bin", "digimonv1.bin" -> listOf(ID_DIGIMON_V1_JA)
@@ -658,14 +675,48 @@ class GameRepository(private val context: Context) {
                 "digimonv2j.bin", "digimon_v2_j.bin", "digimonv2.bin" -> listOf(ID_DIGIMON_V2_J)
                 "digimonv3j.bin", "digimon_v3_j.bin", "digimonv3.bin" -> listOf(ID_DIGIMON_V3_J)
                 "digimonv4j.bin", "digimon_v4_j.bin", "digimonv4.bin" -> listOf(ID_DIGIMON_V4_J)
+
+                // Digimon Color (JP & EN exact filenames from ROM pack)
+                "dmc_v1_base.bin" -> listOf(ID_DIGIMON_COLOR)
+                "dmc_v1_en.bin" -> listOf("${ID_DIGIMON_COLOR}__v1_en")
+                "dmc_v2_base.bin" -> listOf("${ID_DIGIMON_COLOR}__v2_jp")
+                "dmc_v2_en.bin" -> listOf("${ID_DIGIMON_COLOR}__v2_en")
+                "dmc_v3_base.bin" -> listOf("${ID_DIGIMON_COLOR}__v3_jp")
+                "dmc_v3_en.bin" -> listOf("${ID_DIGIMON_COLOR}__v3_en")
+                "dmc_v4_base.bin" -> listOf("${ID_DIGIMON_COLOR}__v4_jp")
+                "dmc_v4_en.bin" -> listOf("${ID_DIGIMON_COLOR}__v4_en")
+                "dmc_v5_base.bin" -> listOf("${ID_DIGIMON_COLOR}__v5_jp")
+                "dmc_v5_en.bin" -> listOf("${ID_DIGIMON_COLOR}__v5_en")
+                "dmc_mh.bin" -> listOf("${ID_DIGIMON_COLOR}__mh_jp")
+                "dmc_monsterhunter_en.bin" -> listOf("${ID_DIGIMON_COLOR}__mh_en")
+                "dmc_godzilla.bin" -> listOf("${ID_DIGIMON_COLOR}__godzilla_jp")
+                "dmc_godzilla_en.bin" -> listOf("${ID_DIGIMON_COLOR}__godzilla_en")
+
+                // Digimon Pendulum Color (V0-V9 & Godzilla exact filenames from ROM pack)
+                "penc_0_virusbusters.bin" -> listOf("${ID_DIGIMON_PENC}__v0")
+                "penc_1_naturespirits.bin" -> listOf(ID_DIGIMON_PENC)
+                "penc_2_deepsavers.bin" -> listOf("${ID_DIGIMON_PENC}__v2")
+                "penc_3_nightmaresoldiers.bin" -> listOf("${ID_DIGIMON_PENC}__v3")
+                "penc_4_windguardians.bin" -> listOf("${ID_DIGIMON_PENC}__v4")
+                "penc_5_metalempire.bin" -> listOf("${ID_DIGIMON_PENC}__v5")
+                "penc_6_saiyuwarriors.bin" -> listOf("${ID_DIGIMON_PENC}__v6")
+                "penc_7_tohobraves.bin" -> listOf("${ID_DIGIMON_PENC}__v7")
+                "penc_8_celestialwalker.bin" -> listOf("${ID_DIGIMON_PENC}__v8")
+                "penc_9_astralsentinel.bin" -> listOf("${ID_DIGIMON_PENC}__v9")
+                "penc_godzilla.bin" -> listOf("${ID_DIGIMON_PENC}__godzilla")
                 else -> emptyList()
             }
             if (direct.isNotEmpty()) return direct
 
             // Smart normalized matcher for minor filename variations across nested folders
-            val norm = base.removeSuffix(".bin").removeSuffix(".rom").replace(Regex("[^a-z0-9]"), "")
+            val norm = base.removeSuffix(".bin").removeSuffix(".rom").removeSuffix(".tnx").replace(Regex("[^a-z0-9]"), "")
             val isEn = norm.endsWith("en") || norm.contains("english") || norm.contains("enpatch") || norm.contains("patched")
             return when {
+                norm.contains("hexagontchi") || norm.contains("hexagon") ->
+                    listOf(if (isEn) "${ID_HEXAGONTCHI}__en" else ID_HEXAGONTCHI)
+                norm.contains("mylab") -> listOf(ID_PARADISE_MYLAB)
+                norm.contains("some") && norm.contains("fairy") -> listOf("${ID_ON_MEETS}__some_fairy")
+                norm.contains("some") && norm.contains("magic") -> listOf("${ID_ON_MEETS}__some_magic")
                 norm.contains("yasashii") && isEn -> listOf("${ID_YASASHII}__en")
                 norm.contains("yasashii") -> listOf(ID_YASASHII)
                 norm.contains("devilgotch") && norm.contains("color") -> listOf(ID_MONSTER)
@@ -673,6 +724,9 @@ class GameRepository(private val context: Context) {
                 norm.contains("devilgotch") || norm.startsWith("devil") -> listOf(ID_DEVILGOTCHI)
                 norm.contains("pendulum") || norm.startsWith("penc") -> when {
                     norm.contains("godzilla") -> listOf("${ID_DIGIMON_PENC}__godzilla")
+                    norm.contains("v0") || norm.contains("ver0") || norm.contains("virus") -> listOf("${ID_DIGIMON_PENC}__v0")
+                    norm.contains("v9") || norm.contains("ver9") || norm.contains("astral") -> listOf("${ID_DIGIMON_PENC}__v9")
+                    norm.contains("v8") || norm.contains("ver8") || norm.contains("celestial") -> listOf("${ID_DIGIMON_PENC}__v8")
                     norm.contains("v7") || norm.contains("ver7") || norm.contains("toho") -> listOf("${ID_DIGIMON_PENC}__v7")
                     norm.contains("v6") || norm.contains("ver6") || norm.contains("saiyu") -> listOf("${ID_DIGIMON_PENC}__v6")
                     norm.contains("v5") || norm.contains("ver5") || norm.contains("metal") -> listOf("${ID_DIGIMON_PENC}__v5")
@@ -1623,7 +1677,7 @@ class GameRepository(private val context: Context) {
                 instanceFollowRedirects = false
                 connectTimeout = 25_000
                 readTimeout = 45_000
-                setRequestProperty("User-Agent", "Emugotchi/3.5.3 (Android)")
+                setRequestProperty("User-Agent", "Emugotchi/3.5.5 (Android)")
             }
             val code = c.responseCode
             if (code in 300..399) {
@@ -1780,7 +1834,7 @@ class GameRepository(private val context: Context) {
             var targets = matchArchiveRomFilename(file.name)
 
             // 3. Path-aware / binary-signature fallback for arbitrarily nested or renamed ROMs
-            if (targets.isEmpty() && (nameLower.endsWith(".bin") || nameLower.endsWith(".rom"))) {
+            if (targets.isEmpty() && (nameLower.endsWith(".bin") || nameLower.endsWith(".rom") || nameLower.endsWith(".tnx"))) {
                 targets = matchRomByContentAndPath(file, relPathLower)
             }
 
@@ -1896,7 +1950,7 @@ class GameRepository(private val context: Context) {
 
                 val metaJson = buildJsonObject {
                     put("app", JsonPrimitive("Emugotchi"))
-                    put("version", JsonPrimitive("3.5.3"))
+                    put("version", JsonPrimitive("3.5.5"))
                     put("exportedAtMs", JsonPrimitive(System.currentTimeMillis()))
                     put("filesCount", JsonPrimitive(count))
                 }.toString()

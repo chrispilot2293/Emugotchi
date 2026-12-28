@@ -96,6 +96,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.SettingsRemote
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.ui.input.pointer.pointerInput
 import com.brickemupy.android.data.DeviceShellOption
 import com.brickemupy.android.model.BrickGameEntry
 import com.brickemupy.android.model.LcdColorPresets
@@ -114,6 +122,8 @@ fun PlayScreen(
     onPickRomForGame: (BrickGameEntry, Boolean) -> Unit,
     onPickCustomShellSvg: () -> Unit,
     onPickVdpFile: () -> Unit,
+    onRequestCameraPermission: () -> Unit = {},
+    hasBottomFloatingNav: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -124,10 +134,18 @@ fun PlayScreen(
     var showLinkSheet by remember { mutableStateOf(false) }
     var showVdpSheet by remember { mutableStateOf(false) }
     var show4uNfcSheet by remember { mutableStateOf(false) }
+    var showUsbIrdaSheet by remember { mutableStateOf(false) }
     val pick4uNfcLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.stage4uNfcFile(uri)
+    }
+
+    val bottomToolbarLift = if (hasBottomFloatingNav) 86.dp else 12.dp
+    val canvasBottomPad = when {
+        uiCollapsed -> 10.dp
+        hasBottomFloatingNav -> 154.dp
+        else -> 80.dp
     }
 
     Box(
@@ -156,8 +174,8 @@ fun PlayScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
-                            top = if (uiCollapsed) 8.dp else 60.dp,
-                            bottom = if (uiCollapsed) 10.dp else 80.dp,
+                            top = if (uiCollapsed) 8.dp else 62.dp,
+                            bottom = canvasBottomPad,
                             start = 6.dp,
                             end = 6.dp
                         )
@@ -299,8 +317,8 @@ fun PlayScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
-                            top = if (uiCollapsed) 8.dp else 56.dp,
-                            bottom = if (uiCollapsed) 10.dp else 78.dp
+                            top = if (uiCollapsed) 8.dp else 58.dp,
+                            bottom = canvasBottomPad
                         ),
                     factory = { ctx ->
                         BrickHandheldView(ctx).apply {
@@ -341,150 +359,258 @@ fun PlayScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(horizontal = 10.dp, vertical = 8.dp)
+                .widthIn(max = 780.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-                tonalElevation = 4.dp,
-                shadowElevation = 2.dp
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Surface(
+                    shape = CircleShape,
+                    color = colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                    tonalElevation = 5.dp,
+                    shadowElevation = 3.dp
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = uiState.activeGame?.displayName ?: "Emugotchi",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val coreText = uiState.activeGame?.let { g ->
-                            val khz = if (g.clockHz >= 1_000_000) {
-                                String.format("%.1f MHz", g.clockHz / 1_000_000.0)
-                            } else {
-                                "${g.clockHz / 1000} kHz"
-                            }
-                            val runState = when {
-                                uiState.isStopped -> "Stopped"
-                                uiState.isPaused -> "Paused"
-                                uiState.linkedPeerGame != null -> "Linked"
-                                else -> "${uiState.prefs.emulationSpeed}x"
-                            }
-                            "${g.core} • $khz • $runState"
-                        } ?: "Select a handheld from Library"
-                        Text(
-                            text = coreText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        // Shell Switcher button right alongside Watch Sync & Time Sync!
-                        if (uiState.activeGame != null) {
-                            IconButton(
-                                onClick = {
-                                    viewModel.refreshShellOptionsForActiveGame()
-                                    showShellSheet = true
-                                },
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Style,
-                                    contentDescription = "Switch device shell",
-                                    tint = if (uiState.activeShellSpec.isNotBlank()) colorScheme.tertiary else colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        // Tamagotchi P's Virtual Deco Pierce (VDP) button
-                        if (uiState.activeGame?.isPsTama == true && !uiState.isStopped) {
-                            IconButton(
-                                onClick = { showVdpSheet = true },
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Extension,
-                                    contentDescription = "Virtual Deco Pierce (VDP)",
-                                    tint = if (uiState.activeVdpName != null) colorScheme.primary else colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        // Tamagotchi 4U / 4U+ NFC, BUMP & Touch Card button
-                        if (uiState.activeGame?.is4uTama == true && !uiState.isStopped) {
-                            IconButton(
-                                onClick = { show4uNfcSheet = true },
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Nfc,
-                                    contentDescription = "4U / 4U+ NFC, BUMP & Touch Card",
-                                    tint = if (uiState.active4uNfcName != null || uiState.active4uTouchSpot) {
-                                        colorScheme.primary
-                                    } else {
-                                        colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        // Dual-Device Virtual Link (IR / NFC / UART / 2-Pin) — only shown for link-capable devices
-                        if (uiState.activeGame?.supportsLinking == true && !uiState.isStopped) {
-                            IconButton(
-                                onClick = { showLinkSheet = true },
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (uiState.linkedPeerGame != null) Icons.Rounded.LinkOff else Icons.Rounded.Link,
-                                    contentDescription = "Link second emulated device",
-                                    tint = if (uiState.linkedPeerGame != null) colorScheme.tertiary else colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        if (uiState.pairedWatches.isNotEmpty()) {
-                            IconButton(
-                                onClick = { viewModel.syncActiveGameToWatch() },
-                                enabled = !uiState.isSyncingToWatch,
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Watch,
-                                    contentDescription = "Sync device & state to Wear OS watch",
-                                    tint = colorScheme.secondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        if (uiState.clockSyncSupported && !uiState.isStopped) {
-                            IconButton(
-                                onClick = { viewModel.syncClockNow() },
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Schedule,
-                                    contentDescription = "Align device clock & date with Android",
-                                    tint = colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = { viewModel.setPlayUiCollapsed(true) },
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.UnfoldLess,
-                                contentDescription = "Collapse UI into FABs",
-                                tint = colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = uiState.activeGame?.displayName ?: "Emugotchi",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            val coreText = uiState.activeGame?.let { g ->
+                                val khz = if (g.clockHz >= 1_000_000) {
+                                    String.format("%.1f MHz", g.clockHz / 1_000_000.0)
+                                } else {
+                                    "${g.clockHz / 1000} kHz"
+                                }
+                                val runState = when {
+                                    uiState.isStopped -> "Stopped"
+                                    uiState.isPaused -> "Paused"
+                                    uiState.linkedPeerGame != null -> "Linked"
+                                    uiState.usbIrdaState.connectedDevice != null && g.supportsHardwareIrda -> "USB IrDA"
+                                    else -> "${uiState.prefs.emulationSpeed}x"
+                                }
+                                "${g.core} • $khz • $runState"
+                            } ?: "Select a handheld from Library"
+                            Text(
+                                text = coreText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // Shell Switcher button right alongside Watch Sync & Time Sync!
+                            if (uiState.activeGame != null) {
+                                IconButton(
+                                    onClick = {
+                                        viewModel.refreshShellOptionsForActiveGame()
+                                        showShellSheet = true
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Style,
+                                        contentDescription = "Switch device shell",
+                                        tint = if (uiState.activeShellSpec.isNotBlank()) colorScheme.tertiary else colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            // Tamagotchi P's Virtual Deco Pierce (VDP) button
+                            if (uiState.activeGame?.isPsTama == true && !uiState.isStopped) {
+                                IconButton(
+                                    onClick = { showVdpSheet = true },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Extension,
+                                        contentDescription = "Virtual Deco Pierce (VDP)",
+                                        tint = if (uiState.activeVdpName != null) colorScheme.primary else colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            // Tamagotchi 4U / 4U+ NFC, BUMP & Touch Card button
+                            if (uiState.activeGame?.is4uTama == true && !uiState.isStopped) {
+                                IconButton(
+                                    onClick = { show4uNfcSheet = true },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Nfc,
+                                        contentDescription = "4U / 4U+ NFC, BUMP & Touch Card",
+                                        tint = if (uiState.active4uNfcName != null || uiState.active4uTouchSpot) {
+                                            colorScheme.primary
+                                        } else {
+                                            colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            // Real Hardware USB IrDA (Irdroid-USB) button for IR-capable Tamagotchis
+                            if (uiState.activeGame?.supportsHardwareIrda == true && !uiState.isStopped) {
+                                val irConnected = uiState.usbIrdaState.connectedDevice != null
+                                val irDetected = uiState.usbIrdaState.discoveredDevices.isNotEmpty()
+                                IconButton(
+                                    onClick = {
+                                        viewModel.refreshUsbIrdaDevices()
+                                        showUsbIrdaSheet = true
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SettingsRemote,
+                                        contentDescription = "USB IrDA hardware link",
+                                        tint = when {
+                                            irConnected -> colorScheme.primary
+                                            irDetected -> colorScheme.tertiary
+                                            else -> colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            // Dual-Device Virtual Link (IR / NFC / UART / 2-Pin) — only shown for link-capable devices
+                            if (uiState.activeGame?.supportsLinking == true && !uiState.isStopped) {
+                                IconButton(
+                                    onClick = { showLinkSheet = true },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (uiState.linkedPeerGame != null) Icons.Rounded.LinkOff else Icons.Rounded.Link,
+                                        contentDescription = "Link second emulated device",
+                                        tint = if (uiState.linkedPeerGame != null) colorScheme.tertiary else colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            if (uiState.pairedWatches.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { viewModel.syncActiveGameToWatch() },
+                                    enabled = !uiState.isSyncingToWatch,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Watch,
+                                        contentDescription = "Sync device & state to Wear OS watch",
+                                        tint = colorScheme.secondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            if (uiState.clockSyncSupported && !uiState.isStopped) {
+                                IconButton(
+                                    onClick = { viewModel.syncClockNow() },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Schedule,
+                                        contentDescription = "Align device clock & date with Android",
+                                        tint = colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { viewModel.setPlayUiCollapsed(true) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.UnfoldLess,
+                                    contentDescription = "Collapse UI into FABs",
+                                    tint = colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Tamagotchi Pix Camera Shutter (4th topCap button) + Live Android Camera2 quick bar
+                if (uiState.activeGame?.isPixTama == true && !uiState.isStopped && uiState.missingRomPrompt == null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val shutterPressed = "topCap" in uiState.pressedButtonIds
+                        Surface(
+                            shape = CircleShape,
+                            color = if (shutterPressed) colorScheme.primary else colorScheme.primaryContainer.copy(alpha = 0.94f),
+                            shadowElevation = 3.dp,
+                            modifier = Modifier.pointerInput(Unit) {
+                                detectTapGestures(
+                                    onPress = {
+                                        viewModel.pressPixShutter()
+                                        try {
+                                            tryAwaitRelease()
+                                        } finally {
+                                            viewModel.releasePixShutter()
+                                        }
+                                    }
+                                )
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CameraAlt,
+                                    contentDescription = "Pix Shutter Button",
+                                    tint = if (shutterPressed) colorScheme.onPrimary else colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Camera Shutter",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (shutterPressed) colorScheme.onPrimary else colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { viewModel.togglePixLiveCamera(onRequestCameraPermission) },
+                            shape = CircleShape,
+                            color = if (uiState.pixCameraLive) {
+                                colorScheme.tertiaryContainer.copy(alpha = 0.95f)
+                            } else {
+                                colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+                            },
+                            shadowElevation = 2.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (uiState.pixCameraLive) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                                    contentDescription = "Toggle Live Phone Camera",
+                                    tint = if (uiState.pixCameraLive) colorScheme.onTertiaryContainer else colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = when {
+                                        uiState.pixCameraLive -> "Live Cam ON"
+                                        uiState.pixCameraPermissionGranted -> "Live Cam"
+                                        else -> "Enable Cam"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (uiState.pixCameraLive) colorScheme.onTertiaryContainer else colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -720,7 +846,7 @@ fun PlayScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 12.dp)
+                .padding(bottom = bottomToolbarLift)
         ) {
             HorizontalFloatingToolbar(
                 expanded = true,
@@ -1164,6 +1290,103 @@ fun PlayScreen(
                                     }
                                     Icon(Icons.Rounded.Link, contentDescription = null, tint = colorScheme.primary)
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Real Hardware USB IrDA Transceiver Sheet (Irdroid-USB / USB IR Toy / MCS7780 / Serial IrDA)
+    if (showUsbIrdaSheet) {
+        val irSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val ir = uiState.usbIrdaState
+        ModalBottomSheet(
+            onDismissRequest = { showUsbIrdaSheet = false },
+            sheetState = irSheetState,
+            shape = MaterialTheme.shapes.extraLarge
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.SettingsRemote, contentDescription = null, tint = colorScheme.primary)
+                        Text("USB IrDA Hardware Link", style = MaterialTheme.typography.titleLarge)
+                    }
+                    IconButton(onClick = { viewModel.refreshUsbIrdaDevices() }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Scan USB devices")
+                    }
+                }
+                Text(
+                    text = ir.statusText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (ir.connectedDevice != null) colorScheme.primary else colorScheme.onSurfaceVariant
+                )
+                if (ir.connectedDevice != null) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = colorScheme.primaryContainer.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(ir.connectedDevice.displayName, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Firmware: ${ir.firmwareInfo ?: ir.connectedDevice.family.displayName} • TX: ${ir.txCount} • RX: ${ir.rxCount}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.disconnectUsbIrda() },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Disconnect USB IrDA")
+                    }
+                } else if (ir.discoveredDevices.isEmpty()) {
+                    Text(
+                        text = "Connect an Irdroid-USB, Dangerous Prototypes USB IR Toy, MosChip MCS7780, USB-UIRT, or Serial IrDA adapter via USB-OTG to communicate directly with physical Tamagotchi toys (V3, Uratama, +C, iD, iD L, P's, M!x, ON/Meets/Some).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    ir.discoveredDevices.forEach { dev ->
+                        Surface(
+                            onClick = { viewModel.connectUsbIrdaDevice(dev) },
+                            shape = RoundedCornerShape(20.dp),
+                            color = colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(dev.displayName, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = "${dev.family.displayName} • USB ${dev.vidPidHex}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colorScheme.primary
+                                    )
+                                }
+                                Icon(Icons.Rounded.Usb, contentDescription = null, tint = colorScheme.primary)
                             }
                         }
                     }

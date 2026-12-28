@@ -502,6 +502,9 @@ class T7ColorCore private constructor(
 
     private fun irqVector(): Int {
         var p = pendingIrq()
+        if (p == 0) {
+            return romAt(fixedBase + 0x3FFE) or (romAt(fixedBase + 0x3FFF) shl 8)
+        }
         var hi = 0
         while (p > 1) {
             p = p ushr 1
@@ -801,17 +804,10 @@ class T7ColorCore private constructor(
             }
             0x08 -> reg[0x08] = ((reg[0x08].toInt() and 0xFF) and v.inv()).toByte()
             R_CLKCTL -> {
+                reg[r] = v.toByte()
                 if (v == 0x07) {
-                    // Keep awake during active key-edge window (prevents firmware missing edges on STOP)
-                    if (keyActCycles > 0L || wakeReq != 0) {
-                        reg[r] = 0x02
-                    } else {
-                        reg[r] = v.toByte()
-                        sleeping = true
-                        batchEnd = true
-                    }
-                } else {
-                    reg[r] = v.toByte()
+                    sleeping = true
+                    batchEnd = true
                 }
             }
             R_BANK -> {

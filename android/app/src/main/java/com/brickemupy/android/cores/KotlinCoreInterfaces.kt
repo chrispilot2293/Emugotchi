@@ -93,13 +93,27 @@ interface KotlinClassicCore {
     fun onPeerIrPulse(active: Boolean, cycleHint: Long) {}
     fun onPeerIrBytes(data: ByteArray) {}
     fun onPeerPinState(pinLevel: Int) {}
+
+    /** Optional external physical USB IrDA transceiver bridge (Irdroid-USB / MCS7780 / SIR). */
+    fun setExternalIrBridge(bridge: ExternalIrBridge?) {}
+}
+
+/**
+ * Hardware bridge for real physical IR / IrDA communication via USB transceivers
+ * (Irdroid-USB / USB IR Toy, MosChip MCS7780, USB-UIRT, FTDI/CP210x/CH340 SIR adapters).
+ */
+interface ExternalIrBridge {
+    /** Called when an emulated UART-IR core transmits raw bytes (iD, iD L, P's, M!x, ON/Meets/Some). */
+    fun onEmulatedIrUartTx(bytes: ByteArray, baudRate: Int)
+    /** Called when an emulated GPIO-IR core emits a 4-byte {gapUs, markUs} envelope (Plus Color, V3, Uratama). */
+    fun onEmulatedIrEnvelopeTx(gapUs: Int, markUs: Int, carrierHz: Int = 38_000)
 }
 
 /**
  * Pure Kotlin (ART) interface for 128x128 (or custom-resolution) RGB Color handheld cores:
  *  - S1C33 (TamaEmu: Plus Color, Hexagontchi, iD, iD Melody, iD L, P's + VDP, 4U, 4U+)
- *  - GPBT03 / ARM926 (Nijiiro-Egg: Tamagotchi ON / Meets)
- *  - Sonix Cortex-M3 (Capybara: Tamagotchi Paradise)
+ *  - GPBT03 / ARM926 (Nijiiro-Egg: Tamagotchi ON / Meets / Some)
+ *  - Sonix Cortex-M3 (Capybara: Tamagotchi Paradise + MyLab)
  */
 interface KotlinColorCore {
     val panelWidth: Int get() = 128
@@ -133,6 +147,10 @@ interface KotlinColorCore {
     /** Tamagotchi Paradise rotary zoom dial delta (+1 clockwise, -1 counter-clockwise) or dial click. */
     fun setDialEvent(delta: Int, pressed: Boolean) {}
 
+    /** Tamagotchi Pix live 320x240 YUYV camera sensor feed (153,600 bytes). */
+    val isCameraActive: Boolean get() = false
+    fun updateCameraFrameYuyv(yuyv: ByteArray) {}
+
     /** Tamagotchi P's Virtual Deco Pierce (VDP) ROM attachment (null to eject). */
     fun attachVdp(vdpBytes: ByteArray?): Boolean = false
     fun hasVdpAttached(): Boolean = false
@@ -145,6 +163,7 @@ interface KotlinColorCore {
 
     /** Virtual peer-to-peer linking (TamaEmu IR / PN512 NFC BUMP, Friends BUMP, Smart Sound Link, Paradise UART). */
     fun setLinkPeer(peer: KotlinColorCore?) {}
+    fun setExternalIrBridge(bridge: ExternalIrBridge?) {}
     fun receiveIrBytes(data: ByteArray) {}
     fun receiveGpioIrBytes(data: ByteArray) {}
     fun receiveNfcPayload(data: ByteArray) {}

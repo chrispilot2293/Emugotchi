@@ -73,6 +73,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.SettingsRemote
+import androidx.compose.material.icons.rounded.Usb
 import com.brickemupy.android.model.ControlDefaults
 import com.brickemupy.android.model.ControlShape
 import com.brickemupy.android.model.HapticStrength
@@ -92,6 +97,7 @@ fun ControlsScreen(
     onRequestNotificationPermission: () -> Unit = {},
     onExportSaveBackup: () -> Unit = {},
     onImportSaveBackup: () -> Unit = {},
+    hasBottomFloatingNav: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -110,22 +116,34 @@ fun ControlsScreen(
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isUnrestrictedBackground = BackgroundRestrictionHelper.isUnrestricted(context)
+                viewModel.refreshUsbIrdaDevices()
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    LazyColumn(
+    Box(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 840.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 14.dp,
+            bottom = if (hasBottomFloatingNav) 104.dp else 24.dp
+        ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
             Column {
-                Text("Controls & Settings", style = MaterialTheme.typography.headlineMedium)
+                Text("Controls & Settings", style = MaterialTheme.typography.displaySmall)
                 Text(
-                    text = "Configure direct faceplate touch, drag-and-drop overlay buttons, haptics, and hardware gamepad / keyboard bindings.",
+                    text = "Configure direct faceplate touch, drag-and-drop overlay buttons, USB IrDA hardware, haptics, and hardware gamepad / keyboard bindings.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.onSurfaceVariant
                 )
@@ -718,6 +736,127 @@ fun ControlsScreen(
             }
         }
 
+        // Real Hardware USB IrDA Transceiver Card (Irdroid-USB / IR Toy / MCS7780 / Serial IrDA)
+        item {
+            val ir = uiState.usbIrdaState
+            Card(
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.SettingsRemote,
+                                contentDescription = null,
+                                tint = if (ir.connectedDevice != null) cs.primary else cs.secondary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("USB IrDA Hardware (Irdroid-USB)", style = MaterialTheme.typography.titleMedium)
+                        }
+                        IconButton(onClick = { viewModel.refreshUsbIrdaDevices() }) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Scan USB IR transceivers")
+                        }
+                    }
+
+                    Text(
+                        text = ir.statusText,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (ir.connectedDevice != null) cs.primary else cs.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Connect real physical Tamagotchis (Connection V3, Uratama, Plus Color / Hexagontchi, iD, iD L, P's, M!x, ON / Meets / Some) using an Irdroid-USB, USB IR Toy, MosChip MCS7780, USB-UIRT, or Serial IrDA USB-OTG dongle.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+
+                    if (ir.connectedDevice != null) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = cs.primaryContainer.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(ir.connectedDevice.displayName, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = "Driver: ${ir.connectedDevice.family.displayName} • FW: ${ir.firmwareInfo ?: "Ready"}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = cs.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "Live Telemetry — TX: ${ir.txCount} packets • RX: ${ir.rxCount} packets",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onPrimaryContainer
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.disconnectUsbIrda() },
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Disconnect USB IrDA")
+                        }
+                    } else if (ir.discoveredDevices.isNotEmpty()) {
+                        ir.discoveredDevices.forEach { dev ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = cs.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(dev.displayName, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            text = "${dev.family.displayName} • USB ${dev.vidPidHex}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.primary
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { viewModel.connectUsbIrdaDevice(dev) },
+                                        shape = CircleShape,
+                                        enabled = !ir.isConnecting,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Usb, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Connect")
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        FilledTonalButton(
+                            onClick = { viewModel.connectFirstUsbIrdaDevice() },
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Scan & Connect USB IrDA")
+                        }
+                    }
+                }
+            }
+        }
+
         // Save States Backup, ROM Pack Downloader & Setup Wizard Card
         item {
             var customPackUrl by remember(uiState.prefs.customRomPackUrl) {
@@ -817,6 +956,7 @@ fun ControlsScreen(
         }
 
         item { Spacer(Modifier.height(16.dp)) }
+    }
     }
 
     // Interactive Hardware Key / Gamepad Capture Dialog

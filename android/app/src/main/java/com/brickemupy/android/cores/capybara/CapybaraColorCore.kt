@@ -507,12 +507,25 @@ class CapybaraColorCore private constructor(
         return cpu.laisserPasserVeille(periph, PLAFOND_ATTENTE)
     }
 
+    private var attenteTeFlashRev: Long = -1L
+    private var attenteTeValid: Boolean = false
+    private val myLabCard: CapybaraMyLabSd? = if (isMyLab) {
+        val romParent = File(romPath).parentFile
+        val sdDir = romParent?.let { File(it, "mylab_sd").takeIf { d -> d.isDirectory } }
+        CapybaraMyLabSd.create(sdDir)
+    } else null
+
     private fun sauterAttenteTe(): Int {
         val attente = attenteTe ?: return 0
         val mode = attente.boucle(cpu.regs.pc)
         if (mode < 0) return 0
         val decalage = attenteTeDecalage ?: return 0
-        if (!AttenteTe.correspond(bus.flash.data, decalage)) return 0
+        val rev = bus.flash.revision
+        if (rev != attenteTeFlashRev) {
+            attenteTeFlashRev = rev
+            attenteTeValid = AttenteTe.correspond(bus.flash.data, decalage)
+        }
+        if (!attenteTeValid) return 0
         val port = periph.port1
         if ((port.direction and (1 shl GpioPort.TE_PIN)) != 0 ||
             !port.hasPeriodique || port.periodiquePin != GpioPort.TE_PIN
@@ -524,10 +537,82 @@ class CapybaraColorCore private constructor(
         return cpu.laisserPasserTe(periph, PLAFOND_ATTENTE, mask, tantQueHaut)
     }
 
+    /**
+     * Exact Kotlin port of `capybara/src/emulator/mod.rs:step_my_lab_card`:
+     * Serves MyLab bootloader & game block-device calls (`Ioctl`, `Ready`, `Read`, `Write`).
+     */
+    private fun stepMyLabCard(): Boolean {
+        val card = myLabCard ?: return false
+        if (!periph.display.myLab || !periph.xip.isEnabled()) return false
+        val pc = cpu.regs.pc
+        val base = periph.xip.base
+        val callKind: Int // 1=Ioctl, 2=Ready, 3=Read, 4=Write
+        val sig: ByteArray
+        when {
+            (base == 0x6001_1000 && pc == 0x1000_9110) || (base == 0x6011_1000 && pc == 0x1000_F348) -> {
+                callKind = 1; sig = MYLAB_SIG_IOCTL
+            }
+            base == 0x6001_1000 && pc == 0x1000_914C -> {
+                callKind = 2; sig = MYLAB_SIG_READY_A
+            }
+            base == 0x6001_1000 && pc == 0x1000_9150 -> {
+                callKind = 2; sig = MYLAB_SIG_READY_B
+            }
+            base == 0x6011_1000 && pc == 0x1000_F388 -> {
+                callKind = 2; sig = MYLAB_SIG_READY_C
+            }
+            (base == 0x6001_1000 && pc == 0x1000_9178) || (base == 0x6011_1000 && pc == 0x1000_F3B0) -> {
+                callKind = 3; sig = MYLAB_SIG_RW
+            }
+            base == 0x6001_1000 && pc == 0x1000_9194 -> {
+                callKind = 4; sig = MYLAB_SIG_RW
+            }
+            else -> return false
+        }
+        val start = periph.xip.flashOffset(pc - 0x1000_0000)
+        if (!SonixLoadTable.startsWith(bus.flash.data, start, sig)) return false
+        val lr = cpu.regs.lr
+        if ((lr and 1) == 0) return false
+        val r0 = cpu.regs.getReg(0)
+        val r1 = cpu.regs.getReg(1)
+        val r2 = cpu.regs.getReg(2)
+        val status = when (callKind) {
+            1 -> {
+                if (r0 == 1) {
+                    val off = r1 - MemoryMap.SRAM_BASE
+                    if (off >= 0 && off + 8 <= bus.sram.data.size) {
+                        val sc = card.sectorCount().toLong() and 0xFFFF_FFFFL
+                        for (i in 0 until 8) {
+                            bus.sram.data[off + i] = ((sc ushr (i * 8)) and 0xFFL).toByte()
+                        }
+                        0
+                    } else 255
+                } else 255
+            }
+            2 -> 0
+            3 -> {
+                val off = r0 - MemoryMap.SRAM_BASE
+                val len = r2 * 512
+                if (off >= 0 && len > 0 && off + len <= bus.sram.data.size && card.read(r1, bus.sram.data, off, len)) {
+                    0
+                } else 255
+            }
+            else -> 255 // read-only card
+        }
+        cpu.regs.setReg(0, status)
+        cpu.regs.pc = lr and -2
+        cpu.finishExecution(12, periph)
+        return true
+    }
+
     private fun runChunk(): Int {
         actualiserAttenteTe()
         val pb = bus.pixBoard
         val te = attenteTe
+        val w0 = te?.teteTantQueHaut ?: -1
+        val w1 = te?.teteTantQueBas0 ?: -1
+        val w2 = te?.teteTantQueBas1 ?: -1
+        val canFastBatch = (pb == null) && (myLabCard == null)
         var executed = 0
         while (executed < INSTRUCTIONS_PER_CHUNK) {
             if (periph.snsys.reveilDemande && reveilMateriel()) {
@@ -551,6 +636,27 @@ class CapybaraColorCore private constructor(
                     executed += 16
                     continue
                 }
+            }
+            if (canFastBatch && !cpu.nvic.resetRequested && !cpu.isHalted) {
+                val batchRes = cpu.executerDAffilee(
+                    bus = bus,
+                    periph = periph,
+                    budget = INSTRUCTIONS_PER_CHUNK - executed,
+                    watch0 = w0,
+                    watch1 = w1,
+                    watch2 = w2
+                )
+                if (batchRes > 0) {
+                    executed += batchRes
+                    continue
+                } else if (batchRes < 0) {
+                    isRunning = false
+                    return batchRes
+                }
+            }
+            if (myLabCard != null && stepMyLabCard()) {
+                executed++
+                continue
             }
             if (pb != null && (cpu.cycles and 0x3FFL) < 8L) {
                 pb.tick(cpu.cycles)
@@ -762,6 +868,30 @@ class CapybaraColorCore private constructor(
             0x18.toByte(), 0xB1.toByte(), 0xFF.toByte(), 0xE7.toByte()
         )
         private val MY_LAB_EXCLUDE = "PXMLABP1".toByteArray(Charsets.US_ASCII)
+        private val MYLAB_SIG_IOCTL = byteArrayOf(
+            0x80.toByte(), 0xB5.toByte(), 0x84.toByte(), 0xB0.toByte(),
+            0x03.toByte(), 0x90.toByte(), 0x02.toByte(), 0x91.toByte(),
+            0x03.toByte(), 0x98.toByte(), 0x01.toByte(), 0x28.toByte()
+        )
+        private val MYLAB_SIG_READY_A = byteArrayOf(
+            0x00.toByte(), 0x20.toByte(), 0x70.toByte(), 0x47.toByte(),
+            0x80.toByte(), 0xB5.toByte(), 0x82.toByte(), 0xB0.toByte()
+        )
+        private val MYLAB_SIG_READY_B = byteArrayOf(
+            0x80.toByte(), 0xB5.toByte(), 0x82.toByte(), 0xB0.toByte(),
+            0x03.toByte(), 0xF0.toByte(), 0x94.toByte(), 0xFF.toByte(),
+            0x20.toByte(), 0xB9.toByte()
+        )
+        private val MYLAB_SIG_READY_C = byteArrayOf(
+            0x80.toByte(), 0xB5.toByte(), 0x82.toByte(), 0xB0.toByte(),
+            0x0E.toByte(), 0xF0.toByte(), 0x38.toByte(), 0xFC.toByte(),
+            0x20.toByte(), 0xB9.toByte()
+        )
+        private val MYLAB_SIG_RW = byteArrayOf(
+            0x80.toByte(), 0xB5.toByte(), 0x84.toByte(), 0xB0.toByte(),
+            0x03.toByte(), 0x90.toByte(), 0x02.toByte(), 0x91.toByte(),
+            0x01.toByte(), 0x92.toByte()
+        )
 
         fun create(
             romPath: String,

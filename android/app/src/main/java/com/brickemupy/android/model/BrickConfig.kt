@@ -111,6 +111,13 @@ data class BrickGameEntry(
     val isParadiseTama: Boolean
         get() = core.equals("SONIX_CM3", ignoreCase = true)
 
+    val isParadiseMyLab: Boolean
+        get() = isParadiseTama && (
+            resolvedColorKeyLower == "paradise-mylab" ||
+                resolvedColorKeyLower == "mylab" ||
+                fileName.contains("MyLab", ignoreCase = true)
+            )
+
     private val resolvedColorKeyLower: String
         get() = (colorDeviceKeyOverride
             ?: rawConfigJson?.get("tamaemu_device")?.toString()?.trim('"')
@@ -123,7 +130,7 @@ data class BrickGameEntry(
      */
     val linkProtocolKey: String?
         get() = when {
-            // M!x and ON/Meets share IR UART protocol so ON/Meets <-> ON/Meets, M!x <-> M!x, and ON/Meets <-> M!x all link
+            // M!x and ON/Meets/Some share IR UART protocol so ON/Meets/Some <-> ON/Meets/Some, M!x <-> M!x, and ON/Meets/Some <-> M!x all link
             core.equals("GPBT03", ignoreCase = true) -> "IR_MIX_MEETS"
             core.equals("S1C33", ignoreCase = true) && resolvedColorKeyLower == "mix" -> "IR_MIX_MEETS"
             // 4U / 4U+ link ONLY with each other via PN512 NFC
@@ -157,7 +164,7 @@ data class BrickGameEntry(
             core.equals("T7_6502", ignoreCase = true) && (resolvedColorKeyLower == "friends" || fileName.contains("Friends", ignoreCase = true)) -> "NFC_FRIENDS"
             // Tamagotchi Smart links via acoustic sound modem
             core.equals("UNSP_SMART", ignoreCase = true) -> "SOUND_SMART"
-            // Tamagotchi Paradise links via UART
+            // Tamagotchi Paradise & Paradise MyLab link via UART
             core.equals("SONIX_CM3", ignoreCase = true) -> "SONIX_CM3"
             // Digimon Color & Digimon Pendulum Color link via 2-pin contact protocol
             core.equals("GPCE4_DMC", ignoreCase = true) || core.equals("GPCE4_PENC", ignoreCase = true) -> "DMC_COLOR"
@@ -184,8 +191,8 @@ data class BrickGameEntry(
      *  - iD L <-> +C, iD, iD L, P's only
      *  - P's <-> P's, iD L only
      *  - 4U / 4U+ <-> 4U / 4U+ only (NFC)
-     *  - M!x / ON / Meets <-> M!x / ON / Meets (IR)
-     *  - Friends <-> Friends, Smart <-> Smart, Paradise <-> Paradise, Digimon <-> Digimon
+     *  - M!x / ON / Meets / Some <-> M!x / ON / Meets / Some (IR)
+     *  - Friends <-> Friends, Smart <-> Smart, Paradise <-> Paradise/MyLab, Digimon <-> Digimon
      */
     fun canLinkWith(other: BrickGameEntry): Boolean {
         val a = linkProtocolKey ?: return false
@@ -202,6 +209,15 @@ data class BrickGameEntry(
 
     val supportsLinking: Boolean
         get() = linkProtocolKey != null
+
+    /** True for infrared-equipped handhelds that can communicate with physical toys via USB IrDA / Irdroid-USB. */
+    val supportsHardwareIrda: Boolean
+        get() = when (linkProtocolKey) {
+            "SPLB32_V3", "SPLB32_URATAMA",
+            "S1C33_PLUS_COLOR", "S1C33_ID", "S1C33_IDL", "S1C33_PS",
+            "IR_MIX_MEETS" -> true
+            else -> false
+        }
 }
 
 object GameNameFormatter {
@@ -237,7 +253,8 @@ object GameNameFormatter {
         "tamagotchion" to (127 to "Nov 2018 • Color"),
         "tamagotchipix" to (128 to "Jul 2021 • Color"),
         "tamagotchismart" to (129 to "Nov 2021 • Color"),
-        "tamagotchiparadise" to (130 to "Jul 2025 • Color")
+        "tamagotchiparadise" to (130 to "Jul 2025 • Color"),
+        "tamagotchiparadisemylab" to (131 to "2025 • Color")
     )
 
     private val prettyTitles: Map<String, String> = mapOf(
@@ -260,10 +277,11 @@ object GameNameFormatter {
         "tamagotchi4u" to "Tamagotchi 4U",
         "tamagotchi4uplus" to "Tamagotchi 4U+",
         "tamagotchimix" to "Tamagotchi M!x",
-        "tamagotchion" to "Tamagotchi ON / Meets",
+        "tamagotchion" to "Tamagotchi ON / Meets / Some",
         "tamagotchipix" to "Tamagotchi Pix",
         "tamagotchismart" to "Tamagotchi Smart",
-        "tamagotchiparadise" to "Tamagotchi Paradise"
+        "tamagotchiparadise" to "Tamagotchi Paradise",
+        "tamagotchiparadisemylab" to "Tamagotchi Paradise MyLab"
     )
 
     private val digimonReleaseSchedule: Map<String, Pair<Int, String>> = mapOf(

@@ -327,9 +327,43 @@ class TamaColorSession {
         }
     }
 
+    fun updateCameraFrameYuyv(yuyv: ByteArray) {
+        activeCore.get()?.updateCameraFrameYuyv(yuyv)
+    }
+
+    fun isCameraActive(): Boolean = activeCore.get()?.isCameraActive == true
+
+    fun setExternalIrBridge(bridge: com.brickemupy.android.cores.ExternalIrBridge?) {
+        synchronized(coreLock) {
+            activeCore.get()?.setExternalIrBridge(bridge)
+        }
+    }
+
+    fun deliverExternalIrUartBytes(data: ByteArray) {
+        activeCore.get()?.receiveIrBytes(data)
+    }
+
+    fun deliverExternalIrEnvelope(gapUs: Int, markUs: Int) {
+        val g = gapUs.coerceIn(0, 0xFFFF)
+        val m = markUs.coerceIn(0, 0xFFFF)
+        val pkt = byteArrayOf(
+            (g and 0xFF).toByte(),
+            ((g ushr 8) and 0xFF).toByte(),
+            (m and 0xFF).toByte(),
+            ((m ushr 8) and 0xFF).toByte()
+        )
+        activeCore.get()?.receiveGpioIrBytes(pkt)
+    }
+
     fun pressButton(buttonId: String) {
         val lower = buttonId.lowercase()
         when {
+            lower == "topcap" || lower == "btnshutter" || lower == "shutter" -> {
+                buttonMask.getAndUpdate { it or 8 }
+                synchronized(coreLock) {
+                    activeCore.get()?.setDialEvent(0, true)
+                }
+            }
             lower.contains("nfc") || lower.contains("touch") || lower.contains("shake") -> {
                 synchronized(coreLock) {
                     activeCore.get()?.setNfcTouch(true)
@@ -361,6 +395,12 @@ class TamaColorSession {
     fun releaseButton(buttonId: String) {
         val lower = buttonId.lowercase()
         when {
+            lower == "topcap" || lower == "btnshutter" || lower == "shutter" -> {
+                buttonMask.getAndUpdate { it and 8.inv() }
+                synchronized(coreLock) {
+                    activeCore.get()?.setDialEvent(0, false)
+                }
+            }
             lower.contains("nfc") || lower.contains("touch") || lower.contains("shake") -> {
                 synchronized(coreLock) {
                     activeCore.get()?.setNfcTouch(false)
@@ -389,6 +429,7 @@ class TamaColorSession {
     }
 
     private fun mapButtonBit(lower: String): Int = when {
+        lower == "topcap" || lower == "btnshutter" || lower == "shutter" -> 8
         lower == "btnhome" || lower == "home" -> 1
         lower == "btna" || lower == "a" || lower.contains("left") || lower.contains("top") -> 1
         lower == "btnb" || lower == "b" || lower.contains("center") || lower.contains("middle") -> 2

@@ -1452,14 +1452,31 @@ class NijiiroColorCore private constructor(
 
     @Volatile
     private var linkPeer: KotlinColorCore? = null
+    @Volatile
+    private var externalIrBridge: com.brickemupy.android.cores.ExternalIrBridge? = null
+
+    private fun updateIrCallback() {
+        val hasTarget = (linkPeer != null) || (externalIrBridge != null)
+        machine.sys.irLinkActive = hasTarget
+        machine.sys.onIrTxByte = if (hasTarget) { b ->
+            val arr = byteArrayOf(b)
+            linkPeer?.receiveIrBytes(arr)
+            externalIrBridge?.onEmulatedIrUartTx(arr, 115_200)
+        } else null
+    }
 
     override fun setLinkPeer(peer: KotlinColorCore?) {
         linkPeer = peer
-        machine.sys.irLinkActive = peer != null
-        machine.sys.onIrTxByte = if (peer != null) { b ->
-            linkPeer?.receiveIrBytes(byteArrayOf(b))
-        } else null
-        if (peer == null) {
+        updateIrCallback()
+        if (peer == null && externalIrBridge == null) {
+            machine.sys.clearIrFifo()
+        }
+    }
+
+    override fun setExternalIrBridge(bridge: com.brickemupy.android.cores.ExternalIrBridge?) {
+        externalIrBridge = bridge
+        updateIrCallback()
+        if (bridge == null && linkPeer == null) {
             machine.sys.clearIrFifo()
         }
     }

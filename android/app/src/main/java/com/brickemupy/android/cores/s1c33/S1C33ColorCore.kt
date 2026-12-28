@@ -95,7 +95,8 @@ class S1C33ColorCore private constructor(
 
     override val supportsLockstepSlices: Boolean = true
     override val needsFineLockstepSlices: Boolean
-        get() = state.dev.irGpio || state.dev.supportsGpioIr && (
+        get() = (state.dev.nfcPn512 && state.linkPeer != null) ||
+            state.dev.irGpio || state.dev.supportsGpioIr && (
             state.irgTxBurst != 0 || state.irgRxHave != 0 || state.irgRxMarking != 0 ||
                 state.link.irgRxPending() || (state.emuSecs - state.irActiveAt) < 1.5
             )
@@ -286,9 +287,10 @@ class S1C33ColorCore private constructor(
         if (state.dev.nfcPn512) {
             val peer = state.linkPeer
             if (peer != null) {
-                // Linked 4U <-> 4U+ BUMP: wake both PN512 field detectors cleanly without fighting local tag
+                // Linked 4U <-> 4U+ BUMP: assert mutual PN512 RF field edges cleanly without fighting local tag
+                state.pn512.onPeerFieldChanged(on)
+                peer.receiveNfcPayload(byteArrayOf(0xFE.toByte(), if (on) 1 else 0))
                 if (on) {
-                    periph.nfcFieldEdge()
                     peer.receiveNfcPayload(byteArrayOf(0xFF.toByte(), 0x42, 0x55, 0x4D, 0x50))
                 }
             } else if (on && !state.tn4u.cardArmed && !state.tn4u.peerArmed && state.nfcVPeer == null) {
@@ -312,10 +314,15 @@ class S1C33ColorCore private constructor(
         state.linkPeer = peer
         if (peer == null) {
             state.link.reset()
+            state.pn512.peerRfOn = false
         } else if (state.dev.nfcPn512) {
             // Wake PN512 field detector when two 4U / 4U+ devices pair in dual-device link mode
-            periph.nfcFieldEdge()
+            state.pn512.onPeerFieldChanged(true)
         }
+    }
+
+    override fun setExternalIrBridge(bridge: com.brickemupy.android.cores.ExternalIrBridge?) {
+        periph.externalIrBridge = bridge
     }
 
     override fun receiveIrBytes(data: ByteArray) {
@@ -332,7 +339,8 @@ class S1C33ColorCore private constructor(
         if (data.contentEquals(S1C33Tn4u.CMD_BUMP)) {
             val peer = state.linkPeer
             if (peer != null) {
-                periph.nfcFieldEdge()
+                state.pn512.onPeerFieldChanged(true)
+                peer.receiveNfcPayload(byteArrayOf(0xFE.toByte(), 1))
                 peer.receiveNfcPayload(byteArrayOf(0xFF.toByte(), 0x42, 0x55, 0x4D, 0x50))
             } else {
                 state.tn4u.requestBump()
@@ -355,9 +363,14 @@ class S1C33ColorCore private constructor(
             state.pn512.probeSet(false)
             return
         }
+        // Peer PN512 RF carrier state notification (0xFE + 0/1)
+        if (data.size == 2 && data[0] == 0xFE.toByte()) {
+            state.pn512.onPeerFieldChanged(data[1].toInt() != 0)
+            return
+        }
         // Virtual BUMP field-wake signal from linked peer 4U / 4U+
         if (data.size == 5 && data[0] == 0xFF.toByte() && data[1] == 0x42.toByte() && data[2] == 0x55.toByte()) {
-            periph.nfcFieldEdge()
+            state.pn512.onPeerFieldChanged(true)
             return
         }
         // TamaNest TC01 Touch Card binary -> stage ISO 14443-4 / APDU card target

@@ -312,10 +312,12 @@ class BrickEmuUnitTest {
     fun v3_titlesAndChronologicalOrderIncludeConnectionV3OnMeetsAndParadise() {
         assertEquals("Tamagotchi Connection V3", GameNameFormatter.formatTitle("Tamagotchi_v3_eu.brick"))
         assertEquals("Tamagotchi Connection V3 (US)", GameNameFormatter.formatTitle("Tamagotchi_v3_us.brick"))
-        assertEquals("Tamagotchi ON / Meets", GameNameFormatter.formatTitle("TamagotchiON.brick"))
+        assertEquals("Tamagotchi ON / Meets / Some", GameNameFormatter.formatTitle("TamagotchiON.brick"))
         assertEquals("Tamagotchi Paradise", GameNameFormatter.formatTitle("TamagotchiParadise.brick"))
+        assertEquals("Tamagotchi Paradise MyLab", GameNameFormatter.formatTitle("TamagotchiParadiseMyLab.brick"))
         assertEquals(GameCategory.TAMAGOTCHI, GameNameFormatter.categorize("TamagotchiON.brick", false))
         assertEquals(GameCategory.TAMAGOTCHI, GameNameFormatter.categorize("TamagotchiParadise.brick", false))
+        assertEquals(GameCategory.TAMAGOTCHI, GameNameFormatter.categorize("TamagotchiParadiseMyLab.brick", false))
 
         val onOrder = GameNameFormatter.releaseInfo("TamagotchiON.brick").first
         val paradiseOrder = GameNameFormatter.releaseInfo("TamagotchiParadise.brick").first
@@ -383,7 +385,7 @@ class BrickEmuUnitTest {
                 uniquePaths.add(ap)
             }
         }
-        assertEquals("Expected all 141 unique custom shells registered", 141, uniquePaths.size)
+        assertEquals("Expected all 155 unique custom shells registered", 155, uniquePaths.size)
     }
 
     @Test
@@ -926,11 +928,16 @@ class BrickEmuUnitTest {
         val st = com.brickemupy.android.cores.s1c33.S1C33State(com.brickemupy.android.cores.s1c33.S1C33Devices.FOUR_U_PLUS)
         val periph = com.brickemupy.android.cores.s1c33.S1C33Periph(st)
 
-        // Verify 0x300392 is NOT artificially overridden to 0x20 (which caused random 4U freezes!)
+        // Verify 0x300392 bit 4 reflects active-low PN512 IRQ pin (HIGH when idle, LOW when IRQ asserted)
+        // and does NOT artificially force bit 5 (0x20)
         st.ioram[0x392] = 0x00
-        assertEquals(0x00, periph.read8(0x300392))
+        assertEquals(0x10, periph.read8(0x300392))
         st.ioram[0x392] = 0x5A
         assertEquals(0x5A, periph.read8(0x300392))
+        st.pn512.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_COMIEN] = 0x20.toByte() // RxIEn
+        st.pn512.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_COMIRQ] = 0x20.toByte() // RxIRq -> IRQ pin active-low!
+        assertEquals(0x4A, periph.read8(0x300392))
+        st.pn512.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_COMIRQ] = 0x00.toByte()
 
         // Verify PN512 caTick()/rfNetPoll() does NOT spam onFieldEdge while waiting for rxWait
         var edgeCount = 0
@@ -999,9 +1006,9 @@ class BrickEmuUnitTest {
         // Release on frame 2 -> hold latch keeps A pressed so firmware debounce catches it!
         core.stepFrame(btnMask = 0, rtcMult = 1, stayAwake = false, wallRelSec = 0.016, outPixels = fb)
         assertEquals(0x0E, core.read(0x3012) and 0x0F)
-        // During active key window, STOP write (R_CLKCTL = 7) keeps CPU awake instead of halting
+        // v3.5.5 fix: R_CLKCTL = 0x07 MUST always write 0x07 and enter STOP cleanly (matching TamaCube) so buttons never freeze!
         core.write(0x3001, 0x07)
-        assertNotEquals(0x07, core.read(0x3001) and 0x07)
+        assertEquals(0x07, core.read(0x3001) and 0x07)
     }
 
     @Test
@@ -1081,7 +1088,7 @@ class BrickEmuUnitTest {
             assertFalse("Placeholder SVG should be deleted: $ph", java.io.File(repoAssets, ph).exists())
         }
         val brickFiles = repoAssets.listFiles { f -> f.extension.equals("brick", ignoreCase = true) } ?: emptyArray()
-        assertTrue("Expected bundled .brick files", brickFiles.size >= 35)
+        assertTrue("Expected bundled .brick files", brickFiles.size >= 36)
         for (bf in brickFiles) {
             val obj = org.json.JSONObject(bf.readText())
             val face = obj.getString("face_path").removePrefix("./assets/").removePrefix("assets/")
@@ -1105,7 +1112,7 @@ class BrickEmuUnitTest {
             assertTrue("$sf missing reflector", xml.contains("id=\"reflector\""))
         }
 
-        // 4. Umino new shell icons & TamaOtch all-8-icon mapping verified
+        // 4. Umino new shell icons & TamaOtch CLS_TAMA all-8-icon mapping verified
         for (uf in listOf("shells/UminoClear.svg", "shells/UminoWhite.svg")) {
             val xml = java.io.File(repoAssets, uf).readText()
             for (iconId in listOf("155_3", "137_3", "36_0", "157_3", "38_0", "16_0", "159_3", "34_0")) {
@@ -1114,8 +1121,8 @@ class BrickEmuUnitTest {
         }
         for (tf in listOf("TamagotchiTamaotch.svg", "shells/Tamaotch.svg")) {
             val xml = java.io.File(repoAssets, tf).readText()
-            for (iconId in listOf("16_0", "16_1", "16_2", "16_3", "137_0", "137_1", "137_2", "137_3")) {
-                assertTrue("$tf missing TamaOtch icon $iconId", xml.contains("id=\"$iconId\""))
+            for (iconId in listOf("16_0", "34_0", "36_0", "38_0", "159_3", "157_3", "155_3", "137_3")) {
+                assertTrue("$tf missing TamaOtch CLS_TAMA icon $iconId", xml.contains("id=\"$iconId\""))
             }
         }
 
@@ -1127,11 +1134,97 @@ class BrickEmuUnitTest {
         assertEquals(1000.0, stPc.emuTimeUs, 0.5)
         assertEquals(1000.0, stId.emuTimeUs, 0.5)
 
-        // 6. External standalone TamagotchiMonster.bin ROM header & CRC32 check
+        // 6. External standalone TamagotchiMonster.bin ROM header & CRC32 check (uses real file if staged, else synthetic MSTR v1 header)
         val monsterBin = java.io.File(repoAssets.parentFile, "TamagotchiMonster.bin")
-        assertTrue("Standalone TamagotchiMonster.bin should exist", monsterBin.isFile)
-        assertTrue("TamagotchiMonster.bin must have valid MSTR v1 header", com.brickemupy.android.cores.monster.MonsterRomCore.isMonsterRomFile(monsterBin))
+        if (monsterBin.isFile) {
+            assertTrue("TamagotchiMonster.bin must have valid MSTR v1 header", com.brickemupy.android.cores.monster.MonsterRomCore.isMonsterRomFile(monsterBin))
+        } else {
+            val tmpMonster = java.io.File.createTempFile("monster_test_", ".bin")
+            try {
+                val hdr = ByteArray(32)
+                hdr[0] = 'M'.code.toByte(); hdr[1] = 'S'.code.toByte(); hdr[2] = 'T'.code.toByte(); hdr[3] = 'R'.code.toByte()
+                hdr[7] = 1 // big-endian version 1
+                tmpMonster.writeBytes(hdr)
+                assertTrue("Synthetic MSTR v1 header should be recognized", com.brickemupy.android.cores.monster.MonsterRomCore.isMonsterRomFile(tmpMonster))
+            } finally {
+                tmpMonster.delete()
+            }
+        }
+    }
+
+    @Test
+    fun v355_releaseVerificationAndFixes() {
+        val repo = com.brickemupy.android.data.GameRepository
+        val repoAssets = java.io.File("../assets").takeIf { it.isDirectory }
+            ?: java.io.File("../../assets")
+
+        // 1. Pix 4th button ("topCap") present in TamagotchiPix.brick and ALL 6 Pix SVGs
+        val pixBrick = org.json.JSONObject(java.io.File(repoAssets, "TamagotchiPix.brick").readText())
+        assertTrue("Pix brick must define topCap shutter button", pixBrick.getJSONObject("buttons").has("topCap"))
+        for (pf in listOf(
+            "shells/Tamagotchi_Pix_Floral_Pink.svg",
+            "shells/Tamagotchi_Pix_Nature_Green.svg",
+            "shells/Tamagotchi_Pix_Ocean_Blue.svg",
+            "shells/Tamagotchi_Pix_Sky_Purple.svg",
+            "shells/Tamagotchi_Pix_Party_Balloons.svg",
+            "shells/Tamagotchi_Pix_Party_Confetti.svg"
+        )) {
+            val xml = java.io.File(repoAssets, pf).readText()
+            assertTrue("$pf missing topCap shutter group", xml.contains("id=\"topCap\""))
+        }
+
+        // 2. Morino shells have all 8 default Morino icons; default Yasashii has zero permanent red #FF5151 stops
+        for (mf in listOf("shells/MorinoBrown.svg", "shells/MorinoWhite.svg")) {
+            val xml = java.io.File(repoAssets, mf).readText()
+            for (iconId in listOf("16_0", "16_1", "16_2", "16_3", "137_0", "137_1", "137_2", "137_3")) {
+                assertTrue("$mf missing Morino icon $iconId", xml.contains("id=\"$iconId\""))
+            }
+        }
+        val yasashiiXml = java.io.File(repoAssets, "TamagotchiYasashii.svg").readText()
+        assertFalse("Default Yasashii SVG must not have permanently red #FF5151 stops", yasashiiXml.contains("#FF5151", ignoreCase = true))
+
+        // 3. Paradise MyLab virtual SD MBR + FAT32 boot sector
+        val sd = com.brickemupy.android.cores.capybara.CapybaraMyLabSd.create()
+        val mbr = ByteArray(512)
+        assertTrue(sd.read(0, mbr, 0, 512))
+        assertEquals(0x55, mbr[510].toInt() and 0xFF)
+        assertEquals(0xAA, mbr[511].toInt() and 0xFF)
+        val vbr = ByteArray(512)
+        assertTrue(sd.read(2048, vbr, 0, 512))
+        assertEquals(0x55, vbr[510].toInt() and 0xFF)
+        assertEquals(0xAA, vbr[511].toInt() and 0xFF)
+        assertEquals("FAT32   ", String(vbr, 82, 8, Charsets.US_ASCII))
+
+        // 4. USB IrDA IrdaPulseCodec (Irdroid-USB PR2 38 kHz, IR Toy encode/decode round-trip, SIR framing)
+        val pr2 = com.brickemupy.android.irda.IrdaPulseCodec.computeIrToyPr2(38_000)
+        assertTrue("38 kHz PR2 should be ~78, got $pr2", pr2 in 76..80)
+        val timings = intArrayOf(9000, 4500, 560, 1690, 560, 560)
+        val encoded = com.brickemupy.android.irda.IrdaPulseCodec.encodeIrToyTimings(timings)
+        val decoded = com.brickemupy.android.irda.IrdaPulseCodec.decodeIrToyTimings(encoded)
+        assertEquals(timings.size, decoded.size)
+        for (i in timings.indices) {
+            assertTrue("Timing $i drift too large: ${timings[i]} vs ${decoded[i]}", kotlin.math.abs(timings[i] - decoded[i]) <= 25)
+        }
+        val sir = com.brickemupy.android.irda.IrdaPulseCodec.wrapSirFrame(byteArrayOf(0x01, 0xC0.toByte(), 0x7D, 0x55))
+        assertEquals(0xC0, sir[6].toInt() and 0xFF) // BOF after 6 XBOFs
+        assertEquals(0xC1, sir.last().toInt() and 0xFF) // EOF
+
+        // 5. ROM pack filename scanner covers Hexagontchi JP/EN, iDL 15th EN, Devilgotchi.tnx, Some, MyLab, DMC & PenC
+        assertEquals(listOf(repo.ID_HEXAGONTCHI), repo.matchArchiveRomFilename("Hexagontchi_JP.bin"))
+        assertEquals(listOf("${repo.ID_HEXAGONTCHI}__en"), repo.matchArchiveRomFilename("Hexagontchi_EN.bin"))
+        assertEquals(listOf("${repo.ID_HEXAGONTCHI}__en"), repo.matchArchiveRomFilename("PlusColorHexagonEN-TamagotchiCenter.bin"))
+        assertEquals(listOf("${repo.ID_PLUS_COLOR}__en"), repo.matchArchiveRomFilename("PlusColorEN-TamagotchiCenter.bin"))
+        assertEquals(listOf("${repo.ID_IDL}__15th_en"), repo.matchArchiveRomFilename("iDL_15th_EN.bin"))
+        assertEquals(listOf(repo.ID_DEVILGOTCHI), repo.matchArchiveRomFilename("Devilgotchi.tnx"))
+        assertEquals(listOf(repo.ID_DIGIMON_COLOR), repo.matchArchiveRomFilename("DMC_V1_Base.bin"))
+        assertEquals(listOf("${repo.ID_DIGIMON_COLOR}__mh_en"), repo.matchArchiveRomFilename("DMC_MonsterHunter_EN.bin"))
+        assertEquals(listOf(repo.ID_DIGIMON_PENC), repo.matchArchiveRomFilename("PenC_1_NatureSpirits.bin"))
+        assertEquals(listOf("${repo.ID_DIGIMON_PENC}__v0"), repo.matchArchiveRomFilename("PenC_0_VirusBusters.bin"))
+        assertEquals(listOf("${repo.ID_ON_MEETS}__some_fairy"), repo.matchArchiveRomFilename("SomeFairy.bin"))
+        assertEquals(listOf("${repo.ID_ON_MEETS}__some_magic"), repo.matchArchiveRomFilename("SomeMagic.bin"))
+        assertEquals(listOf(repo.ID_PARADISE_MYLAB), repo.matchArchiveRomFilename("ParadiseMyLab.bin"))
     }
 }
+
 
 

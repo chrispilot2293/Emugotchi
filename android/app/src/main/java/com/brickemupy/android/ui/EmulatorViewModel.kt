@@ -31,7 +31,12 @@ import com.brickemupy.android.model.HapticStrength
 import com.brickemupy.android.model.LcdStyleConfig
 import com.brickemupy.android.renderer.BrickHandheldView
 import com.brickemupy.android.renderer.BrickSvgScene
+import android.hardware.usb.UsbDevice
+import com.brickemupy.android.irda.UsbIrdaDeviceInfo
+import com.brickemupy.android.irda.UsbIrdaManager
+import com.brickemupy.android.irda.UsbIrdaState
 import com.brickemupy.android.util.PhoneAttentionNotifier
+import com.brickemupy.android.util.PixCameraFeedController
 import com.brickemupy.android.wearsync.PairedWatchInfo
 import com.brickemupy.android.wearsync.PhoneWearMirrorHub
 import com.brickemupy.android.wearsync.PhoneWearMirrorService
@@ -93,6 +98,10 @@ data class EmulatorUiState(
     val active4uTouchSpot: Boolean = false,
     val linkedPeerGame: BrickGameEntry? = null,
     val linkedPeerScene: BrickSvgScene? = null,
+    val pixCameraLive: Boolean = false,
+    val pixCameraPermissionGranted: Boolean = false,
+    val pixCameraStatus: String? = null,
+    val usbIrdaState: UsbIrdaState = UsbIrdaState(),
     val prefsLoaded: Boolean = false,
     val romPackDownloadInProgress: Boolean = false,
     val romPackDownloadPercent: Int = 0,
@@ -124,6 +133,37 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     private val _uiState = MutableStateFlow(EmulatorUiState())
     val uiState: StateFlow<EmulatorUiState> = _uiState.asStateFlow()
 
+    private val pixCameraController = PixCameraFeedController(
+        context = appContext,
+        onYuyvFrame = { yuyv ->
+            if (isColorSessionActive) {
+                colorSession.updateCameraFrameYuyv(yuyv)
+            }
+        },
+        onStatusChanged = { live, msg ->
+            _uiState.update { it.copy(pixCameraLive = live, pixCameraStatus = msg) }
+        }
+    )
+
+    private val usbIrdaManager = UsbIrdaManager(
+        context = appContext,
+        onStateChanged = { st ->
+            _uiState.update { it.copy(usbIrdaState = st) }
+        },
+        onHardwareIrUartRx = { bytes ->
+            if (isColorSessionActive) {
+                colorSession.deliverExternalIrUartBytes(bytes)
+            } else {
+                bridge.deliverExternalIrBytes(bytes)
+            }
+        },
+        onHardwareIrEnvelopeRx = { gapUs, markUs ->
+            if (isColorSessionActive) {
+                colorSession.deliverExternalIrEnvelope(gapUs, markUs)
+            }
+        }
+    )
+
     private val attentionDetector = AttentionCallDetector { reason ->
         val active = _uiState.value.activeGame ?: return@AttentionCallDetector
         if (_uiState.value.prefs.attentionCallNotifications) {
@@ -148,6 +188,10 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     @Volatile
     private var lastColorWearPushMs: Long = 0L
     @Volatile
+    private var lastPixCamCheckMs: Long = 0L
+    @Volatile
+    private var pixCameraAutoEnabled: Boolean = true
+    @Volatile
     private var latestVramBytes: ByteArray? = null
     private var pendingWidgetLaunchGameId: String? = null
 
@@ -166,6 +210,13 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     init {
         audioEngine.start()
+        usbIrdaManager.register()
+        _uiState.update {
+            it.copy(
+                pixCameraPermissionGranted = pixCameraController.hasCameraPermission(),
+                usbIrdaState = usbIrdaManager.currentState
+            )
+        }
 
         viewModelScope.launch {
             settingsStore.stateFlow.collect { prefs ->
@@ -392,6 +443,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
                 // Automatically save & completely kill any linked peer + currently running ROM before launching the new one!
                 withContext(Dispatchers.IO) {
+                    pixCameraController.stop()
                     PhoneWearMirrorService.stopMirror(appContext)
                     stopLinkedPeerInternal()
                     if (prevGame != null && !wasStopped) {
@@ -476,6 +528,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                                     colorSession.attachVdp(vdpByteList[idx])
                                 }
                                 colorSession.setSpeed(prefs.emulationSpeed)
+                                colorSession.setExternalIrBridge(usbIrdaManager)
                             }
                             started // All Color Tamagotchis (S1C33, ON/Meets, Paradise) have hardware RTC!
                         } else {
@@ -487,6 +540,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                                 initialStateBytes = savedState
                             )
                             bridge.setSpeed(prefs.emulationSpeed)
+                            bridge.setExternalIrBridge(usbIrdaManager)
                             supported
                         }
                     }
@@ -544,6 +598,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             sessionMutex.withLock {
                 val active = _uiState.value.activeGame
                 withContext(Dispatchers.IO) {
+                    pixCameraController.stop()
                     stopLinkedPeerInternal()
                     if (active != null) {
                         exportCurrentStateBytes()?.let { repository.saveStateBytes(active.id, it) }
@@ -584,12 +639,24 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         override fun onFrame(pixelsArgb: IntArray, width: Int, height: Int) {
             handheldViewRef?.get()?.updateColorFrame(pixelsArgb, width, height)
             PhoneWearMirrorHub.notifyColorFrameForObservers(gameId, pixelsArgb, width, height)
+            val now = android.os.SystemClock.uptimeMillis()
             if (PhoneWearMirrorHub.hasAnyWearConsumers()) {
-                val now = android.os.SystemClock.uptimeMillis()
                 if (now - lastColorWearPushMs >= 95L) {
                     lastColorWearPushMs = now
                     val jpg = TamaColorSession.encodeFrameJpeg(pixelsArgb, quality = 70, width = width, height = height)
                     PhoneWearMirrorHub.broadcastColorFrame(appContext, jpg, gameId = gameId)
+                }
+            }
+            if (now - lastPixCamCheckMs >= 250L) {
+                lastPixCamCheckMs = now
+                val active = _uiState.value.activeGame
+                if (active != null && active.isPixTama && pixCameraAutoEnabled) {
+                    val camWanted = colorSession.isCameraActive()
+                    if (camWanted && !pixCameraController.isRunning && pixCameraController.hasCameraPermission()) {
+                        pixCameraController.start()
+                    } else if (!camWanted && pixCameraController.isRunning) {
+                        pixCameraController.stop()
+                    }
                 }
             }
         }
@@ -715,6 +782,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onActivityPaused() {
+        pixCameraController.stop()
         val state = _uiState.value
         val active = state.activeGame
         val haltedByUser = state.isPaused || state.isStopped
@@ -810,6 +878,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 if (isPeerColorSessionActive) peerColorSession.resume() else peerBridge.resume()
             }
         }
+        _uiState.update { it.copy(pixCameraPermissionGranted = pixCameraController.hasCameraPermission()) }
+        usbIrdaManager.refreshDevices()
         refreshPairedWatches()
     }
 
@@ -1865,8 +1935,103 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     fun readSvgPreviewXml(spec: String): String? =
         repository.readSvgPreviewXml(spec)
 
+    // --- Tamagotchi Pix Camera Shutter & Live Android Camera2 Feed ---
+    fun pressPixShutter() {
+        pressButton("topCap")
+    }
+
+    fun releasePixShutter() {
+        releaseButton("topCap")
+    }
+
+    fun onCameraPermissionResult(granted: Boolean) {
+        _uiState.update {
+            it.copy(
+                pixCameraPermissionGranted = granted,
+                statusMessage = if (granted) {
+                    "Live camera enabled for Tamagotchi Pix"
+                } else {
+                    "Camera permission denied — Pix will use built-in color feed"
+                }
+            )
+        }
+        if (granted) {
+            pixCameraAutoEnabled = true
+            val active = _uiState.value.activeGame
+            if (active != null && active.isPixTama && isColorSessionActive && colorSession.isCameraActive()) {
+                pixCameraController.start()
+            }
+        }
+    }
+
+    fun togglePixLiveCamera(requestPermission: () -> Unit) {
+        if (!pixCameraController.hasCameraHardware()) {
+            _uiState.update { it.copy(statusMessage = "No camera hardware detected on this device") }
+            return
+        }
+        if (!pixCameraController.hasCameraPermission()) {
+            requestPermission()
+            return
+        }
+        if (pixCameraController.isRunning) {
+            pixCameraAutoEnabled = false
+            pixCameraController.stop()
+            _uiState.update { it.copy(statusMessage = "Pix live camera paused (using built-in feed)") }
+        } else {
+            pixCameraAutoEnabled = true
+            val started = pixCameraController.start()
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (started) {
+                        "Live Android camera streaming to Tamagotchi Pix"
+                    } else {
+                        "Could not open Android camera"
+                    }
+                )
+            }
+        }
+    }
+
+    // --- Real Hardware USB IrDA Transceiver (Irdroid-USB / IR Toy / MCS7780 / Serial IrDA) ---
+    fun refreshUsbIrdaDevices() {
+        usbIrdaManager.refreshDevices()
+    }
+
+    fun connectUsbIrdaDevice(info: UsbIrdaDeviceInfo) {
+        usbIrdaManager.connectOrRequestPermission(info)
+    }
+
+    fun connectFirstUsbIrdaDevice() {
+        val list = usbIrdaManager.refreshDevices()
+        val first = list.firstOrNull()
+        if (first != null) {
+            usbIrdaManager.connectOrRequestPermission(first)
+        } else {
+            _uiState.update {
+                it.copy(statusMessage = "Plug in an Irdroid-USB, USB IR Toy, MCS7780, or Serial IrDA adapter via USB-OTG")
+            }
+        }
+    }
+
+    fun disconnectUsbIrda() {
+        usbIrdaManager.disconnect()
+        _uiState.update { it.copy(statusMessage = "Disconnected USB IrDA transceiver") }
+    }
+
+    fun handleUsbDeviceAttachedIntent(device: UsbDevice?) {
+        usbIrdaManager.refreshDevices()
+        if (device != null && UsbIrdaManager.classifyDevice(device) != null) {
+            val info = usbIrdaManager.currentState.discoveredDevices.firstOrNull { it.deviceId == device.deviceId }
+            if (info != null && !usbIrdaManager.isConnected) {
+                usbIrdaManager.connectOrRequestPermission(info)
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        pixCameraController.stop()
+        usbIrdaManager.unregister()
         PhoneWearMirrorHub.setMainAppForeground(false)
         PhoneWearMirrorHub.setKeepAliveEngineActive(false)
         PhoneWearMirrorHub.registerForegroundInputHandler(null)

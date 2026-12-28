@@ -53,6 +53,8 @@ class S1C33Periph(private val s: S1C33State) {
     private val irLast = irBase + 7
 
     private var inTick = false
+    @Volatile
+    var externalIrBridge: com.brickemupy.android.cores.ExternalIrBridge? = null
 
     init {
         s.pn512.onFieldEdge = { nfcFieldEdge() }
@@ -277,13 +279,19 @@ class S1C33Periph(private val s: S1C33State) {
             s.pn512.hostByte(byte)
         } else {
             val peer = s.linkPeer
-            if (peer != null) {
+            val extIr = externalIrBridge
+            if (peer != null || extIr != null) {
                 val mclk = s.activeMclkHz()
                 val byteCyc = irByteCycles()
                 val byteUs = byteCyc.toDouble() * 1_000_000.0 / mclk
                 s.link.txByteUs = byteUs.toInt()
                 s.link.bytesTx++
-                peer.receiveIrBytes(byteArrayOf(byte.toByte()))
+                val arr = byteArrayOf(byte.toByte())
+                peer?.receiveIrBytes(arr)
+                if (extIr != null) {
+                    val baud = if (byteUs > 0.0) (10_000_000.0 / byteUs).toInt().coerceIn(1200, 115_200) else 19_200
+                    extIr.onEmulatedIrUartTx(arr, baud)
+                }
                 // If an iD/iDL sends a high-rate UART burst train in TMGC+C mode, mirror its optical
                 // envelope into irgTxBurst using normalized real-time microseconds so a linked
                 // Plus Color (20.0 MHz) demodulator sees exact pulse/gap durations.
@@ -535,6 +543,13 @@ class S1C33Periph(private val s: S1C33State) {
                 st and 0x02.inv()
             }
             return st and 0xFF
+        }
+        if (s.dev.nfcPn512 && a == 0x300392) {
+            val v = iob(a)
+            val pn = s.pn512
+            val irqActive = ((pn.reg[S1C33Pn512.R_DIVIRQ].toInt() and pn.reg[S1C33Pn512.R_DIVIEN].toInt() and 0x03) != 0) ||
+                ((pn.reg[S1C33Pn512.R_COMIRQ].toInt() and pn.reg[S1C33Pn512.R_COMIEN].toInt() and 0x7F) != 0)
+            return ((v and 0x10.inv()) or (if (irqActive) 0 else 0x10)) and 0xFF
         }
         return iob(a)
     }
@@ -941,6 +956,7 @@ class S1C33Periph(private val s: S1C33State) {
             s.link.bytesTx += 4L
             peer.receiveGpioIrBytes(pkt)
         }
+        externalIrBridge?.onEmulatedIrEnvelopeTx(gapUs, markUs, 38_000)
     }
 
     private fun irgTick() {

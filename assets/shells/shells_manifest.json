@@ -620,6 +620,71 @@
       "id": "ONWonderGardenTurquoise",
       "name": "Wonder Garden Turquoise",
       "assetPath": "shells/Tamagotchi_ON_WonderGardenTurquoise.svg"
+    },
+    {
+      "id": "Tamagotchi_Meets_Magical_Pink",
+      "name": "Meets Magical Pink",
+      "assetPath": "shells/Tamagotchi_Meets_Magical_Pink.svg"
+    },
+    {
+      "id": "Tamagotchi_Meets_Fairy_Yellow",
+      "name": "Meets Fairy Yellow",
+      "assetPath": "shells/Tamagotchi_Meets_Fairy_Yellow.svg"
+    },
+    {
+      "id": "Tamagotchi_Meets_Pastel_White",
+      "name": "Meets Pastel White",
+      "assetPath": "shells/Tamagotchi_Meets_Pastel_White.svg"
+    },
+    {
+      "id": "Tamagotchi_Meets_Pastel_Purple",
+      "name": "Meets Pastel Purple",
+      "assetPath": "shells/Tamagotchi_Meets_Pastel_Purple.svg"
+    },
+    {
+      "id": "Tamagotchi_Meets_Fantasy_Purple",
+      "name": "Meets Fantasy Purple",
+      "assetPath": "shells/Tamagotchi_Meets_Fantasy_Purple.svg"
+    },
+    {
+      "id": "Tamagotchi_Meets_Fantasy_Blue",
+      "name": "Meets Fantasy Blue",
+      "assetPath": "shells/Tamagotchi_Meets_Fantasy_Blue.svg"
+    },
+    {
+      "id": "Tamagotchi_Meets_Sweets_White",
+      "name": "Meets Sweets White",
+      "assetPath": "shells/Tamagotchi_Meets_Sweets_White.svg"
+    },
+    {
+      "id": "Tamagotchi_Meets_Sweets_Yellow",
+      "name": "Meets Sweets Yellow",
+      "assetPath": "shells/Tamagotchi_Meets_Sweets_Yellow.svg"
+    },
+    {
+      "id": "Tamagotchi_Meets_Sweets_Pink",
+      "name": "Meets Sweets Pink",
+      "assetPath": "shells/Tamagotchi_Meets_Sweets_Pink.svg"
+    },
+    {
+      "id": "Tamagotchi_Some_Magic_White",
+      "name": "Some Magic White",
+      "assetPath": "shells/Tamagotchi_Some_Magic_White.svg"
+    },
+    {
+      "id": "Tamagotchi_Some_Magic_Purple",
+      "name": "Some Magic Purple",
+      "assetPath": "shells/Tamagotchi_Some_Magic_Purple.svg"
+    },
+    {
+      "id": "Tamagotchi_Some_Fairy_Pink",
+      "name": "Some Fairy Pink",
+      "assetPath": "shells/Tamagotchi_Some_Fairy_Pink.svg"
+    },
+    {
+      "id": "Tamagotchi_Some_Fairy_Blue",
+      "name": "Some Fairy Blue",
+      "assetPath": "shells/Tamagotchi_Some_Fairy_Blue.svg"
     }
   ],
   "c0300001-c3a0-4c01-b001-000000000001": [
@@ -657,6 +722,11 @@
       "id": "ParadiseBlueWater",
       "name": "Blue Water",
       "assetPath": "shells/ParadiseBlueWater.svg"
+    },
+    {
+      "id": "Tamagotchi_Paradise_MyLab_White",
+      "name": "MyLab White",
+      "assetPath": "shells/Tamagotchi_Paradise_MyLab_White.svg"
     }
   ],
   "c0000003-dev1-4a03-9003-000000000003": [
@@ -945,6 +1015,13 @@
       "id": "m!x20thRoyalWhite",
       "name": "20th Royal White",
       "assetPath": "shells/m!x20thRoyalWhite.svg"
+    }
+  ],
+  "c0300003-c3a0-4c03-b003-000000000003": [
+    {
+      "id": "Tamagotchi_Paradise_MyLab_White",
+      "name": "MyLab White",
+      "assetPath": "shells/Tamagotchi_Paradise_MyLab_White.svg"
     }
   ]
 }

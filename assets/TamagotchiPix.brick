@@ -9,6 +9,11 @@
         "tamaemu_device": "pix"
     },
     "buttons": {
+        "topCap": {
+            "hot_keys": [
+                87
+            ]
+        },
         "btnA": {
             "hot_keys": [
                 65

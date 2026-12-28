@@ -1,6 +1,11 @@
 package com.brickemupy.android
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
@@ -8,28 +13,62 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.brickemupy.android.model.BrickGameEntry
 import com.brickemupy.android.ui.AppDestination
@@ -137,15 +176,34 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Camera permission launcher for Tamagotchi Pix live device camera feed
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onCameraPermissionResult(granted)
+    }
+
     private fun requestNotificationPermissionIfNeeded() {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
                 this,
-                android.Manifest.permission.POST_NOTIFICATIONS
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
-                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+    }
+
+    private fun requestCameraPermissionIfNeeded() {
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            viewModel.onCameraPermissionResult(true)
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
@@ -186,7 +244,8 @@ class MainActivity : ComponentActivity() {
                             startActivity(Intent.createChooser(shareIntent, "Install / Send Wear OS Companion APK"))
                         }
                     },
-                    onRequestNotificationPermission = { requestNotificationPermissionIfNeeded() }
+                    onRequestNotificationPermission = { requestNotificationPermissionIfNeeded() },
+                    onRequestCameraPermission = { requestCameraPermissionIfNeeded() }
                 )
             }
         }
@@ -206,6 +265,15 @@ class MainActivity : ComponentActivity() {
             intent.data?.let { uri ->
                 viewModel.onImportSystemDocument(uri)
             }
+        }
+        if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            val usbDev: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            }
+            viewModel.handleUsbDeviceAttachedIntent(usbDev)
         }
     }
 
@@ -229,6 +297,18 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private data class NavDestSpec(
+    val destination: AppDestination,
+    val icon: ImageVector
+)
+
+private val ExpressiveNavDestinations = listOf(
+    NavDestSpec(AppDestination.PLAY, Icons.Rounded.SportsEsports),
+    NavDestSpec(AppDestination.LIBRARY, Icons.Rounded.Apps),
+    NavDestSpec(AppDestination.COLORS, Icons.Rounded.Palette),
+    NavDestSpec(AppDestination.CONTROLS, Icons.Rounded.Tune)
+)
+
 @Composable
 private fun BrickEmuRootScaffold(
     viewModel: EmulatorViewModel,
@@ -240,7 +320,8 @@ private fun BrickEmuRootScaffold(
     onExportSaveBackup: () -> Unit,
     onImportSaveBackup: () -> Unit,
     onShareWearApk: () -> Unit,
-    onRequestNotificationPermission: () -> Unit
+    onRequestNotificationPermission: () -> Unit,
+    onRequestCameraPermission: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -254,97 +335,337 @@ private fun BrickEmuRootScaffold(
     }
 
     val showOnboarding = uiState.prefsLoaded && !uiState.prefs.onboardingCompleted
-    val hideBottomNav = uiState.isEditingOverlay ||
+    val hideNav = uiState.isEditingOverlay ||
         (uiState.destination == AppDestination.PLAY && uiState.prefs.playUiCollapsed)
 
-    androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
-        if (showOnboarding) {
-            OnboardingScreen(
-                uiState = uiState,
-                viewModel = viewModel,
-                onOpenFolderPicker = onOpenFolderPicker,
-                onRequestNotificationPermission = onRequestNotificationPermission
-            )
-        } else {
-            Scaffold(
-                modifier = Modifier.fillMaxSize(),
-                bottomBar = {
-                    if (!hideBottomNav) {
-                        NavigationBar {
-                            NavigationBarItem(
-                                selected = uiState.destination == AppDestination.PLAY,
-                                onClick = { viewModel.navigateTo(AppDestination.PLAY) },
-                                icon = { Icon(Icons.Rounded.SportsEsports, contentDescription = null) },
-                                label = { Text(AppDestination.PLAY.label) }
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            // Android 17 adaptive large-screen / foldable / desktop-windowing breakpoint
+            val useSideRail = maxWidth >= 600.dp
+
+            if (showOnboarding) {
+                OnboardingScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onOpenFolderPicker = onOpenFolderPicker,
+                    onRequestNotificationPermission = onRequestNotificationPermission
+                )
+            } else if (useSideRail) {
+                // Expanded / Foldable / Tablet layout: floating M3 Expressive vertical pill rail on the left
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                ) {
+                    AnimatedVisibility(visible = !hideNav) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(start = 12.dp, top = 16.dp, bottom = 16.dp, end = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ExpressiveFloatingPillNavRail(
+                                current = uiState.destination,
+                                onSelect = { viewModel.navigateTo(it) }
                             )
-                            NavigationBarItem(
-                                selected = uiState.destination == AppDestination.LIBRARY,
-                                onClick = { viewModel.navigateTo(AppDestination.LIBRARY) },
-                                icon = { Icon(Icons.Rounded.Apps, contentDescription = null) },
-                                label = { Text(AppDestination.LIBRARY.label) }
-                            )
-                            NavigationBarItem(
-                                selected = uiState.destination == AppDestination.COLORS,
-                                onClick = { viewModel.navigateTo(AppDestination.COLORS) },
-                                icon = { Icon(Icons.Rounded.Palette, contentDescription = null) },
-                                label = { Text(AppDestination.COLORS.label) }
-                            )
-                            NavigationBarItem(
-                                selected = uiState.destination == AppDestination.CONTROLS,
-                                onClick = { viewModel.navigateTo(AppDestination.CONTROLS) },
-                                icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
-                                label = { Text(AppDestination.CONTROLS.label) }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        Crossfade(
+                            targetState = uiState.destination,
+                            modifier = Modifier.fillMaxSize(),
+                            label = "navCrossfadeExpanded"
+                        ) { dest ->
+                            DestinationContent(
+                                dest = dest,
+                                uiState = uiState,
+                                viewModel = viewModel,
+                                isExpandedScreen = true,
+                                onOpenDocumentPicker = onOpenDocumentPicker,
+                                onOpenFolderPicker = onOpenFolderPicker,
+                                onPickRomForGame = onPickRomForGame,
+                                onPickCustomShellSvg = onPickCustomShellSvg,
+                                onPickVdpFile = onPickVdpFile,
+                                onExportSaveBackup = onExportSaveBackup,
+                                onImportSaveBackup = onImportSaveBackup,
+                                onShareWearApk = onShareWearApk,
+                                onRequestNotificationPermission = onRequestNotificationPermission,
+                                onRequestCameraPermission = onRequestCameraPermission
                             )
                         }
                     }
                 }
-            ) { innerPadding ->
-                Crossfade(
-                    targetState = uiState.destination,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding),
-                    label = "navCrossfade"
-                ) { dest ->
-                    when (dest) {
-                        AppDestination.PLAY -> PlayScreen(
+            } else {
+                // Compact phone layout: edge-to-edge canvas with Google M3 Expressive Floating Pill Bottom Nav Bar
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Crossfade(
+                        targetState = uiState.destination,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding(),
+                        label = "navCrossfadeCompact"
+                    ) { dest ->
+                        DestinationContent(
+                            dest = dest,
                             uiState = uiState,
                             viewModel = viewModel,
-                            onPickRomForGame = onPickRomForGame,
-                            onPickCustomShellSvg = onPickCustomShellSvg,
-                            onPickVdpFile = onPickVdpFile
-                        )
-                        AppDestination.LIBRARY -> LibraryScreen(
-                            uiState = uiState,
-                            viewModel = viewModel,
+                            isExpandedScreen = false,
                             onOpenDocumentPicker = onOpenDocumentPicker,
                             onOpenFolderPicker = onOpenFolderPicker,
-                            onPickRomForGame = onPickRomForGame
-                        )
-                        AppDestination.COLORS -> LcdColorsScreen(
-                            uiState = uiState,
-                            viewModel = viewModel
-                        )
-                        AppDestination.CONTROLS -> ControlsScreen(
-                            uiState = uiState,
-                            viewModel = viewModel,
+                            onPickRomForGame = onPickRomForGame,
+                            onPickCustomShellSvg = onPickCustomShellSvg,
+                            onPickVdpFile = onPickVdpFile,
+                            onExportSaveBackup = onExportSaveBackup,
+                            onImportSaveBackup = onImportSaveBackup,
                             onShareWearApk = onShareWearApk,
                             onRequestNotificationPermission = onRequestNotificationPermission,
-                            onExportSaveBackup = onExportSaveBackup,
-                            onImportSaveBackup = onImportSaveBackup
+                            onRequestCameraPermission = onRequestCameraPermission
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = !hideNav,
+                        enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                        exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(horizontal = 18.dp, vertical = 10.dp)
+                    ) {
+                        ExpressiveFloatingPillBottomBar(
+                            current = uiState.destination,
+                            onSelect = { viewModel.navigateTo(it) }
                         )
                     }
                 }
             }
-        }
 
-        // Top-anchored SnackbarHost so Clock Sync & status toasts never cover bottom emulator controls!
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-                .align(androidx.compose.ui.Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 6.dp)
+            // Top-anchored SnackbarHost so Clock Sync & status toasts never cover bottom emulator controls!
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DestinationContent(
+    dest: AppDestination,
+    uiState: com.brickemupy.android.ui.EmulatorUiState,
+    viewModel: EmulatorViewModel,
+    isExpandedScreen: Boolean,
+    onOpenDocumentPicker: () -> Unit,
+    onOpenFolderPicker: () -> Unit,
+    onPickRomForGame: (BrickGameEntry, Boolean) -> Unit,
+    onPickCustomShellSvg: () -> Unit,
+    onPickVdpFile: () -> Unit,
+    onExportSaveBackup: () -> Unit,
+    onImportSaveBackup: () -> Unit,
+    onShareWearApk: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onRequestCameraPermission: () -> Unit
+) {
+    when (dest) {
+        AppDestination.PLAY -> PlayScreen(
+            uiState = uiState,
+            viewModel = viewModel,
+            onPickRomForGame = onPickRomForGame,
+            onPickCustomShellSvg = onPickCustomShellSvg,
+            onPickVdpFile = onPickVdpFile,
+            onRequestCameraPermission = onRequestCameraPermission,
+            hasBottomFloatingNav = !isExpandedScreen
         )
+        AppDestination.LIBRARY -> LibraryScreen(
+            uiState = uiState,
+            viewModel = viewModel,
+            onOpenDocumentPicker = onOpenDocumentPicker,
+            onOpenFolderPicker = onOpenFolderPicker,
+            onPickRomForGame = onPickRomForGame,
+            hasBottomFloatingNav = !isExpandedScreen
+        )
+        AppDestination.COLORS -> LcdColorsScreen(
+            uiState = uiState,
+            viewModel = viewModel,
+            modifier = Modifier.padding(bottom = if (isExpandedScreen) 0.dp else 88.dp)
+        )
+        AppDestination.CONTROLS -> ControlsScreen(
+            uiState = uiState,
+            viewModel = viewModel,
+            onShareWearApk = onShareWearApk,
+            onRequestNotificationPermission = onRequestNotificationPermission,
+            onExportSaveBackup = onExportSaveBackup,
+            onImportSaveBackup = onImportSaveBackup,
+            hasBottomFloatingNav = !isExpandedScreen
+        )
+    }
+}
+
+/**
+ * Material 3 Expressive Floating Pill Bottom Navigation Bar inspired by Google's M3 Expressive
+ * concept design: sleek floating capsule with an expressive pill highlight behind the active icon.
+ */
+@Composable
+private fun ExpressiveFloatingPillBottomBar(
+    current: AppDestination,
+    onSelect: (AppDestination) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = CircleShape,
+        color = cs.surfaceContainerHigh.copy(alpha = 0.96f),
+        tonalElevation = 8.dp,
+        shadowElevation = 10.dp,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.28f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 420.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ExpressiveNavDestinations.forEach { spec ->
+                val selected = current == spec.destination
+                val pillWidth by animateDpAsState(
+                    targetValue = if (selected) 58.dp else 40.dp,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "pillWidth"
+                )
+                val pillColor by animateColorAsState(
+                    targetValue = if (selected) cs.primaryContainer else Color.Transparent,
+                    label = "pillColor"
+                )
+                val iconTint by animateColorAsState(
+                    targetValue = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                    label = "iconTint"
+                )
+                val labelColor by animateColorAsState(
+                    targetValue = if (selected) cs.onSurface else cs.onSurfaceVariant,
+                    label = "labelColor"
+                )
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelect(spec.destination) }
+                        )
+                        .padding(vertical = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(pillWidth)
+                            .height(30.dp)
+                            .clip(CircleShape)
+                            .background(pillColor),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = spec.icon,
+                            contentDescription = spec.destination.label,
+                            tint = iconTint,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = spec.destination.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = labelColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Android 17 Foldable / Tablet M3 Expressive Vertical Floating Pill Navigation Rail.
+ */
+@Composable
+private fun ExpressiveFloatingPillNavRail(
+    current: AppDestination,
+    onSelect: (AppDestination) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(36.dp),
+        color = cs.surfaceContainerHigh.copy(alpha = 0.96f),
+        tonalElevation = 8.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.28f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            ExpressiveNavDestinations.forEach { spec ->
+                val selected = current == spec.destination
+                val pillColor by animateColorAsState(
+                    targetValue = if (selected) cs.primaryContainer else Color.Transparent,
+                    label = "railPillColor"
+                )
+                val iconTint by animateColorAsState(
+                    targetValue = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                    label = "railIconTint"
+                )
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable { onSelect(spec.destination) }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 52.dp, height = 34.dp)
+                            .clip(CircleShape)
+                            .background(pillColor),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = spec.icon,
+                            contentDescription = spec.destination.label,
+                            tint = iconTint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = spec.destination.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (selected) cs.onSurface else cs.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
     }
 }

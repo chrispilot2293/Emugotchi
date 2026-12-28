@@ -280,6 +280,9 @@ class S1C33Pn512(private val s: S1C33State) {
         }
     }
 
+    /** External RF field detected from a linked 4U / 4U+ peer's PN512 TxControl carrier. */
+    var peerRfOn: Boolean = false
+
     /** Raises a PN512 passive RF-field edge interrupt (edge = 2 RF-ON, 1 RF-OFF) per TamaNest tn4u. */
     fun fieldIrq(edge: Int) {
         reg[R_DIVIRQ] = ((reg[R_DIVIRQ].toInt() and 0xFF) or edge).toByte()
@@ -288,12 +291,22 @@ class S1C33Pn512(private val s: S1C33State) {
         }
     }
 
+    /** Called when a linked 4U/4U+ peer turns its PN512 RF carrier ON or OFF. */
+    fun onPeerFieldChanged(on: Boolean) {
+        val changed = (peerRfOn != on)
+        peerRfOn = on
+        val edge = if (on) 0x02 else 0x01
+        reg[R_DIVIRQ] = ((reg[R_DIVIRQ].toInt() and 0xFF) or edge).toByte()
+        if (changed || on) {
+            onFieldEdge?.invoke()
+        }
+    }
+
     private fun rfNetPoll() {
         if (s.nfcVPeer != null) return
         if (!s.link.hasNfcFrame()) return
-        // Drop stale frames that missed the live RF receive window so they cannot desync the handshake;
-        // do NOT fire onFieldEdge here on every 256-cycle tick (that caused an infinite IRQ storm freeze!).
-        s.link.dropExpiredNfcFrames(maxAgeMs = 12L)
+        // Allow up to 250 ms across lockstepped dual-4U frames so live NFC-DEP/FeliCa handshakes never expire mid-frame
+        s.link.dropExpiredNfcFrames(maxAgeMs = 250L)
         if (!s.link.hasNfcFrame()) return
         if (rxWait == 0 || fifoN != 0 || airR < airN) return
         val len = s.link.dequeueNfcFrame(netRxScratch, netRxCrcScratch)
@@ -318,6 +331,10 @@ class S1C33Pn512(private val s: S1C33State) {
 
     fun rfDeliverEx(frame: ByteArray, len: Int, addCrc: Boolean) {
         if (prng == 0) powerOn()
+        if (s.linkPeer != null) {
+            peerRfOn = true
+            reg[R_DIVIRQ] = ((reg[R_DIVIRQ].toInt() and 0xFF) or 0x02).toByte()
+        }
         onFieldEdge?.invoke()
         if (rxWait == 0 || fifoN != 0 || airR < airN || len > S1C33Consts.PN512_AIR_N) {
             rfDropped++
@@ -342,9 +359,19 @@ class S1C33Pn512(private val s: S1C33State) {
             while (airR < airN) fifoPush(air[airR++].toInt() and 0xFF)
         }
         if (airR >= airN) {
-            reg[R_COMIRQ] = ((reg[R_COMIRQ].toInt() and 0xFF) or IRQ_RX).toByte()
-            rxDoneAt = s.cycles
+            completeRxIrq()
         }
+    }
+
+    private fun completeRxIrq() {
+        val curCmd = reg[R_COMMAND].toInt() and 0x0F
+        var irq = IRQ_RX
+        if (curCmd == CMD_RECEIVE || curCmd == CMD_AUTOCOLL) {
+            irq = irq or IRQ_IDLE
+            reg[R_COMMAND] = ((reg[R_COMMAND].toInt() and 0x30) or CMD_IDLE).toByte()
+        }
+        reg[R_COMIRQ] = ((reg[R_COMIRQ].toInt() and 0xFF) or irq).toByte()
+        rxDoneAt = s.cycles
     }
 
     // ---- Command & Register Interface ----
@@ -393,13 +420,22 @@ class S1C33Pn512(private val s: S1C33State) {
             }
             CMD_RECEIVE, CMD_AUTOCOLL -> {
                 rxWait = 1
+                reg[R_COMMAND] = (modeBits or cmd).toByte()
+                rfNetPoll()
+                return
             }
             CMD_TRANSCEIVE -> {
-                if (((reg[R_TXCONTROL].toInt() and 0xFF) and 0x03) == 0) rxWait = 1
+                if (((reg[R_TXCONTROL].toInt() and 0xFF) and 0x03) == 0) {
+                    rxWait = 1
+                    reg[R_COMMAND] = (modeBits or cmd).toByte()
+                    rfNetPoll()
+                    return
+                }
             }
             CMD_MFAUTHENT -> {}
             CMD_SOFTRESET -> {
                 reset()
+                peerRfOn = false
                 s.tn4u.resetRadioLink()
                 s.tn4u.resetPeerLink()
                 return
@@ -439,12 +475,21 @@ class S1C33Pn512(private val s: S1C33State) {
                 }
                 reg[a] = (v and 0x1F).toByte()
             }
+            R_TXCONTROL -> {
+                val prevOn = ((reg[a].toInt() and 0x03) != 0)
+                reg[a] = v.toByte()
+                val nowOn = ((v and 0x03) != 0)
+                if (prevOn != nowOn) {
+                    s.linkPeer?.receiveNfcPayload(byteArrayOf(0xFE.toByte(), if (nowOn) 1 else 0))
+                }
+            }
             R_BITFRAME -> {
                 reg[a] = (v and 0x7F).toByte()
                 if ((v and 0x80) != 0 && (reg[R_COMMAND].toInt() and 0x0F) == CMD_TRANSCEIVE) {
                     if (((reg[R_TXCONTROL].toInt() and 0xFF) and 0x03) != 0) {
                         rfSend()
                         rxWait = 1
+                        rfNetPoll()
                     } else {
                         val mhz = s.activeMclkHz()
                         pendN = fifoN
@@ -456,6 +501,7 @@ class S1C33Pn512(private val s: S1C33State) {
                             pendAt = s.cycles + (mhz * 1e-6 * (1000.0 + 300.0 * (prngByte() and 7))).toLong()
                         }
                         rxWait = 1
+                        rfNetPoll()
                     }
                 }
             }
@@ -471,14 +517,17 @@ class S1C33Pn512(private val s: S1C33State) {
             R_FIFOLEVEL -> fifoN and 0xFF
             R_STATUS1 -> {
                 val crcZero = ((reg[R_CRCMSB].toInt() and 0xFF) == 0 && (reg[R_CRCLSB].toInt() and 0xFF) == 0)
-                0x20 or (if (crcZero) 0x40 else 0) or (if (s.tn4u.fieldOn) 0x84 else 0)
+                val rfField = s.tn4u.fieldOn || peerRfOn
+                val irqAct = ((reg[R_DIVIRQ].toInt() and reg[R_DIVIEN].toInt() and 0x7F) != 0) ||
+                    ((reg[R_COMIRQ].toInt() and reg[R_COMIEN].toInt() and 0x7F) != 0)
+                0x20 or (if (crcZero) 0x40 else 0) or (if (rfField) 0x04 else 0) or (if (irqAct || rfField) 0x10 else 0) or (if (s.tn4u.fieldOn) 0x80 else 0)
             }
             R_STATUS2 -> {
                 if (s.tn4u.cardArmed && s.tn4u.cardPps && fifoN > 0) {
                     0x01
                 } else {
                     val cmd = reg[R_COMMAND].toInt() and 0x0F
-                    if (cmd == CMD_TRANSCEIVE || cmd == CMD_RECEIVE) 0x05 else 0x00
+                    if (cmd == CMD_TRANSCEIVE || cmd == CMD_RECEIVE || cmd == CMD_AUTOCOLL) 0x05 else 0x00
                 }
             }
             else -> reg[a].toInt() and 0xFF
@@ -535,8 +584,7 @@ class S1C33Pn512(private val s: S1C33State) {
                 airAt += byteCyc
             }
             if (airR >= airN) {
-                reg[R_COMIRQ] = ((reg[R_COMIRQ].toInt() and 0xFF) or IRQ_RX).toByte()
-                rxDoneAt = s.cycles
+                completeRxIrq()
             }
         }
         if (pendN == 0 || s.cycles < pendAt) return

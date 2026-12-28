@@ -132,7 +132,39 @@ class MonsterRomCore private constructor(
     private var lastPcm: ShortArray? = null
     private var lastSaveHash: Int = 0
 
+    // Cached reflective accessors to guard early button presses on existing TamagotchiMonster.bin ROMs
+    // during egg hatching / non-interactive attention cutscenes (prevents interrupting audio or disrupting init).
+    private val fLoopMode = runCatching {
+        cartridge.javaClass.getDeclaredField("loopMode").apply { isAccessible = true }
+    }.getOrNull()
+    private val fFgFlags = runCatching {
+        cartridge.javaClass.getDeclaredField("fgFlags").apply { isAccessible = true }
+    }.getOrNull()
+    private val fValues = runCatching {
+        cartridge.javaClass.getDeclaredField("values").apply { isAccessible = true }
+    }.getOrNull()
+    private var bootGuardFrames: Int = 0
+
+    private fun shouldAcceptButtonInput(): Boolean {
+        val valuesArr = runCatching { fValues?.get(cartridge) as? IntArray }.getOrNull()
+        val loopMode = runCatching { fLoopMode?.getInt(cartridge) }.getOrNull()
+        val fgFlags = runCatching { fFgFlags?.getInt(cartridge) }.getOrNull() ?: 0
+        if (valuesArr != null && valuesArr.size > 35) {
+            // values[34] == 0 while egg is unhatched / birth script has not completed.
+            if (valuesArr[34] == 0 && valuesArr[35] == 0) {
+                return false
+            }
+            // During non-interactive VM cutscenes (loopMode == 4 and no interactive foreground prompt bits 0x0B),
+            // suppress stray presses so hatching/attention MIDI tracks and state init complete cleanly.
+            if (loopMode == 4 && (fgFlags and 0x0B) == 0) {
+                return false
+            }
+        }
+        return bootGuardFrames <= 0
+    }
+
     override fun reset() {
+        bootGuardFrames = 30
         val nowMs = System.currentTimeMillis() + clockOffsetMs
         val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
         cartridge.reset(
@@ -150,10 +182,12 @@ class MonsterRomCore private constructor(
         wallRelSec: Double,
         outPixels: IntArray
     ): ByteArray {
+        if (bootGuardFrames > 0) bootGuardFrames--
+        val effectiveBtnMask = if (shouldAcceptButtonInput()) btnMask else 0
         val nowMs = System.currentTimeMillis() + clockOffsetMs
         val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
         lastPcm = cartridge.stepFrame(
-            btnMask = btnMask,
+            btnMask = effectiveBtnMask,
             rtcMult = rtcMult,
             nowMs = nowMs,
             hour = cal.get(Calendar.HOUR_OF_DAY),
