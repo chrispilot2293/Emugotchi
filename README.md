@@ -4,15 +4,15 @@
 
 **Emugotchi** is a native Android and Wear OS handheld LCD & virtual pet emulator powered by **100% pure-Kotlin (ART)** emulation cores ported from [azya52/BrickEmuPy](https://github.com/azya52/BrickEmuPy), [maragotchi/tamaemu](https://github.com/maragotchi/tamaemu) (`S1C33`), [maragotchi/tamacube](https://github.com/maragotchi/tamacube) (`Pix`, `Tama-Go`, `Friends`), [WavieGotchi/TamaNest](https://github.com/WavieGotchi/TamaNest) (`M!x`, `4U/4U+ NFC/BUMP/Touch Card`, `Devilgotchi`, `Digimon Color`, `Digimon Pendulum Color`), [TryTheSauceBoss/tamagotchi-libretro](https://github.com/TryTheSauceBoss/tamagotchi-libretro) (`Smart` u'nSP 2.0, `ON/Meets` IR), [oreo-fox/nijiiro-egg](https://github.com/oreo-fox/nijiiro-egg) (`GPBT03` ARM926 — Tamagotchi ON / Meets), and [infinition/capybara](https://github.com/infinition/capybara) (`SONIX_CM3` Cortex-M3 — Tamagotchi Paradise). Built with a **Material 3 Expressive** interface, **140+ switchable vector device shells**, **Dual-Device Concurrent Emulation & Virtual Linking** (side-by-side on foldables/tablets in landscape), **Tamagotchi P's Virtual Deco Pierce (VDP)**, **4U/4U+ NFC, BUMP & Touch Card Support**, **First-Run Setup Wizard with Smart ROM Pack Auto-Installer & Custom URL Changer**, **Portable Save Backup Export/Restore**, **real-time Home Screen Widgets** (including **Frameless SVG Controls** with live audio), an **integrated Wear OS companion app**, and a **live interactive WFF Watch Face**.
 
-> **⚠️ Known Issues in v3.5.3 (Color Tamagotchi Series):**
-> - **Color-series bugs & slowdowns: All Color Tamagotchi models currently run slow and have bugs in this release. The attempted Plus Color ↔ iD / iD L IR timing fix may be contributing to the color-series lag, and it currently did not have the intended effect of fixing +Color ↔ iD connections. Only color-series performance optimizations are planned for the next build; IR linking fixes are planned for a future update.
-
--Tamagotchi Pix: Now booting (Wave 2 & Pix Party, rebased on tamacube), though still affected by color-series slowdowns.
-
--Tamagotchi Paradise: The v3.5.2 boot regression is resolved, though it also runs slow like other color models.
-
--4U / 4U+ NFC: Still in development and not working in this build.**
-
+> **⚠️ Known Issues in v3.5.3:**
+> </br></br><strike> - **Color-series bugs & slowdowns: All Color Tamagotchi models currently run slow and have bugs in this release. The attempted Plus Color ↔ iD / iD L IR timing fix may be contributing to the color-series lag, and it currently did not have the intended effect of fixing +Color ↔ iD connections. Only color-series performance optimizations are planned for the next build; </strike>
+</br>Apparently the lag was only present in the app-debug.apk, app-release seems fine. IR linking fixes are now planned for a future update. 
+</br></br>-Tamagotchi Pix: Now booting (Wave 2 & Pix Party, rebased on tamacube), need to add top button support to get past setup.
+</br></br>-Tamagotchi Paradise: The v3.5.2 boot regression is resolved, though performance needs improvment.
+</br></br>-4U / 4U+ NFC: Still in development and Touch Spot working in this build, device connection is not.
+</br></br>-Tamagotchi Monster button controls aren't working (Devilgotchi b/w is fine).
+</br></br>-Tama-Go and Tamagotchi Friends freeze when pressing buttons, emulation speed and sound fixed.
+>
 <p align="center">
   <img src="docs/screenshots/tamagotchi-umino.png" width="215" alt="Tamagotchi Umino on Emugotchi Android" />
   <img src="docs/screenshots/tamagotchi-uratama.png" width="215" alt="Tamagotchi Uratama with custom LCD ink and floating controls" />
@@ -24,7 +24,7 @@
 
 - **New Device Support**:
   - **Devilgotchi** (`TNX9` / `E0C6200`, ported from `WavieGotchi/TamaNest`): Full Devilgotchi emulation running on Devil shells under the **Devilgotchi** Library section.
-  - **Tamagotchi Monster (Devilgotchi Color)**: Standalone external single-ROM (`.bin`) runtime loader under the **Devilgotchi** dropdown — skips the start screen straight into gameplay, displays only the game screen and status icons on Devil shells, and maps Devil shell buttons directly to game controls.
+  - **Tamagotchi Monster (Devilgotchi Color English)**: Standalone external single-ROM (`.bin`) runtime loader under the **Devilgotchi** dropdown — skips the start screen straight into gameplay, displays only the game screen and status icons on Devil shells, and maps Devil shell buttons directly to game controls.
   - **Digimon Color & Digimon Pendulum Color** (ported from `WavieGotchi/TamaNest`): Added **Digimon Color** (V1–V5, Monster Hunter, Godzilla — JP & EN) and **Digimon Pendulum Color** (V1–V7, Godzilla) with ST7735 96×96 color LCD, GPCE4/u'nSP 2.0 emulation, audio, shake/link support, RTC sync, and automatic BIOS (`internal_rom_221017A.bin`) attachment.
   - **Tamagotchi Yasashii (EN)**: Added English-patched Yasashii entry to the Library and smart ROM scanner.
 - **Core Rebases, Fixes & Connectivity**:
@@ -34,7 +34,7 @@
   - **Plus Color ↔ iD / iD L Cross-Device IR Timing Normalization**: Normalized IR signal timestamps across the `20.0 MHz` (+C) and `18.432 MHz` (iD/iD L) clock domains onto a shared microsecond timeline with finer dual-link lockstep slices.
 - **Library, Shells & Smart ROM Pack Downloader**:
   - **140+ Vector SVG Shells & Unified Digimon Tile Grid**: Imported 53 new SVG shells (M!x, Pix, Smart, Tama-Go, Friends, Devilgotchi, Santaclautch, Hexagontchi, Paradise, TamaOtch), removed all placeholder SVGs, verified Tamagotchi Smart button/touch mappings, and updated the **Digimon** section to use the same animated SVG tile layout as Tamagotchi.
-  - **Shell Rendering Fixes**: Matched new Umino shell icons to the default Umino shell, fixed TamaOtch icons beyond Status failing to activate, and restored the missing visual rendering of the top-middle and top-right buttons across all Yasashii shells.
+  - **Shell Rendering Fixes**: Matched new Umino shell icons to the default Umino shell, attempted to fix TamaOtch icons beyond Status failing to activate, and restored the missing visual rendering of the top-middle and top-right buttons across all Yasashii shells.
   - **Smart Recursive ROM/BIOS Scanner & Custom ROM Pack URL Changer**: Updated default ROM pack delivery, added a **Custom ROM Pack URL** override field in both the First-Run Setup Wizard and fallback settings, and added smart recursive archive scanning that auto-attaches all Tamagotchi, classic Digimon, Digimon Color / Pendulum Color ROMs, and the Color BIOS (`internal_rom_221017A.bin`).
 
 ---
@@ -97,19 +97,19 @@ Once you have a ROM file (`.bin` / `.srom`) or custom `.brick` package on your p
   * Tamagotchi TamaOtch, 1998 (Kotlin E0C6200)
   * Tamagotchi Connection V3 / Connection V3 (US), 2006 (Kotlin SPLB32 + IR Link)
   * Tamagotchi Uratama, 2006 (Kotlin SPLB32 + IR Link + `#2F857C` teal pixels)
-  * **Tamagotchi Plus Color / Hexagontchi**, 2008–2009 (Kotlin S1C33 Color + IR Link) *(Color series currently bugged/slow in v3.5.3)*
-  * **Tamagotchi iD / Lovely Melody**, 2009–2010 (Kotlin S1C33 Color + IR Link) *(Color series currently bugged/slow in v3.5.3)*
+  * **Tamagotchi Plus Color / Hexagontchi**, 2008–2009 (Kotlin S1C33 Color + IR Link)
+  * **Tamagotchi iD / Lovely Melody**, 2009–2010 (Kotlin S1C33 Color + IR Link)
   * **TamaTown Tama-Go**, 2010 (Kotlin TamaCube T7 6502 4-Shade LCD)
-  * **Tamagotchi iD L / 15th Anniversary / Princess Spacy**, 2011–2012 (Kotlin S1C33 Color + IR Link) *(Color series currently bugged/slow in v3.5.3)*
-  * **Tamagotchi P's**, 2012 (Kotlin S1C33 Color + VDP + IR Link) *(Color series currently bugged/slow in v3.5.3)*
+  * **Tamagotchi iD L / 15th Anniversary / Princess Spacy**, 2011–2012 (Kotlin S1C33 Color + IR Link)
+  * **Tamagotchi P's**, 2012 (Kotlin S1C33 Color + VDP + IR Link)
   * **Tamagotchi Friends**, 2013 (Kotlin TamaCube T7 6502 4-Shade LCD + NFC/BUMP Link)
-  * **Tamagotchi 4U / 4U+**, 2014–2015 (Kotlin S1C33 Color + NFC, BUMP & Touch Card) *(Color series currently bugged/slow in v3.5.3)*
-  * **Tamagotchi M!x** (Dream V1/V2, Spacey, Melody, Sanrio, Gift, 20th Anniv.), 2016–2017 (Kotlin S1C33L27 Color + IR Link with M!x & ON/Meets) *(Color series currently bugged/slow in v3.5.3)*
+  * **Tamagotchi 4U / 4U+**, 2014–2015 (Kotlin S1C33 Color + NFC, BUMP & Touch Card)
+  * **Tamagotchi M!x** (Dream V1/V2, Spacey, Melody, Sanrio, Gift, 20th Anniv.), 2016–2017 (Kotlin S1C33L27 Color + IR Link with M!x & ON/Meets)
   * Tamagotchi Mini 2017 (GPL191X)
-  * **Tamagotchi ON / Meets** (Magic, Fairy, Fantasy, Pastel, Sanrio, Sweets, Wonder Garden), 2018–2020 (Kotlin GPBT03 ARM926 Color + IR Link with ON/Meets & M!x) *(Color series currently bugged/slow in v3.5.3)*
-  * **Tamagotchi Pix** (Wave 2, Party), 2021–2022 (Kotlin TamaCube Sonix Cortex-M3 Color — **now booting**, slow in v3.5.3)
-  * **Tamagotchi Smart** (Japanese, English, NiziU Ver.), 2021 (Kotlin u'nSP 2.0 + GPL951 Touch Screen + Sound Link) *(Color series currently bugged/slow in v3.5.3)*
-  * **Tamagotchi Paradise** (Land, Water, Sky, Jade Forest, Tropical, Glacier, Neon Planets), 2025 (Kotlin Sonix Cortex-M3 Color + Swipe Zoom Dial + UART Link — **fixed in v3.5.3**, slow like other color models)
+  * **Tamagotchi ON / Meets** (Magic, Fairy, Fantasy, Pastel, Sanrio, Sweets, Wonder Garden), 2018–2020 (Kotlin GPBT03 ARM926 Color + IR Link with ON/Meets & M!x)
+  * **Tamagotchi Pix** (Wave 2, Party), 2021–2022 (Kotlin TamaCube Sonix Cortex-M3 Color — **now booting**)
+  * **Tamagotchi Smart** (Japanese, English, NiziU Ver.), 2021 (Kotlin u'nSP 2.0 + GPL951 Touch Screen + Sound Link)
+  * **Tamagotchi Paradise** (Land, Water, Sky, Jade Forest, Tropical, Glacier, Neon Planets), 2025 (Kotlin Sonix Cortex-M3 Color + Swipe Zoom Dial + UART Link — **fixed in v3.5.3**)
 * **Digimon & Other Virtual Pets**
   * **Digimon Color** — V1–V5, Monster Hunter, Godzilla (JP & EN; Kotlin TamaNest GPCE4 / u'nSP 2.0 + ST7735)
   * **Digimon Pendulum Color** — V1–V7, Godzilla (Kotlin TamaNest GPCE4 / u'nSP 2.0 + ST7735 + Shake)
