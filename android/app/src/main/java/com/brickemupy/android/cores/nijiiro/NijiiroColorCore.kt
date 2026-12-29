@@ -1458,10 +1458,13 @@ class NijiiroColorCore private constructor(
     private fun updateIrCallback() {
         val hasTarget = (linkPeer != null) || (externalIrBridge != null)
         machine.sys.irLinkActive = hasTarget
+        machine.sys.onIrBaudChanged = if (externalIrBridge != null) { baud ->
+            externalIrBridge?.onEmulatedIrBaudChanged(baud)
+        } else null
         machine.sys.onIrTxByte = if (hasTarget) { b ->
             val arr = byteArrayOf(b)
             linkPeer?.receiveIrBytes(arr)
-            externalIrBridge?.onEmulatedIrUartTx(arr, 115_200)
+            externalIrBridge?.onEmulatedIrUartTx(arr, machine.sys.currentUartBaud())
         } else null
     }
 

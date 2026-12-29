@@ -1267,6 +1267,9 @@ class Gpbt03Sys(flashImage: ByteArray) : ArmBus {
     var irLinkActive: Boolean = false
     @Volatile
     var onIrTxByte: ((Byte) -> Unit)? = null
+    @Volatile
+    var onIrBaudChanged: ((Int) -> Unit)? = null
+    private var lastNotifiedUartBaud: Int = -1
     private val uartRxLock = Any()
     private val uartRxBuf = ByteArray(256)
     private var uartRxHead: Int = 0
@@ -1290,6 +1293,11 @@ class Gpbt03Sys(flashImage: ByteArray) : ArmBus {
             uartRxCount = 0
         }
         uartTxFreeSec = 0.0
+    }
+
+    fun currentUartBaud(): Int {
+        val div = (reg(UART_BASE + 0x0C) and 0xFFFF).let { if (it == 0) 0x341 else it }
+        return (96_000_000.0 / div.toDouble()).toInt().coerceIn(1200, 115_200)
     }
 
     private fun uartByteSec(): Double {
@@ -1554,6 +1562,13 @@ class Gpbt03Sys(flashImage: ByteArray) : ArmBus {
 
         regs.put(word, nw)
         when (word) {
+            UART_BASE + 0x0C -> {
+                val baud = currentUartBaud()
+                if (baud != lastNotifiedUartBaud) {
+                    lastNotifiedUartBaud = baud
+                    onIrBaudChanged?.invoke(baud)
+                }
+            }
             POWER_REG -> if ((nw and 1) == 0) {
                 poweredOff = true
                 stop = true

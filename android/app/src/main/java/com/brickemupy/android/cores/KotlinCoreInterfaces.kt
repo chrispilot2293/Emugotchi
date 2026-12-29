@@ -107,6 +107,8 @@ interface ExternalIrBridge {
     fun onEmulatedIrUartTx(bytes: ByteArray, baudRate: Int)
     /** Called when an emulated GPIO-IR core emits a 4-byte {gapUs, markUs} envelope (Plus Color, V3, Uratama). */
     fun onEmulatedIrEnvelopeTx(gapUs: Int, markUs: Int, carrierHz: Int = 38_000)
+    /** Called when an emulated UART-IR core reprograms its IR baud divisor so RX hardware locks onto the exact baud before TX. */
+    fun onEmulatedIrBaudChanged(baudRate: Int) {}
 }
 
 /**

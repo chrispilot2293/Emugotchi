@@ -467,6 +467,15 @@ class S1C33Periph(private val s: S1C33State) {
                     }
                 }
             }
+            if (a == irBaudLo || a == irBaudHi || (a == irCtl && (v and 0xC0) != 0)) {
+                if (!s.dev.nfcPn512) {
+                    val div = iob(irBaudLo) or ((iob(irBaudHi) and 0xF) shl 16)
+                    val baud = (576000.0 / (div + 1).toDouble()).toInt()
+                    if (baud in 1200..115_200) {
+                        externalIrBridge?.onEmulatedIrBaudChanged(baud)
+                    }
+                }
+            }
             if (a == irData0) irTxByte(v)
             if (a == irTrig && v != 0 && oldTrig == 0) irSessionBegin()
             return

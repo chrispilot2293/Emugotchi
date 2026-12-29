@@ -1462,4 +1462,40 @@ class BrickEmuUnitTest {
         assertEquals(512, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
         assertEquals(1024, com.brickemupy.android.cores.capybara.CortexM3Cpu.WATCH_GRAIN_PERIPHERIQUES)
     }
+
+    @Test
+    fun v362_mcs7780DriverAndSirFramingTest() {
+        val codec = com.brickemupy.android.irda.IrdaPulseCodec
+
+        // 1. MCS7780 SIR baud snapping (handles rounded MCU divider bauds like 19199 or 115246)
+        assertEquals(2_400, codec.snapMcs7780Baud(2_400))
+        assertEquals(9_600, codec.snapMcs7780Baud(9_598))
+        assertEquals(19_200, codec.snapMcs7780Baud(19_199))
+        assertEquals(38_400, codec.snapMcs7780Baud(38_410))
+        assertEquals(57_600, codec.snapMcs7780Baud(57_600))
+        assertEquals(115_200, codec.snapMcs7780Baud(115_246))
+
+        // 2. MCS_MODE_REG speed bits [7:5] match Linux mcs7780.h
+        assertEquals(1 shl 5, codec.mcs7780SpeedBits(9_600))
+        assertEquals(2 shl 5, codec.mcs7780SpeedBits(19_200))
+        assertEquals(3 shl 5, codec.mcs7780SpeedBits(38_400))
+        assertEquals(5 shl 5, codec.mcs7780SpeedBits(115_200))
+
+        // 3. MCS7780 SIR RX strips BOF (0xC0) & EOF (0xC1); verifySirFcs + restoreMcsSirFraming recover full frame
+        val lapPayload = byteArrayOf(0xFF.toByte(), 0x3F, 0x01, 0x7D, 0xC0.toByte(), 0xC1.toByte(), 0x42)
+        val fullSir = codec.wrapSirFrame(lapPayload, xbofCount = 4)
+        val bofIdx = fullSir.indexOf(0xC0.toByte())
+        val eofIdx = fullSir.lastIndexOf(0xC1.toByte())
+        assertTrue(bofIdx >= 0 && eofIdx > bofIdx)
+        val mcsStripped = fullSir.copyOfRange(bofIdx + 1, eofIdx)
+
+        assertTrue("Expected valid CRC-16/X.25 FCS on stripped MCS7780 SIR body", codec.verifySirFcs(mcsStripped))
+        val restored = codec.restoreMcsSirFraming(mcsStripped)
+        assertEquals(0xC0.toByte(), restored.first())
+        assertEquals(0xC1.toByte(), restored.last())
+        assertEquals(mcsStripped.size + 2, restored.size)
+        // Idempotent when BOF/EOF are already present
+        assertEquals(restored.toList(), codec.restoreMcsSirFraming(restored).toList())
+    }
 }
+
