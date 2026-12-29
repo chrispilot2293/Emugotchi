@@ -2,34 +2,35 @@
 
 Pre-built, release-signed Android, Wear OS, and WFF Watch Face APKs for **Emugotchi** (`com.brickemupy.android` & `com.brickemupy.watchface`). All APKs are signed with the same release keystore so newer releases install cleanly right over previous versions without losing saves.
 
-## Latest Release — v3.5.6 (`versionCode 25`)
+## Latest Release — v3.6.0 (`versionCode 26`)
 
-- **[Emugotchi-Android-v3.5.6-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.6-signed.apk)** *(Phone & Tablet — includes embedded Wear OS Companion & Watch Face for Direct Wireless ADB install)*
-- **[Emugotchi-WearOS-v3.5.6-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.6-signed.apk)** *(Standalone Wear OS Companion App)*
-- **[Emugotchi-WatchFace-v3.5.6-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.6-signed.apk)** *(Live Interactive Wear OS WFF Watch Face)*
+- **[Emugotchi-Android-v3.6.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.6.0-signed.apk)** *(Phone & Tablet — 60 MB, includes embedded Wear OS Companion & Watch Face for Direct Wireless ADB install)*
+- **[Emugotchi-WearOS-v3.6.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.6.0-signed.apk)** *(Standalone Wear OS Companion App — 11 MB, 100% pure Kotlin)*
+- **[Emugotchi-WatchFace-v3.6.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.6.0-signed.apk)** *(Live Interactive Wear OS WFF Watch Face — 18 KB)*
 - **[SHA256SUMS.txt](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/SHA256SUMS.txt)** — SHA-256 verification checksums.
 
-### Highlights in v3.5.6
+### Highlights in v3.6.0
 
-- **Tamagotchi Pix Enhancements**:
-  - Added a **Rear / Front Camera** switcher pill next to Live Cam on devices with multiple cameras.
-  - Added continuous **Left ↔ Right Swipe** across the three Pix touch buttons for clock screen access & petting.
-  - Added **Long-Press** on the top shutter button / Play-screen Shutter pill to reliably open the Pix Camera app.
-- **Core, Shell & Wear OS Fixes**:
-  - **Tamagotchi Paradise Speed & Audio**: Enforced exact 96 MHz cycle budgets across TE-wait skips in `CapybaraColorCore` and added de-click envelope ramping in `CapybaraAudio` to fix fast emulation speed and audio clipping.
-  - **Tamagotchi Paradise MyLab**: Fixed `TamagotchiParadiseMyLab.brick` (`SONIX_CM3`) and `"paradise-mylab"` core routing, fixing MyLab boot and adding bidirectional **Paradise ↔ MyLab** linking.
-  - **Morino Shells**: Fixed malformed closing `</g>` XML in `MorinoBrown.svg` and `MorinoWhite.svg` (validated all 155+ SVGs via XML parser unit test).
-  - **Wear OS Tamagotchi Monster**: Registered `MONSTER_ROM`, `GPCE4_DMC`, and `GPCE4_PENC` as color cores in `WearSyncedStore` so Monster loads in standalone mode and displays properly on the watch app.
-  - **Link Matrix Cleanup**: Removed incompatible `+Color ↔ iD L` link entries from both menus (`+C` links only with `+C`, `Hexagontchi`, and `iD`).
-- **UI Refinements & In-App Auto-Update**:
-  - Reverted Library back to the clean expandable tile-grid layout while keeping the **Material 3 Expressive floating pill nav bar** (and vertical pill rail on foldables/tablets).
-  - Replaced the bottom Play action bar with a **collapsible vertical-expanding FAB** (collapsed by default) so it never overlaps the pill nav bar, and automatically hides overlay controls when exiting Full-Screen LCD mode.
-  - Reorganized the **Controls** tab: moved **Wear OS Watch Companion** to the top and collapsed **Touch & Overlay Input** and **Buttons & Keymap** by default.
-  - Added **In-App Auto-Update** (silently checks on every app launch + manual **Check for Updates** button with SHA-256 verified APK download & install).
+- **100% Pure Kotlin (ART) — Zero Python, C, or Rust Remnants**:
+  - Ported all 15 remaining classic handheld CPU & sound cores (`T7741`, `T6770S`, `MSM50XX`, `LC5732`, `D750X`, `SPL02`/`SPL03`, `SPLB20`, `SPL81408`, `EM73000`, `GPL191X`/`SPL61X`, `STK55C324`, `M37520`, `KS56CX2X`, `KS57C2504`, `KS57C21308`) to pure Kotlin.
+  - Completely removed Chaquopy (`libpython*.so`) and all remaining Python, Qt, C, and Rust files from the repository — cutting the Wear OS APK from ~36 MB to **11 MB** and Android APK from ~110 MB to **60 MB**.
+- **USB IrDA Hardware Linking Fixed**:
+  - Overhauled `UsbIrdaManager` to match `chrispilot2293/Irdroid-USB`: exclusive USB I/O arbitration (RX loop never steals IR Toy `0x3E` handshakes), firmware `rev > 224` TX/RX mode switching (`'n'`/`'m'`), UART & IR-envelope burst coalescing with tail-flush timers, MCS7780 length-prefixed framing, M!x IR TX bridging, live re-binding on USB attach, and a **Test IR Pulse** button.
+- **Paradise MyLab Speed & Santaclautch Audio Fixes**:
+  - Enabled the fast Cortex-M3 16K instruction-cache batch loop and parameterized GPIO pin 12 (`0x1C`) TE-wait skipping for **Paradise MyLab** without changing main Paradise speed.
+  - Fixed Epson `E0C6200` `0xF75` buzzer/envelope gating so **Santaclautch** button beeps and attention-call chimes play cleanly instead of being silenced by `ENVON=0` / `R43=1`.
+- **Wear OS Standalone Color Performance & Paradise Rotary Controls**:
+  - Optimized standalone Wear OS Color & Paradise emulation (low-power watch emulation profile, 30 FPS dirty-checked rendering, zero-recomposition `WearColorLcdView`, background watch-face caching).
+  - Added **Tamagotchi Paradise Watch Controls**: Google Crown (up = zoom in, down = zoom out), Samsung Bezel (left = zoom in, right = zoom out) with auto-detection + manual toggle, and screen long-press = Dial Button Long Press (Tamagotchi Lab) in both Standalone and Mirror modes.
+- **Color Attention-Call Detection & Swipeable Play FAB**:
+  - Ported Color Tamagotchi attention-call detection from `maragotchi/tamaemu` & `tamacube` to both Android and Wear OS.
+  - Lifted the Play tab collapsible action FAB cleanly above the floating pill navigation bar and made it **swipeable to either the Left or Right edge** with a smooth spring animation.
 
 ---
 
 ## Previous Releases
+
+- **v3.5.6**: [Android](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.6-signed.apk) · [Wear OS](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.6-signed.apk) · [Watch Face](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.6-signed.apk)
 
 - **v3.5.5**: [Android](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.5-signed.apk) · [Wear OS](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.5-signed.apk) · [Watch Face](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.5-signed.apk)
 - **v3.5.3**: [Android](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.3-signed.apk) · [Wear OS](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.3-signed.apk) · [Watch Face](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.3-signed.apk)
