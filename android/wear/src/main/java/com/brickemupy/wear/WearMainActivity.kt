@@ -11,14 +11,16 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.text.format.DateFormat
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -40,6 +43,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,13 +51,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -343,6 +345,40 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         }
     }
 
+    @Volatile private var isParadisePlaying: Boolean = false
+    @Volatile private var isMenuShowing: Boolean = false
+    @Volatile private var rotaryZoomCallback: ((Int) -> Unit)? = null
+    private var activityRotaryAccum: Float = 0f
+
+    // Single-slot conflating off-thread JPEG decoder so incoming mirror frames never block the UI/Binder thread
+    private val pendingMirrorColorBytes = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
+    private val mirrorColorDecodeBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent?): Boolean {
+        if (event != null &&
+            event.action == MotionEvent.ACTION_SCROLL &&
+            event.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER) &&
+            isParadisePlaying &&
+            !isMenuShowing &&
+            !isAmbientState
+        ) {
+            val delta = event.getAxisValue(MotionEvent.AXIS_SCROLL)
+            if (delta != 0f) {
+                activityRotaryAccum += delta
+                val threshold = if (::store.isInitialized && store.paradiseRotaryMode == "samsung") 0.30f else 0.35f
+                if (abs(activityRotaryAccum) >= threshold) {
+                    // Android Wear OS AXIS_SCROLL: +1 = Pixel Crown UP / Samsung Bezel CCW (Left) -> Zoom In (+1)
+                    // -1 = Pixel Crown DOWN / Samsung Bezel CW (Right) -> Zoom Out (-1)
+                    val dir = if (activityRotaryAccum > 0f) +1 else -1
+                    activityRotaryAccum = 0f
+                    rotaryZoomCallback?.invoke(dir)
+                }
+                return true
+            }
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val sensorBtn = activeShellSensorBtn
         val mode = if (::store.isInitialized) store.shellTapSensorMode else "off"
@@ -368,12 +404,27 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         if (gameId != null) {
             WearLiveColorCache.put(gameId, encodedBytes)
         }
-        val decoded = runCatching {
-            android.graphics.BitmapFactory.decodeByteArray(encodedBytes, 0, encodedBytes.size)
-        }.getOrNull() ?: return
-        colorLcdViewRef?.get()?.updateBitmap(decoded)
-        if (!hasColorFrameState) {
-            runOnUiThread { hasColorFrameState = true }
+        pendingMirrorColorBytes.set(encodedBytes)
+        if (mirrorColorDecodeBusy.compareAndSet(false, true)) {
+            ioScope.launch {
+                try {
+                    while (true) {
+                        val bytes = pendingMirrorColorBytes.getAndSet(null) ?: break
+                        val decoded = runCatching {
+                            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        }.getOrNull()
+                        if (decoded != null) {
+                            colorLcdViewRef?.get()?.updateBitmap(decoded)
+                            if (!hasColorFrameState) {
+                                runOnUiThread { hasColorFrameState = true }
+                            }
+                        }
+                        if (pendingMirrorColorBytes.get() == null) break
+                    }
+                } finally {
+                    mirrorColorDecodeBusy.set(false)
+                }
+            }
         }
     }
 
@@ -590,6 +641,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         val scope = rememberCoroutineScope()
         var games by remember { mutableStateOf<List<WearGameItem>>(emptyList()) }
         var remoteCatalog by remember { mutableStateOf<List<WearRemoteGameEntry>>(store.loadRemoteCatalog()) }
+        var mirrorActiveRemote by remember { mutableStateOf<WearRemoteGameEntry?>(null) }
         var activePrepared by remember { mutableStateOf<WearPreparedGame?>(null) }
         var fullScreenLcd by remember { mutableStateOf(store.fullScreenLcdMode) }
         var liveMirror by remember { mutableStateOf(store.liveMirrorMode) }
@@ -622,6 +674,9 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             scope.launch {
                 loading = true
                 showMenu = false
+                if (!useLiveMirror || mirrorActiveRemote?.id != item.id) {
+                    mirrorActiveRemote = null
+                }
 
                 // Stop any previous local engine cleanly (kill old ROM completely!)
                 currentItem?.let { prev ->
@@ -887,6 +942,22 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             byId.values.toList()
         }
 
+        val effectiveActiveId = if (liveMirror) {
+            mirrorActiveRemote?.id ?: activePrepared?.item?.id
+        } else {
+            activePrepared?.item?.id
+        }
+        val activeIsParadise = activePrepared?.item?.isParadiseTama == true ||
+            (liveMirror && mirrorActiveRemote?.isParadiseTama == true)
+        val activeIsColorTama = activePrepared?.item?.isColorTama == true ||
+            (liveMirror && mirrorActiveRemote?.isColorTama == true)
+
+        LaunchedEffect(activeIsParadise, showMenu, liveMirror) {
+            isParadisePlaying = activeIsParadise
+            isMenuShowing = showMenu
+            rotaryZoomCallback = { dir -> triggerParadiseDialZoom(dir) }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -948,9 +1019,10 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 }
             } else if (showMenu) {
                 WearQuickMenu(
+                    store = store,
                     localGames = games,
                     mirrorDevices = mirrorSwitchDevices,
-                    activeId = activePrepared?.item?.id,
+                    activeId = effectiveActiveId,
                     fullScreenLcd = fullScreenLcd,
                     liveMirror = liveMirror,
                     mirrorTransportLabel = store.mirrorTransportDisplayName(mirrorTransport),
@@ -962,7 +1034,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     shellTapLabel = store.shellTapModeDisplayName(shellTapMode),
                     hasShellTapSensor = currentShellSensorBtn != null,
                     paradiseRotaryLabel = store.paradiseRotaryDisplayName(paradiseRotaryMode),
-                    isParadiseActive = activePrepared?.item?.isParadiseTama == true,
+                    isParadiseActive = activeIsParadise,
                     attentionAlerts = attentionAlerts,
                     muted = muted,
                     onToggleParadiseRotaryMode = {
@@ -978,6 +1050,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         val next = !liveMirror
                         liveMirror = next
                         store.liveMirrorMode = next
+                        if (!next) mirrorActiveRemote = null
                         val item = activePrepared?.item ?: games.firstOrNull()
                         if (item != null) {
                             loadWearGame(item, useLiveMirror = next)
@@ -1075,6 +1148,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     },
                     onStopRom = {
                         showMenu = false
+                        mirrorActiveRemote = null
                         scope.launch {
                             val prev = currentItem
                             withContext(Dispatchers.IO) {
@@ -1097,11 +1171,13 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     onSelectMirrorDevice = { selected ->
                         // Stay in Mirror Mode and automatically switch the phone to this device (killing the old ROM)!
                         showMenu = false
+                        mirrorActiveRemote = selected
                         scope.launch {
                             statusBanner = "Switching phone to ${selected.displayName}…"
                             val ok = sendMirrorSwitchGame(selected.id)
                             if (ok) {
-                                games.firstOrNull { it.id == selected.id }?.let { localMatch ->
+                                val localMatch = games.firstOrNull { it.id == selected.id }
+                                if (localMatch != null) {
                                     if (currentItem?.id != localMatch.id) {
                                         val prep = runCatching { store.prepareGame(localMatch) }.getOrNull()
                                         if (prep != null) {
@@ -1116,6 +1192,12 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                             store.loadLastVram(localMatch.id)?.let { viewRef?.get()?.updateVram(it, instant = true) }
                                         }
                                     }
+                                } else {
+                                    // Phone-only ROM: clear previous frame so incoming live mirror frames render cleanly
+                                    colorLcdViewRef?.get()?.clearFrame()
+                                    hasColorFrameState = false
+                                    latestVram = null
+                                    audioEngine.reset()
                                 }
                             } else {
                                 statusBanner = "Could not reach phone to switch"
@@ -1126,6 +1208,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         // Standalone mode: state syncing disabled, cleanly kills old ROM and runs locally
                         liveMirror = false
                         store.liveMirrorMode = false
+                        mirrorActiveRemote = null
                         loadWearGame(selected, useLiveMirror = false)
                     },
                     onExitApp = { finish() },
@@ -1134,8 +1217,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             } else {
                 val prepared = activePrepared
                 if (prepared != null && !loading) {
-                    val isColorTama = prepared.item.isColorTama
-                    val isParadise = prepared.item.isParadiseTama
+                    val isColorTama = activeIsColorTama
+                    val isParadise = activeIsParadise
                     val (btnA, btnB, btnC) = remember(prepared.buttonIds) {
                         ControlDefaults.resolveAbcButtons(prepared.buttonIds)
                     }
@@ -1145,47 +1228,11 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     val rapidCenterTracker = remember { RapidCenterTapTracker() }
                     val useCircularFill = !isColorTama && fullScreenLcd && wfArcIcons && prepared.svgScene.circularLayout != null
 
-                    // Rotary focus requester for Tamagotchi Paradise Crown (Google) & Rotating Bezel (Samsung)
-                    val rotaryFocusRequester = remember { FocusRequester() }
-                    var rotaryAccum by remember { mutableStateOf(0f) }
-                    LaunchedEffect(isParadise, showMenu, isAmbientState) {
-                        if (isParadise && !showMenu && !isAmbientState) {
-                            runCatching { rotaryFocusRequester.requestFocus() }
-                        }
-                    }
-
-                    val rotaryModifier = if (isParadise) {
-                        Modifier
-                            .focusRequester(rotaryFocusRequester)
-                            .focusable()
-                            .onRotaryScrollEvent { ev ->
-                                // Google Pixel Watch Crown: rotate UP (vertical < 0) = Zoom In, rotate DOWN (vertical > 0) = Zoom Out
-                                // Samsung Galaxy Watch Bezel: rotate LEFT (CCW, vertical < 0) = Zoom In, rotate RIGHT (CW, vertical > 0) = Zoom Out
-                                val rawDelta = if (ev.verticalScrollPixels != 0f) {
-                                    ev.verticalScrollPixels
-                                } else {
-                                    ev.horizontalScrollPixels
-                                }
-                                if (rawDelta == 0f) return@onRotaryScrollEvent false
-                                rotaryAccum += rawDelta
-                                val threshold = if (paradiseRotaryMode == "samsung") 24f else 28f
-                                if (abs(rotaryAccum) >= threshold) {
-                                    val dir = if (rotaryAccum < 0f) +1 else -1
-                                    rotaryAccum = 0f
-                                    triggerParadiseDialZoom(dir)
-                                }
-                                true
-                            }
-                    } else {
-                        Modifier
-                    }
-
                     if (isColorTama) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black)
-                                .then(rotaryModifier),
+                                .background(Color.Black),
                             contentAlignment = Alignment.Center
                         ) {
                             AndroidView(
@@ -1711,7 +1758,87 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 }
 
 @Composable
+private fun WearDeviceThumb(
+    store: WearSyncedStore,
+    gameId: String,
+    category: WearDeviceCategory,
+    isActive: Boolean
+) {
+    var bmp by remember(gameId) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(gameId) {
+        bmp = withContext(Dispatchers.IO) { store.loadDeviceThumbnail(gameId, sizePx = 56) }
+    }
+    val curBmp = bmp
+    val badgeBg = when (category) {
+        WearDeviceCategory.TAMAGOTCHI_COLOR -> Color(0xFF3A245E)
+        WearDeviceCategory.TAMAGOTCHI_CLASSIC -> Color(0xFF1F4B43)
+        WearDeviceCategory.DIGIMON -> Color(0xFF4A2A1A)
+        WearDeviceCategory.BRICK_AND_OTHER -> Color(0xFF283546)
+    }
+    val badgeAccent = when (category) {
+        WearDeviceCategory.TAMAGOTCHI_COLOR -> Color(0xFFFFA8E2)
+        WearDeviceCategory.TAMAGOTCHI_CLASSIC -> Color(0xFF8FF7E4)
+        WearDeviceCategory.DIGIMON -> Color(0xFFFFB76B)
+        WearDeviceCategory.BRICK_AND_OTHER -> Color(0xFF9AC8FF)
+    }
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(if (isActive) Color(0xFF1E5C4E) else badgeBg),
+        contentAlignment = Alignment.Center
+    ) {
+        if (curBmp != null && !curBmp.isRecycled) {
+            Image(
+                bitmap = curBmp.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier.size(24.dp)
+            )
+        } else {
+            // Crisp minimal silhouette badge for unsynced remote mirror devices
+            Canvas(modifier = Modifier.size(16.dp)) {
+                when (category) {
+                    WearDeviceCategory.TAMAGOTCHI_COLOR, WearDeviceCategory.TAMAGOTCHI_CLASSIC -> {
+                        drawOval(color = badgeAccent)
+                        drawRect(
+                            color = Color(0xFF101818),
+                            topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.25f, size.height * 0.26f),
+                            size = androidx.compose.ui.geometry.Size(size.width * 0.50f, size.height * 0.36f)
+                        )
+                    }
+                    WearDeviceCategory.DIGIMON -> {
+                        drawRoundRect(
+                            color = badgeAccent,
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
+                        )
+                        drawRect(
+                            color = Color(0xFF101818),
+                            topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.22f, size.height * 0.24f),
+                            size = androidx.compose.ui.geometry.Size(size.width * 0.56f, size.height * 0.44f)
+                        )
+                    }
+                    WearDeviceCategory.BRICK_AND_OTHER -> {
+                        drawRoundRect(
+                            color = badgeAccent,
+                            topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.14f, 0f),
+                            size = androidx.compose.ui.geometry.Size(size.width * 0.72f, size.height),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
+                        )
+                        drawRect(
+                            color = Color(0xFF101818),
+                            topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.24f, size.height * 0.14f),
+                            size = androidx.compose.ui.geometry.Size(size.width * 0.52f, size.height * 0.36f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun WearQuickMenu(
+    store: WearSyncedStore,
     localGames: List<WearGameItem>,
     mirrorDevices: List<WearRemoteGameEntry>,
     activeId: String?,
@@ -1750,6 +1877,22 @@ private fun WearQuickMenu(
     onExitApp: () -> Unit,
     onClose: () -> Unit
 ) {
+    val activeCategory = remember(activeId, mirrorDevices, localGames, liveMirror) {
+        if (liveMirror) {
+            mirrorDevices.firstOrNull { it.id == activeId }?.category
+        } else {
+            localGames.firstOrNull { it.id == activeId }?.category
+        } ?: WearDeviceCategory.TAMAGOTCHI_COLOR
+    }
+    val expandedCats = remember(activeCategory) {
+        mutableStateMapOf(
+            WearDeviceCategory.TAMAGOTCHI_COLOR to (activeCategory == WearDeviceCategory.TAMAGOTCHI_COLOR),
+            WearDeviceCategory.TAMAGOTCHI_CLASSIC to (activeCategory == WearDeviceCategory.TAMAGOTCHI_CLASSIC),
+            WearDeviceCategory.DIGIMON to (activeCategory == WearDeviceCategory.DIGIMON),
+            WearDeviceCategory.BRICK_AND_OTHER to (activeCategory == WearDeviceCategory.BRICK_AND_OTHER)
+        )
+    }
+
     ScalingLazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -1943,48 +2086,116 @@ private fun WearQuickMenu(
             item {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Switch Phone Device (Mirror)",
+                    text = "Phone Library (Mirror)",
                     fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = Color(0xFF7CFFB2),
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.Center
                 )
             }
-            items(mirrorDevices, key = { "m_" + it.id }) { dev ->
-                FilledTonalButton(
-                    onClick = { onSelectMirrorDevice(dev) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = if (dev.id == activeId) "● ${dev.displayName}" else dev.displayName,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            for (cat in WearDeviceCategory.entries) {
+                val catDevices = mirrorDevices.filter { it.category == cat }
+                if (catDevices.isEmpty()) continue
+                val isOpen = expandedCats[cat] == true
+                item(key = "m_cat_${cat.name}") {
+                    Button(
+                        onClick = { expandedCats[cat] = !isOpen },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "${if (isOpen) "▾" else "▸"} ${cat.title} (${catDevices.size})",
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (isOpen) {
+                    items(catDevices, key = { "m_" + it.id }) { dev ->
+                        val isCur = dev.id == activeId
+                        FilledTonalButton(
+                            onClick = { onSelectMirrorDevice(dev) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                WearDeviceThumb(
+                                    store = store,
+                                    gameId = dev.id,
+                                    category = dev.category,
+                                    isActive = isCur
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (isCur) "● ${dev.displayName}" else dev.displayName,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
         } else if (!liveMirror && localGames.isNotEmpty()) {
             item {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Standalone Watch ROMs",
+                    text = "Watch Library (Standalone)",
                     fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = Color(0xFF9EC4BC),
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.Center
                 )
             }
-            items(localGames, key = { "s_" + it.id }) { g ->
-                FilledTonalButton(
-                    onClick = { onSelectStandaloneGame(g) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = if (g.id == activeId) "● ${g.displayName}" else g.displayName,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            for (cat in WearDeviceCategory.entries) {
+                val catGames = localGames.filter { it.category == cat }
+                if (catGames.isEmpty()) continue
+                val isOpen = expandedCats[cat] == true
+                item(key = "s_cat_${cat.name}") {
+                    Button(
+                        onClick = { expandedCats[cat] = !isOpen },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "${if (isOpen) "▾" else "▸"} ${cat.title} (${catGames.size})",
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (isOpen) {
+                    items(catGames, key = { "s_" + it.id }) { g ->
+                        val isCur = g.id == activeId
+                        FilledTonalButton(
+                            onClick = { onSelectStandaloneGame(g) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                WearDeviceThumb(
+                                    store = store,
+                                    gameId = g.id,
+                                    category = g.category,
+                                    isActive = isCur
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (isCur) "● ${g.displayName}" else g.displayName,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

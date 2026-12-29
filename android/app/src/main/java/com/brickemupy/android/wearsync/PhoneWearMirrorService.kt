@@ -249,11 +249,8 @@ class PhoneWearMirrorService : Service() {
                         cb = object : TamaColorCallbacks {
                             override fun onFrame(pixelsArgb: IntArray, width: Int, height: Int) {
                                 PhoneWearMirrorHub.notifyColorFrameForObservers(entry.id, pixelsArgb, width, height)
-                                val now = android.os.SystemClock.uptimeMillis()
-                                if (now - lastEncMs >= 85L && PhoneWearMirrorHub.hasAnyWearConsumers()) {
-                                    lastEncMs = now
-                                    val jpg = TamaColorSession.encodeFrameJpeg(pixelsArgb, quality = 70, width = width, height = height)
-                                    PhoneWearMirrorHub.broadcastColorFrame(applicationContext, jpg, gameId = entry.id)
+                                if (PhoneWearMirrorHub.hasAnyWearConsumers()) {
+                                    PhoneWearMirrorHub.submitColorFrameAsync(applicationContext, pixelsArgb, width, height, entry.id)
                                 }
                             }
                             override fun onAudioBatch(packedEvents: ByteArray) {

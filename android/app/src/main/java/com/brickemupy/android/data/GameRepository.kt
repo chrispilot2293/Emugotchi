@@ -1517,6 +1517,93 @@ class GameRepository(private val context: Context) {
         return if (f.exists() && f.length() > 0L) runCatching { f.readBytes() }.getOrNull() else null
     }
 
+    fun hasSavedStateFor(gameId: String): Boolean {
+        val sid = safeId(gameId)
+        return File(statesDir, "$sid.state").let { it.exists() && it.length() > 0L } ||
+            colorSaveFileFor(gameId).let { it.exists() && it.length() > 0L } ||
+            eepromFileFor(gameId).let { it.exists() && it.length() > 0L }
+    }
+
+    /** Exports a single device edition/session's isolated save state (.state, .sav, EEPROM, VRAM) into a ZIP stream. */
+    fun exportDeviceStateBackup(
+        gameId: String,
+        displayName: String,
+        outputStream: java.io.OutputStream
+    ): Int {
+        val sid = safeId(gameId)
+        var count = 0
+        ZipOutputStream(outputStream.buffered()).use { zos ->
+            fun addIfPresent(file: File, entryName: String) {
+                if (file.isFile && file.length() > 0L) {
+                    zos.putNextEntry(ZipEntry(entryName))
+                    file.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                    count++
+                }
+            }
+            addIfPresent(File(statesDir, "$sid.state"), "state.bin")
+            addIfPresent(colorSaveFileFor(gameId), "color.sav")
+            addIfPresent(eepromFileFor(gameId), "eeprom.bin")
+            addIfPresent(File(vramDir, "$sid.vram"), "vram.bin")
+
+            val meta = buildJsonObject {
+                put("app", JsonPrimitive("Emugotchi"))
+                put("type", JsonPrimitive("single_device_state"))
+                put("gameId", JsonPrimitive(gameId))
+                put("displayName", JsonPrimitive(displayName))
+                put("exportedAtMs", JsonPrimitive(System.currentTimeMillis()))
+                put("filesCount", JsonPrimitive(count))
+            }.toString()
+            zos.putNextEntry(ZipEntry("device_save_meta.json"))
+            zos.write(meta.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        return count
+    }
+
+    /** Restores a single device edition/session's saved state from a backup ZIP stream. */
+    fun importDeviceStateBackup(gameId: String, inputStream: InputStream): Int {
+        val sid = safeId(gameId)
+        var restored = 0
+        ZipInputStream(inputStream.buffered()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                if (!entry.isDirectory) {
+                    val bytes = zis.readBytes()
+                    if (bytes.isNotEmpty()) {
+                        val base = entry.name.substringAfterLast('/')
+                        when {
+                            base == "state.bin" || base.endsWith(".state", ignoreCase = true) -> {
+                                File(statesDir, "$sid.state").writeBytes(bytes)
+                                restored++
+                            }
+                            base == "color.sav" || base.endsWith(".sav", ignoreCase = true) -> {
+                                colorSaveFileFor(gameId).writeBytes(bytes)
+                                restored++
+                            }
+                            base == "eeprom.bin" || base.endsWith("_eeprom.bin", ignoreCase = true) -> {
+                                eepromFileFor(gameId).writeBytes(bytes)
+                                restored++
+                            }
+                            base == "vram.bin" || base.endsWith(".vram", ignoreCase = true) -> {
+                                File(vramDir, "$sid.vram").writeBytes(bytes)
+                                restored++
+                            }
+                        }
+                    }
+                }
+                zis.closeEntry()
+            }
+        }
+        return restored
+    }
+
+    /** Clears all persisted save state files (.state, .sav, EEPROM, VRAM) for a single edition/session. */
+    fun clearDeviceSavedState(gameId: String) {
+        deleteStateBytes(gameId)
+        deleteColorSaveFile(gameId)
+    }
+
     /**
      * Packages a complete self-contained ZIP bundle (config, SVG faceplate, ROMs, EEPROM / Color NOR save,
      * Paradise cached device key, live CPU state, and LCD style settings) for streaming over Wear OS
@@ -1677,7 +1764,7 @@ class GameRepository(private val context: Context) {
                 instanceFollowRedirects = false
                 connectTimeout = 25_000
                 readTimeout = 45_000
-                setRequestProperty("User-Agent", "Emugotchi/3.6.0 (Android)")
+                setRequestProperty("User-Agent", "Emugotchi/3.6.1 (Android)")
             }
             val code = c.responseCode
             if (code in 300..399) {
@@ -1950,7 +2037,7 @@ class GameRepository(private val context: Context) {
 
                 val metaJson = buildJsonObject {
                     put("app", JsonPrimitive("Emugotchi"))
-                    put("version", JsonPrimitive("3.6.0"))
+                    put("version", JsonPrimitive("3.6.1"))
                     put("exportedAtMs", JsonPrimitive(System.currentTimeMillis()))
                     put("filesCount", JsonPrimitive(count))
                 }.toString()

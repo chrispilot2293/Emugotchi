@@ -137,7 +137,7 @@ class S1C33ColorCore private constructor(
 
         val keepSleepClear = (state.stayAwake || (state.rtcMult > 1 && dev.wakePressLost)) && dev.hasSleepFlag
         val sleepOff = dev.sleepFlag - dev.a0ramBase
-        val baseQuantum = if (watchLowPowerMode) 512L else 256L
+        val baseQuantum = if (watchLowPowerMode) 1024L else 256L
 
         while (state.emuSecs < targetEmuSecs && state.cycles < maxCyc && !state.stopped) {
             cpu.step()
@@ -301,11 +301,13 @@ class S1C33ColorCore private constructor(
         if (state.dev.nfcPn512) {
             val peer = state.linkPeer
             if (peer != null) {
-                // Linked 4U <-> 4U+ BUMP: assert mutual PN512 RF field edges cleanly without fighting local tag
-                state.pn512.onPeerFieldChanged(on)
-                peer.receiveNfcPayload(byteArrayOf(0xFE.toByte(), if (on) 1 else 0))
+                // Linked 4U <-> 4U+ BUMP: pulse mutual RF field wake cleanly without freezing R_STATUS1
                 if (on) {
+                    state.pn512.pulsePeerBumpWake()
                     peer.receiveNfcPayload(byteArrayOf(0xFF.toByte(), 0x42, 0x55, 0x4D, 0x50))
+                } else {
+                    state.pn512.onPeerFieldChanged(false)
+                    peer.receiveNfcPayload(byteArrayOf(0xFE.toByte(), 0))
                 }
             } else if (on && !state.tn4u.cardArmed && !state.tn4u.peerArmed && state.nfcVPeer == null) {
                 // Trigger TamaNest native 4U/4U+ BUMP (passive RF-ON/RF-OFF field sequence in home room)
@@ -330,8 +332,9 @@ class S1C33ColorCore private constructor(
             state.link.reset()
             state.pn512.peerRfOn = false
         } else if (state.dev.nfcPn512) {
-            // Wake PN512 field detector when two 4U / 4U+ devices pair in dual-device link mode
-            state.pn512.onPeerFieldChanged(true)
+            // Do NOT force peerRfOn=true on idle link attach; real PN512 TxControl drives peerRfOn!
+            state.pn512.peerRfOn = false
+            state.link.reset()
         }
     }
 
@@ -353,8 +356,7 @@ class S1C33ColorCore private constructor(
         if (data.contentEquals(S1C33Tn4u.CMD_BUMP)) {
             val peer = state.linkPeer
             if (peer != null) {
-                state.pn512.onPeerFieldChanged(true)
-                peer.receiveNfcPayload(byteArrayOf(0xFE.toByte(), 1))
+                state.pn512.pulsePeerBumpWake()
                 peer.receiveNfcPayload(byteArrayOf(0xFF.toByte(), 0x42, 0x55, 0x4D, 0x50))
             } else {
                 state.tn4u.requestBump()
@@ -384,7 +386,7 @@ class S1C33ColorCore private constructor(
         }
         // Virtual BUMP field-wake signal from linked peer 4U / 4U+
         if (data.size == 5 && data[0] == 0xFF.toByte() && data[1] == 0x42.toByte() && data[2] == 0x55.toByte()) {
-            state.pn512.onPeerFieldChanged(true)
+            state.pn512.pulsePeerBumpWake()
             return
         }
         // TamaNest TC01 Touch Card binary -> stage ISO 14443-4 / APDU card target
@@ -409,14 +411,13 @@ class S1C33ColorCore private constructor(
             return
         }
         // Live peer-to-peer NFC RF frame from another S1C33ColorCore:
-        // Deliver immediately when PN512 is actively listening (matches tamaemu in-process pn512_rf_deliver);
-        // otherwise queue briefly for the peer's next lockstep slice and fire a single field-edge wake.
+        // Deliver immediately when PN512 is actively listening; otherwise queue cleanly for the
+        // peer's next lockstep slice without firing a spurious RF-ON edge mid-transaction.
         val pn = state.pn512
         if (pn.rxWait != 0 && pn.fifoN == 0 && pn.airR >= pn.airN) {
             pn.rfDeliver(data, data.size)
         } else {
             state.link.enqueueNfcFrame(data, addCrc = true)
-            periph.nfcFieldEdge()
         }
     }
 

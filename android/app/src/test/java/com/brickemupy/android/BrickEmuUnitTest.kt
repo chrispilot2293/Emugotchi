@@ -673,12 +673,12 @@ class BrickEmuUnitTest {
         assertFalse(v3.canLinkWith(ura))
         assertFalse(ura.canLinkWith(v3))
 
-        // Plus Color / Hexagontchi compatible ONLY with +C, Hexagontchi, and iD (not iD L)
+        // Plus Color / Hexagontchi compatible with +C, Hexagontchi, iD, and iD L (re-enabled in v3.6.1)
         assertTrue(plusC.canLinkWith(plusC))
         assertTrue(plusC.canLinkWith(hexa))
         assertTrue(plusC.canLinkWith(id))
-        assertFalse(plusC.canLinkWith(idl))
-        assertFalse(idl.canLinkWith(plusC))
+        assertTrue(plusC.canLinkWith(idl))
+        assertTrue(idl.canLinkWith(plusC))
         assertFalse(plusC.canLinkWith(ps))
         assertFalse(plusC.canLinkWith(t4u))
         assertFalse(plusC.canLinkWith(t4up))
@@ -1409,8 +1409,57 @@ class BrickEmuUnitTest {
         assertFalse(com.brickemupy.android.emulation.AttentionCallDetector.hasSignificantPcmEnergy(ShortArray(64) { 0 }))
         assertTrue(com.brickemupy.android.emulation.AttentionCallDetector.hasSignificantPcmEnergy(ShortArray(64) { 4000 }))
     }
+
+    @Test
+    fun v361_releaseVerification() {
+        // 1. Connection V3 / Uratama 38 kHz pulse-width IR codec round-trip + FTDI 2-byte header stripping
+        val connPayload = byteArrayOf(0x3C, 0xA5.toByte(), 0x00, 0xFF.toByte(), 0x71)
+        val connPulses = com.brickemupy.android.irda.IrdaPulseCodec.encodeConnectionPulseWidthBytes(connPayload)
+        assertEquals("Expected AGC header + bit pulses + stop burst", 2 + connPayload.size * 16 + 1, connPulses.size)
+        val connDecoded = com.brickemupy.android.irda.IrdaPulseCodec.decodeConnectionPulseWidthBytes(connPulses)
+        assertEquals(connPayload.toList(), connDecoded.toList())
+
+        val summary = com.brickemupy.android.irda.IrdaPulseCodec.analyzePulseFrame(connPulses)
+        assertTrue("Expected diagnostic summary to identify Connection Pulse-Width, got: $summary", summary.contains("Connection V3/Uratama Pulse-Width"))
+        assertTrue("Expected diagnostic summary to show decoded hex bytes, got: $summary", summary.contains("3C A5 00 FF 71"))
+
+        // FTDI 64-byte USB bulk packets prepend 2 modem-status bytes per chunk
+        val ftdiRaw = ByteArray(70)
+        ftdiRaw[0] = 0x31; ftdiRaw[1] = 0x60 // Chunk 0 status header
+        ftdiRaw[2] = 0xAA.toByte(); ftdiRaw[63] = 0xBB.toByte()
+        ftdiRaw[64] = 0x31; ftdiRaw[65] = 0x60 // Chunk 1 status header
+        ftdiRaw[66] = 0xCC.toByte(); ftdiRaw[69] = 0xDD.toByte()
+        val ftdiClean = com.brickemupy.android.irda.IrdaPulseCodec.stripFtdiStatusHeaders(ftdiRaw, ftdiRaw.size, 64)
+        assertEquals(66, ftdiClean.size)
+        assertEquals(0xAA.toByte(), ftdiClean[0])
+        assertEquals(0xBB.toByte(), ftdiClean[61])
+        assertEquals(0xCC.toByte(), ftdiClean[62])
+        assertEquals(0xDD.toByte(), ftdiClean[65])
+
+        // 2. 4U / 4U+ PN512 R_STATUS1 bit 4 (IRq) must NOT stay stuck high solely because peerRfOn is true
+        val s4u = com.brickemupy.android.cores.s1c33.S1C33State(
+            com.brickemupy.android.cores.s1c33.S1C33Devices.find("4u")!!
+        )
+        val pn = s4u.pn512
+        pn.reset()
+        pn.peerRfOn = true
+        pn.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_DIVIRQ] = 0
+        pn.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_COMIRQ] = 0
+        pn.hostByte(0x80 or com.brickemupy.android.cores.s1c33.S1C33Pn512.R_STATUS1)
+        val status1NoIrq = pn.txq[(pn.txqW - 1) and (com.brickemupy.android.cores.s1c33.S1C33Consts.PN512_TXQ_N - 1)].toInt() and 0xFF
+        assertEquals("Bit 4 IRq must be 0 when ComIrq/DivIrq are clear even with RF field on", 0, status1NoIrq and 0x10)
+        assertEquals("Bit 2 RF field indicator should remain set when peerRfOn is true", 0x04, status1NoIrq and 0x04)
+
+        // When an enabled ComIrq bit IS set, bit 4 IRq MUST assert
+        pn.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_COMIEN] = com.brickemupy.android.cores.s1c33.S1C33Pn512.IRQ_RX.toByte()
+        pn.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_COMIRQ] = com.brickemupy.android.cores.s1c33.S1C33Pn512.IRQ_RX.toByte()
+        pn.hostByte(0x80 or com.brickemupy.android.cores.s1c33.S1C33Pn512.R_STATUS1)
+        val status1WithIrq = pn.txq[(pn.txqW - 1) and (com.brickemupy.android.cores.s1c33.S1C33Consts.PN512_TXQ_N - 1)].toInt() and 0xFF
+        assertEquals("Bit 4 IRq must assert when enabled IRQ_RX is pending", 0x10, status1WithIrq and 0x10)
+
+        // 3. Cortex-M3 MyLab & Snapdragon Wear fast-mode grain constants
+        assertEquals(256, com.brickemupy.android.cores.capybara.CortexM3Cpu.GRAIN_PERIPHERIQUES)
+        assertEquals(512, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
+        assertEquals(1024, com.brickemupy.android.cores.capybara.CortexM3Cpu.WATCH_GRAIN_PERIPHERIQUES)
+    }
 }
-
-
-
-

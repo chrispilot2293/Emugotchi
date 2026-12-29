@@ -2,4 +2,6 @@
 <paths>
     <cache-path name="wear_apk_export" path="wear_apk_export/" />
     <cache-path name="app_updates" path="app_updates/" />
+    <cache-path name="irda_logs" path="irda_logs/" />
+    <cache-path name="state_backups" path="state_backups/" />
 </paths>

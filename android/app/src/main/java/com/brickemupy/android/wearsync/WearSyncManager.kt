@@ -426,9 +426,87 @@ object PhoneWearMirrorHub {
         }
     }
 
+    // Off-thread conflating color encoder so JPEG compression NEVER blocks the phone emulator CPU thread
+    private val colorMirrorExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "Emugotchi-WearColorMirror").apply { isDaemon = true }
+    }
+    private val colorEncodeQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val btColorInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val btColorInFlightSinceMs = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var pendingColorPixels: IntArray? = null
+    @Volatile private var pendingColorW: Int = 0
+    @Volatile private var pendingColorH: Int = 0
+    @Volatile private var pendingColorGameId: String? = null
+    @Volatile private var lastColorPixelHash: Long = 0L
+
+    private fun computeSampledPixelHash(pixels: IntArray): Long {
+        var h = 1125899906842597L xor pixels.size.toLong()
+        val step = (pixels.size / 192).coerceAtLeast(1)
+        var i = 0
+        while (i < pixels.size) {
+            h = h * 31L + pixels[i].toLong()
+            i += step
+        }
+        return h
+    }
+
     /**
-     * Streams a compressed 128x128 RGB Color Tamagotchi JPEG frame to connected Wear OS watches
-     * and awake Watch Face subscribers at ~12.5 FPS.
+     * Non-blocking latest-frame submitter called from color emulator threads (`EmulatorViewModel` /
+     * `PhoneWearMirrorService`). Copies only when the pixel hash changed and runs compact JPEG
+     * encoding + Bluetooth/Wi-Fi streaming on a dedicated background thread with backpressure.
+     */
+    fun submitColorFrameAsync(
+        context: Context,
+        pixelsArgb: IntArray,
+        width: Int,
+        height: Int,
+        gameId: String?
+    ) {
+        if (!hasMirrorWatches() && watchFaceSubNodes.isEmpty()) return
+        val now = SystemClock.uptimeMillis()
+        val minInterval = if (networkClients.isNotEmpty()) 50L else MIN_COLOR_FRAME_INTERVAL_MS
+        if (now - lastColorSentMs.get() < minInterval) return
+        val hash = computeSampledPixelHash(pixelsArgb)
+        if (hash == lastColorPixelHash && lastKnownColorFrame != null) return
+        lastColorPixelHash = hash
+
+        pendingColorPixels = pixelsArgb.copyOf()
+        pendingColorW = width
+        pendingColorH = height
+        pendingColorGameId = gameId
+
+        if (colorEncodeQueued.compareAndSet(false, true)) {
+            val appCtx = context.applicationContext
+            colorMirrorExecutor.execute {
+                try {
+                    while (true) {
+                        val px = pendingColorPixels ?: break
+                        val w = pendingColorW
+                        val h = pendingColorH
+                        val gid = pendingColorGameId
+                        pendingColorPixels = null
+                        val maxDim = if (networkClients.isNotEmpty()) 160 else 128
+                        val quality = if (networkClients.isNotEmpty()) 68 else 55
+                        val jpg = com.brickemupy.android.emulation.TamaColorSession.encodeFrameJpegCompact(
+                            pixelsArgb = px,
+                            width = w,
+                            height = h,
+                            maxDim = maxDim,
+                            quality = quality
+                        )
+                        broadcastColorFrame(appCtx, jpg, force = false, gameId = gid)
+                        if (pendingColorPixels == null) break
+                    }
+                } finally {
+                    colorEncodeQueued.set(false)
+                }
+            }
+        }
+    }
+
+    /**
+     * Streams a compressed Color Tamagotchi JPEG frame to connected Wear OS watches
+     * and awake Watch Face subscribers with Bluetooth in-flight backpressure so input never lags.
      */
     fun broadcastColorFrame(context: Context, encodedFrame: ByteArray, force: Boolean = false, gameId: String? = null) {
         val copy = encodedFrame.copyOf()
@@ -439,7 +517,8 @@ object PhoneWearMirrorHub {
         if (!hasMirror && !hasWf) return
 
         val now = SystemClock.uptimeMillis()
-        if (!force && (now - lastColorSentMs.get() < MIN_COLOR_FRAME_INTERVAL_MS)) return
+        val minInterval = if (networkClients.isNotEmpty()) 45L else MIN_COLOR_FRAME_INTERVAL_MS
+        if (!force && (now - lastColorSentMs.get() < minInterval)) return
         lastColorSentMs.set(now)
 
         if (networkClients.isNotEmpty()) {
@@ -447,9 +526,21 @@ object PhoneWearMirrorHub {
         }
         val targets = (mirrorNodes + watchFaceSubNodes).distinct()
         if (targets.isNotEmpty()) {
+            // Avoid piling up stale JPEGs in the Bluetooth Wearable queue (keeps Crown/Button input instant!)
+            if (!force && btColorInFlight.get() && (now - btColorInFlightSinceMs.get()) < 180L) {
+                return
+            }
+            btColorInFlight.set(true)
+            btColorInFlightSinceMs.set(now)
             val client = Wearable.getMessageClient(context.applicationContext)
+            val remaining = java.util.concurrent.atomic.AtomicInteger(targets.size)
             for (nodeId in targets) {
                 client.sendMessage(nodeId, WearSyncManager.PATH_LIVE_COLOR, copy)
+                    .addOnCompleteListener {
+                        if (remaining.decrementAndGet() <= 0) {
+                            btColorInFlight.set(false)
+                        }
+                    }
             }
         }
     }

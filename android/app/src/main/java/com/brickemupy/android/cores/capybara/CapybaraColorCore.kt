@@ -104,6 +104,8 @@ class CapybaraColorCore private constructor(
         attenteTeDecalage = if (isPix) null else AttenteTe.chercher(bus.flash.data, tePinId)
         attenteTe = null
 
+        cpu.myLabFastMode = isMyLab
+        cpu.watchFastMode = watchLowPowerMode
         cpu.reset(bus, periph)
         periph.uart.reinitialiser()
         audio.reset(cpu.cycles)
@@ -116,6 +118,7 @@ class CapybaraColorCore private constructor(
 
     override fun setWatchLowPowerMode(enabled: Boolean) {
         watchLowPowerMode = enabled
+        cpu.watchFastMode = enabled
     }
 
     override val isDisplayAwake: Boolean
@@ -163,8 +166,16 @@ class CapybaraColorCore private constructor(
             val mult = rtcMult.coerceIn(1, 8)
             val targetCycles = CYCLES_PER_FRAME * mult.toLong()
             val startCycles = cpu.cycles
-            val budgetNs = if (lowPower) WATCH_FRAME_BUDGET_NS else FRAME_BUDGET_NS
-            val chunkCycles = if (lowPower) WATCH_CYCLES_PER_CHUNK else CYCLES_PER_CHUNK
+            val budgetNs = when {
+                lowPower -> WATCH_FRAME_BUDGET_NS
+                isMyLab -> MYLAB_FRAME_BUDGET_NS
+                else -> FRAME_BUDGET_NS
+            }
+            val chunkCycles = when {
+                lowPower -> WATCH_CYCLES_PER_CHUNK
+                isMyLab -> MYLAB_CYCLES_PER_CHUNK
+                else -> CYCLES_PER_CHUNK
+            }
             val deadlineNs = System.nanoTime() + budgetNs
             var chunks = 0
 
@@ -175,15 +186,17 @@ class CapybaraColorCore private constructor(
                 chunks++
                 forwardPeerUart()
                 drainPendingPeerRx()
-                audio.sampleAfterChunk(
-                    cycles = cpu.cycles,
-                    bus = bus,
-                    periph = periph,
-                    edition = edition,
-                    entrySp = loadReport.entrySp,
-                    entryPc = loadReport.entryPc,
-                    hasReport = true
-                )
+                if (!lowPower || (chunks and 1) == 1) {
+                    audio.sampleAfterChunk(
+                        cycles = cpu.cycles,
+                        bus = bus,
+                        periph = periph,
+                        edition = edition,
+                        entrySp = loadReport.entrySp,
+                        entryPc = loadReport.entryPc,
+                        hasReport = true
+                    )
+                }
                 if (!StepCode.isOk(res)) break
                 if (chunks >= MAX_CHUNKS_PER_FRAME * mult) break
             }
@@ -636,7 +649,11 @@ class CapybaraColorCore private constructor(
         val w2 = te?.teteTantQueBas1 ?: -1
         val hasMyLabCard = myLabCard != null
         val canFastBatch = (pb == null)
-        val maxInstrPerChunk = if (watchLowPowerMode) WATCH_INSTRUCTIONS_PER_CHUNK else INSTRUCTIONS_PER_CHUNK
+        val maxInstrPerChunk = when {
+            watchLowPowerMode -> WATCH_INSTRUCTIONS_PER_CHUNK
+            isMyLab -> MYLAB_INSTRUCTIONS_PER_CHUNK
+            else -> INSTRUCTIONS_PER_CHUNK
+        }
         val chunkStartCycles = cpu.cycles
         var executed = 0
         while (executed < maxInstrPerChunk) {
@@ -880,12 +897,15 @@ class CapybaraColorCore private constructor(
 
         private const val CYCLES_PER_FRAME: Long = 1_600_000L // 96 MHz / 60 Hz
         private const val CYCLES_PER_CHUNK: Long = 160_000L // 10 audio slices per 60 Hz frame
-        private const val WATCH_CYCLES_PER_CHUNK: Long = 400_000L // 4 slices/frame on Wear OS to cut overhead
+        private const val MYLAB_CYCLES_PER_CHUNK: Long = 400_000L // Faster 4-slice MyLab cadence without altering Paradise
+        private const val WATCH_CYCLES_PER_CHUNK: Long = 800_000L // 2 slices/frame on Snapdragon Wear OS
         private const val INSTRUCTIONS_PER_CHUNK: Int = 8_000
-        private const val WATCH_INSTRUCTIONS_PER_CHUNK: Int = 20_000
+        private const val MYLAB_INSTRUCTIONS_PER_CHUNK: Int = 48_000
+        private const val WATCH_INSTRUCTIONS_PER_CHUNK: Int = 60_000
         private const val MAX_CHUNKS_PER_FRAME: Int = 128
         private const val FRAME_BUDGET_NS: Long = 22_000_000L // 22 ms safety cap
-        private const val WATCH_FRAME_BUDGET_NS: Long = 30_000_000L // Allow watch CPU to finish 96 MHz slice cleanly
+        private const val MYLAB_FRAME_BUDGET_NS: Long = 32_000_000L // Extra headroom for MyLab 320x240/SD bursts
+        private const val WATCH_FRAME_BUDGET_NS: Long = 28_000_000L // Clean watch frame pacing on Cortex-A53
         private const val PLAFOND_ATTENTE: Int = 65_536
         private const val WFI_OPCODE: Int = 0xBF30
 

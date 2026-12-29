@@ -57,6 +57,35 @@ class TamaColorSession {
             return baos.toByteArray()
         }
 
+        /**
+         * Fast compact JPEG encoder for Wear OS Live Mirror streaming: downscales oversized
+         * Paradise/MyLab buffers (> [maxDim]) so every mirrored Bluetooth frame stays ~2-4 KB.
+         */
+        fun encodeFrameJpegCompact(
+            pixelsArgb: IntArray,
+            width: Int = PANEL_W,
+            height: Int = PANEL_H,
+            maxDim: Int = 128,
+            quality: Int = 58
+        ): ByteArray {
+            val w = width.coerceAtLeast(1)
+            val h = height.coerceAtLeast(1)
+            val src = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            src.setPixels(pixelsArgb, 0, w, 0, 0, w, h)
+            val target = if (w > maxDim || h > maxDim) {
+                val scale = maxDim.toFloat() / maxOf(w, h).toFloat()
+                val tw = (w * scale).toInt().coerceAtLeast(1)
+                val th = (h * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(src, tw, th, false).also { if (it !== src) src.recycle() }
+            } else {
+                src
+            }
+            val baos = ByteArrayOutputStream(3072)
+            target.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            target.recycle()
+            return baos.toByteArray()
+        }
+
         fun createCore(
             deviceKey: String,
             romPath: String,
@@ -248,7 +277,7 @@ class TamaColorSession {
         running.set(true)
         val t = Thread({ runLoop() }, "Emugotchi-Color-${core.coreTag}").apply {
             isDaemon = true
-            priority = Thread.NORM_PRIORITY + 1
+            priority = if (watchLowPowerMode) Thread.MAX_PRIORITY - 1 else Thread.NORM_PRIORITY + 1
             start()
         }
         thread = t

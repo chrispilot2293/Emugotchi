@@ -140,6 +140,20 @@ class CortexM3Cpu {
     private var cyclesEnAttente: Int = 0
     var entretienFait: Boolean = false
 
+    /** Snapdragon Wear OS standalone fast-path: 4x coarser peripheral grain & 2x cycle-per-instruction scaling. */
+    @Volatile
+    var watchFastMode: Boolean = false
+
+    /** MyLab speed boost (leaves main Paradise timing untouched): coarser peripheral grain & fast trap range check. */
+    @Volatile
+    var myLabFastMode: Boolean = false
+
+    private inline fun activeGrain(): Int = when {
+        watchFastMode -> WATCH_GRAIN_PERIPHERIQUES
+        myLabFastMode -> MYLAB_GRAIN_PERIPHERIQUES
+        else -> GRAIN_PERIPHERIQUES
+    }
+
     // Direct-mapped 16K instruction fetch cache (capybara PR #25 perf/instruction-cache)
     private val cachePc = IntArray(CACHE_SIZE) { -1 }
     private val cacheW1 = IntArray(CACHE_SIZE)
@@ -206,6 +220,8 @@ class CortexM3Cpu {
         val cW1 = cacheW1
         val cW2 = cacheW2
         val cLong = cacheLong
+        val watchScale = watchFastMode
+        val wfiCap = if (watchScale) 65_536 else 16_384
 
         while (executed < budget) {
             val pc = r.pc
@@ -214,7 +230,7 @@ class CortexM3Cpu {
             ) {
                 break
             }
-            if (myLabTraps && (
+            if (myLabTraps && (pc and 0xFFFF_0000.toInt()) == 0x1000_0000 && (
                     pc == 0x1000_9110 || pc == 0x1000_914C || pc == 0x1000_9150 ||
                         pc == 0x1000_9178 || pc == 0x1000_9194 ||
                         pc == 0x1000_F348 || pc == 0x1000_F388 || pc == 0x1000_F3B0
@@ -259,7 +275,7 @@ class CortexM3Cpu {
                 val taken = Thumb16.evalCondition(cond, r)
                 advanceItstate()
                 if (!taken) {
-                    finishExecution(1, periph)
+                    finishExecution(if (watchScale) 2 else 1, periph)
                     executed++
                     if (entretienFait) break
                     continue
@@ -270,7 +286,7 @@ class CortexM3Cpu {
             if (!is32 && w1 == 0xBF30 && !inItBlock && r.primask == 0 && !r.isHandlerMode && !nv.enAttente &&
                 !periph.snsys.powerDownRequested && !periph.pmu.deepSleepActive
             ) {
-                val skipped = laisserPasserWfi(periph, 16_384)
+                val skipped = laisserPasserWfi(periph, wfiCap)
                 executed += if (skipped > 0) 16 else 1
                 break
             }
@@ -295,7 +311,7 @@ class CortexM3Cpu {
             }
 
             if (res >= 0) {
-                finishExecution(res, periph)
+                finishExecution(if (watchScale) (res shl 1) else res, periph)
                 executed++
             } else {
                 if (res == StepCode.HALT) isHalted = true
@@ -474,7 +490,7 @@ class CortexM3Cpu {
             }
             val counter = regs.r[0]
             if (counter <= 0) break // 0 or negative (unsigned > Int.MAX_VALUE) -> let interpreter exit loop
-            val beforeTick = (GRAIN_PERIPHERIQUES - 1 - cyclesEnAttente) / 4
+            val beforeTick = (activeGrain() - 1 - cyclesEnAttente) / 4
             val maxByBudget = (budget - steps) / 3
             val rounds = minOf(counter, minOf(beforeTick, maxByBudget))
             if (rounds > 0) {
@@ -512,7 +528,7 @@ class CortexM3Cpu {
             nvic.requestIrq(DmaController.IRQ)
         }
         cyclesEnAttente += cyc
-        if (cyclesEnAttente >= GRAIN_PERIPHERIQUES) {
+        if (cyclesEnAttente >= activeGrain()) {
             val elapsed = cyclesEnAttente
             cyclesEnAttente = 0
             entretenirPeripheriques(elapsed, periph)
@@ -522,6 +538,7 @@ class CortexM3Cpu {
 
     /** Zero-allocation fast-forward during normal WFI idle until an interrupt becomes pending. */
     fun laisserPasserWfi(periph: Peripherals, plafond: Int): Int {
+        val grain = activeGrain()
         var ecoules = 0
         while (ecoules < plafond) {
             if (isHalted ||
@@ -533,7 +550,7 @@ class CortexM3Cpu {
                 break
             }
             val rem = plafond - ecoules
-            val toGrain = (GRAIN_PERIPHERIQUES - cyclesEnAttente).coerceAtLeast(1)
+            val toGrain = (grain - cyclesEnAttente).coerceAtLeast(1)
             val pas = if (toGrain < rem) toGrain else rem
             finishExecution(pas, periph)
             ecoules += pas
@@ -543,6 +560,7 @@ class CortexM3Cpu {
 
     /** Zero-allocation fast-forward during deep sleep WFI wait. */
     fun laisserPasserVeille(periph: Peripherals, plafond: Int): Int {
+        val grain = activeGrain()
         var ecoules = 0
         while (ecoules < plafond) {
             if (isHalted ||
@@ -555,7 +573,7 @@ class CortexM3Cpu {
                 break
             }
             val rem = plafond - ecoules
-            val toGrain = (GRAIN_PERIPHERIQUES - cyclesEnAttente).coerceAtLeast(1)
+            val toGrain = (grain - cyclesEnAttente).coerceAtLeast(1)
             val pas = if (toGrain < rem) toGrain else rem
             finishExecution(pas, periph)
             ecoules += pas
@@ -565,6 +583,7 @@ class CortexM3Cpu {
 
     /** Zero-allocation fast-forward during LCD TE pin busy-wait loops. */
     fun laisserPasserTe(periph: Peripherals, plafond: Int, mask: Int, tantQueHaut: Boolean): Int {
+        val grain = activeGrain()
         var ecoules = 0
         while (ecoules < plafond) {
             if (isHalted ||
@@ -578,7 +597,7 @@ class CortexM3Cpu {
                 break
             }
             val rem = plafond - ecoules
-            val toGrain = (GRAIN_PERIPHERIQUES - cyclesEnAttente).coerceAtLeast(1)
+            val toGrain = (grain - cyclesEnAttente).coerceAtLeast(1)
             val pas = if (toGrain < rem) toGrain else rem
             finishExecution(pas, periph)
             ecoules += pas
@@ -700,6 +719,8 @@ class CortexM3Cpu {
 
     companion object {
         const val GRAIN_PERIPHERIQUES: Int = 256
+        const val MYLAB_GRAIN_PERIPHERIQUES: Int = 512
+        const val WATCH_GRAIN_PERIPHERIQUES: Int = 1024
         const val CACHE_SIZE: Int = 1 shl 14
         const val CACHE_MASK: Int = CACHE_SIZE - 1
 

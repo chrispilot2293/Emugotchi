@@ -21,6 +21,40 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
+enum class WearDeviceCategory(val title: String) {
+    TAMAGOTCHI_COLOR("Tamagotchi Color"),
+    TAMAGOTCHI_CLASSIC("Tamagotchi Classic"),
+    DIGIMON("Digimon"),
+    BRICK_AND_OTHER("Brick Games & Other")
+}
+
+fun classifyWearCategory(id: String, displayName: String, core: String): WearDeviceCategory {
+    val lowName = displayName.lowercase()
+    val lowId = id.lowercase()
+    val upCore = core.uppercase()
+    if (upCore == "GPCE4_DMC" || upCore == "GPCE4_PENC" ||
+        lowName.contains("digimon") || lowName.contains("digivice") ||
+        lowName.contains("d-tector") || lowName.contains("d-power") ||
+        lowId.contains("digimon") || lowId.contains("pendulum")
+    ) {
+        return WearDeviceCategory.DIGIMON
+    }
+    val isColor = upCore in setOf(
+        "S1C33", "GPBT03", "SONIX_CM3", "SONIX_PIX", "T7_6502", "UNSP_SMART", "MONSTER_ROM"
+    )
+    if (isColor) {
+        return WearDeviceCategory.TAMAGOTCHI_COLOR
+    }
+    if (lowName.contains("tamagotchi") || lowName.contains("uratama") || lowName.contains("devilgotchi") ||
+        lowName.contains("santaclautch") || lowName.contains("tamaotch") || lowName.contains("yasashii") ||
+        lowName.contains("umino") || lowName.contains("morino") || lowName.contains("genjintch") ||
+        lowName.contains("mothra") || lowId.contains("tamagotchi") || upCore == "TNX9_DEVIL"
+    ) {
+        return WearDeviceCategory.TAMAGOTCHI_CLASSIC
+    }
+    return WearDeviceCategory.BRICK_AND_OTHER
+}
+
 data class WearGameItem(
     val id: String,
     val displayName: String,
@@ -28,6 +62,9 @@ data class WearGameItem(
     val dir: File,
     val isSyncedFromPhone: Boolean
 ) {
+    val category: WearDeviceCategory
+        get() = classifyWearCategory(id, displayName, core)
+
     val isColorTama: Boolean
         get() = core.equals("S1C33", ignoreCase = true) ||
             core.equals("GPBT03", ignoreCase = true) ||
@@ -62,6 +99,9 @@ data class WearRemoteGameEntry(
     val displayName: String,
     val core: String
 ) {
+    val category: WearDeviceCategory
+        get() = classifyWearCategory(id, displayName, core)
+
     val isColorTama: Boolean
         get() = core.equals("S1C33", ignoreCase = true) ||
             core.equals("GPBT03", ignoreCase = true) ||
@@ -329,6 +369,37 @@ class WearSyncedStore(private val context: Context) {
         return runCatching {
             val f = File(File(context.filesDir, "vram_cache"), "${safeId(gameId)}.vram")
             if (f.exists()) f.readBytes().also { WearLiveVramCache.put(gameId, it) } else null
+        }.getOrNull()
+    }
+
+    private val thumbCache = android.util.LruCache<String, android.graphics.Bitmap>(48)
+
+    /** Renders a synced or starter device's faceplate SVG into a crisp cached thumbnail bitmap. */
+    fun loadDeviceThumbnail(gameId: String, sizePx: Int = 56): android.graphics.Bitmap? {
+        thumbCache.get(gameId)?.takeIf { !it.isRecycled }?.let { return it }
+        val sid = safeId(gameId)
+        val candidates = listOf(
+            File(File(syncedRoot, sid), "faceplate.svg"),
+            File(File(starterRoot, sid), "faceplate.svg")
+        )
+        val svgFile = candidates.firstOrNull { it.isFile && it.length() > 0L } ?: return null
+        return runCatching {
+            val raw = svgFile.readText(Charsets.UTF_8)
+            val sanitized = BrickSvgScene.sanitizeSvgXml(raw)
+            val svg = com.caverock.androidsvg.SVG.getFromString(sanitized)
+            val vb = svg.documentViewBox
+            val vw = (vb?.width() ?: svg.documentWidth).takeIf { it > 0f } ?: 100f
+            val vh = (vb?.height() ?: svg.documentHeight).takeIf { it > 0f } ?: 100f
+            val bmp = android.graphics.Bitmap.createBitmap(sizePx, sizePx, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            val scale = (sizePx * 0.92f) / maxOf(vw, vh)
+            val dx = (sizePx - vw * scale) * 0.5f - (vb?.left ?: 0f) * scale
+            val dy = (sizePx - vh * scale) * 0.5f - (vb?.top ?: 0f) * scale
+            canvas.translate(dx, dy)
+            canvas.scale(scale, scale)
+            svg.renderToCanvas(canvas)
+            thumbCache.put(gameId, bmp)
+            bmp
         }.getOrNull()
     }
 

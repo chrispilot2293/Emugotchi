@@ -1,6 +1,8 @@
 package com.brickemupy.android.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -10,9 +12,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -95,7 +100,7 @@ private data class TamaModelFamily(
     val entries: List<BrickGameEntry>
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(
     uiState: EmulatorUiState,
@@ -110,6 +115,30 @@ fun LibraryScreen(
     var selectedCategory by remember { mutableStateOf(GameCategory.ALL) }
     var onlyPlayable by remember { mutableStateOf(false) }
     var newSessionDialogFamily by remember { mutableStateOf<TamaModelFamily?>(null) }
+    var stateMenuGame by remember { mutableStateOf<BrickGameEntry?>(null) }
+    var confirmClearStateGame by remember { mutableStateOf<BrickGameEntry?>(null) }
+    var pendingBackupGame by remember { mutableStateOf<BrickGameEntry?>(null) }
+    var pendingRestoreGame by remember { mutableStateOf<BrickGameEntry?>(null) }
+
+    val backupStateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        val target = pendingBackupGame
+        pendingBackupGame = null
+        if (uri != null && target != null) {
+            viewModel.backupSingleDeviceState(target, uri)
+        }
+    }
+
+    val restoreStateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val target = pendingRestoreGame
+        pendingRestoreGame = null
+        if (uri != null && target != null) {
+            viewModel.restoreSingleDeviceState(target, uri)
+        }
+    }
 
     // Only Tamagotchi starts expanded; Digimon and all other categories start collapsed by default!
     val expandedGroups = remember {
@@ -395,7 +424,8 @@ fun LibraryScreen(
                                 onPlay = { viewModel.loadGame(it) },
                                 onAttachRom = { onPickRomForGame(it, false) },
                                 onStartNewTama = { handleStartNewTama(it) },
-                                onDeleteSession = { viewModel.deleteCustomTamaSession(it) }
+                                onDeleteSession = { viewModel.deleteCustomTamaSession(it) },
+                                onLongPressDevice = { stateMenuGame = it }
                             )
                         }
                     } else {
@@ -407,7 +437,8 @@ fun LibraryScreen(
                                 shellOverrides = shellOverrides,
                                 viewModel = viewModel,
                                 onPlay = { viewModel.loadGame(game) },
-                                onAttachRom = { onPickRomForGame(game, false) }
+                                onAttachRom = { onPickRomForGame(game, false) },
+                                onLongPress = { stateMenuGame = game }
                             )
                         }
                     }
@@ -430,7 +461,8 @@ fun LibraryScreen(
                     onPlay = { viewModel.loadGame(it) },
                     onAttachRom = { onPickRomForGame(it, false) },
                     onStartNewTama = { handleStartNewTama(it) },
-                    onDeleteSession = { viewModel.deleteCustomTamaSession(it) }
+                    onDeleteSession = { viewModel.deleteCustomTamaSession(it) },
+                    onLongPressDevice = { stateMenuGame = it }
                 )
             }
         } else {
@@ -443,7 +475,8 @@ fun LibraryScreen(
                     shellOverrides = shellOverrides,
                     viewModel = viewModel,
                     onPlay = { viewModel.loadGame(game) },
-                    onAttachRom = { onPickRomForGame(game, false) }
+                    onAttachRom = { onPickRomForGame(game, false) },
+                    onLongPress = { stateMenuGame = game }
                 )
             }
         }
@@ -512,6 +545,128 @@ fun LibraryScreen(
             }
         )
     }
+
+    // Long-press Save State menu for any Library device edition or session
+    stateMenuGame?.let { target ->
+        val hasSave = remember(target.id, activeGameId) { viewModel.hasSavedStateFor(target.id) }
+        AlertDialog(
+            onDismissRequest = { stateMenuGame = null },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    DeviceSvgThumbnail(
+                        entry = target,
+                        shellOverrides = shellOverrides,
+                        viewModel = viewModel,
+                        width = 40.dp,
+                        height = 46.dp
+                    )
+                    Column {
+                        Text(
+                            text = target.variantLabel ?: target.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (hasSave) "Saved state present" else "No saved state on disk yet",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            val slug = (target.variantLabel ?: target.displayName)
+                                .replace(Regex("[^A-Za-z0-9_-]+"), "_")
+                                .trim('_')
+                                .take(36)
+                                .ifBlank { "device" }
+                            val date = java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.US)
+                                .format(java.util.Date())
+                            pendingBackupGame = target
+                            stateMenuGame = null
+                            backupStateLauncher.launch("${slug}_state_$date.zip")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Back Up Saved State")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            pendingRestoreGame = target
+                            stateMenuGame = null
+                            restoreStateLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Icon(Icons.Rounded.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Restore Saved State")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            stateMenuGame = null
+                            confirmClearStateGame = target
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error)
+                    ) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Clear Saved State", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { stateMenuGame = null }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    confirmClearStateGame?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmClearStateGame = null },
+            title = { Text("Clear Saved State?") },
+            text = {
+                Text(
+                    "Delete the saved state and flash/EEPROM save for \"${target.variantLabel ?: target.displayName}\"? Your ROM file will not be removed."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.clearSingleDeviceState(target)
+                        confirmClearStateGame = null
+                    }
+                ) {
+                    Text("Clear State")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearStateGame = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 /**
@@ -532,7 +687,8 @@ private fun TamagotchiTileRow(
     onPlay: (BrickGameEntry) -> Unit,
     onAttachRom: (BrickGameEntry) -> Unit,
     onStartNewTama: (TamaModelFamily) -> Unit,
-    onDeleteSession: (String) -> Unit
+    onDeleteSession: (String) -> Unit,
+    onLongPressDevice: (BrickGameEntry) -> Unit
 ) {
     val expandedFamily = rowFamilies.firstOrNull { it.groupId == expandedGroupId }
     val siblingFamilies = if (expandedFamily != null) {
@@ -562,7 +718,8 @@ private fun TamagotchiTileRow(
                 onPlay = onPlay,
                 onAttachRom = onAttachRom,
                 onStartNewTama = { onStartNewTama(expandedFamily) },
-                onDeleteSession = onDeleteSession
+                onDeleteSession = onDeleteSession,
+                onLongPressDevice = onLongPressDevice
             )
         }
 
@@ -715,6 +872,7 @@ private fun TamagotchiPreviewTile(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ExpandedTamagotchiTileCard(
     family: TamaModelFamily,
@@ -725,7 +883,8 @@ private fun ExpandedTamagotchiTileCard(
     onPlay: (BrickGameEntry) -> Unit,
     onAttachRom: (BrickGameEntry) -> Unit,
     onStartNewTama: () -> Unit,
-    onDeleteSession: (String) -> Unit
+    onDeleteSession: (String) -> Unit,
+    onLongPressDevice: (BrickGameEntry) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val hasActive = family.entries.any { it.id == activeGameId }
@@ -891,7 +1050,6 @@ private fun ExpandedTamagotchiTileCard(
                             family.entries.forEach { variant ->
                                 val isVariantActive = variant.id == activeGameId
                                 Surface(
-                                    onClick = { if (variant.isPlayable) onPlay(variant) else onAttachRom(variant) },
                                     shape = RoundedCornerShape(18.dp),
                                     color = if (isVariantActive) {
                                         cs.primaryContainer.copy(alpha = 0.78f)
@@ -899,7 +1057,13 @@ private fun ExpandedTamagotchiTileCard(
                                         cs.surfaceContainerHigh.copy(alpha = 0.82f)
                                     },
                                     border = if (isVariantActive) BorderStroke(1.5.dp, cs.primary) else null,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .combinedClickable(
+                                            onClick = { if (variant.isPlayable) onPlay(variant) else onAttachRom(variant) },
+                                            onLongClick = { onLongPressDevice(variant) }
+                                        )
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -1138,6 +1302,7 @@ private fun LibraryGroupHeader(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GameLibraryCard(
     game: BrickGameEntry,
@@ -1145,15 +1310,22 @@ private fun GameLibraryCard(
     shellOverrides: Map<String, String>,
     viewModel: EmulatorViewModel,
     onPlay: () -> Unit,
-    onAttachRom: () -> Unit
+    onAttachRom: () -> Unit,
+    onLongPress: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     ElevatedCard(
-        onClick = { if (game.isPlayable) onPlay() else onAttachRom() },
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.elevatedCardColors(
             containerColor = if (isActive) cs.secondaryContainer.copy(alpha = 0.65f) else cs.surfaceContainerLow
-        )
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .combinedClickable(
+                onClick = { if (game.isPlayable) onPlay() else onAttachRom() },
+                onLongClick = onLongPress
+            )
     ) {
         Row(
             modifier = Modifier

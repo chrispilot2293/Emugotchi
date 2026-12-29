@@ -555,6 +555,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                                 }
                                 colorSession.setSpeed(prefs.emulationSpeed)
                                 colorSession.setExternalIrBridge(usbIrdaManager)
+                                usbIrdaManager.setActiveDeviceProtocol(entry.linkProtocolKey)
                             }
                             started // All Color Tamagotchis (S1C33, ON/Meets, Paradise) have hardware RTC!
                         } else {
@@ -567,6 +568,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                             )
                             bridge.setSpeed(prefs.emulationSpeed)
                             bridge.setExternalIrBridge(usbIrdaManager)
+                            usbIrdaManager.setActiveDeviceProtocol(entry.linkProtocolKey)
                             supported
                         }
                     }
@@ -667,11 +669,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             PhoneWearMirrorHub.notifyColorFrameForObservers(gameId, pixelsArgb, width, height)
             val now = android.os.SystemClock.uptimeMillis()
             if (PhoneWearMirrorHub.hasAnyWearConsumers()) {
-                if (now - lastColorWearPushMs >= 95L) {
-                    lastColorWearPushMs = now
-                    val jpg = TamaColorSession.encodeFrameJpeg(pixelsArgb, quality = 70, width = width, height = height)
-                    PhoneWearMirrorHub.broadcastColorFrame(appContext, jpg, gameId = gameId)
-                }
+                PhoneWearMirrorHub.submitColorFrameAsync(appContext, pixelsArgb, width, height, gameId)
             }
             if (now - lastPixCamCheckMs >= 250L) {
                 lastPixCamCheckMs = now
@@ -2216,6 +2214,123 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
         usbIrdaManager.sendTestIrPulse()
         _uiState.update { it.copy(statusMessage = "Sent 38 kHz test IR pulse — check IR LED through a camera") }
+    }
+
+    fun setUsbIrdaDiagnosticEnabled(enabled: Boolean) {
+        usbIrdaManager.setDiagnosticEnabled(enabled)
+    }
+
+    fun clearUsbIrdaDiagnosticLogs() {
+        usbIrdaManager.clearDiagnosticLogs()
+        _uiState.update { it.copy(statusMessage = "Cleared IrDA diagnostic log") }
+    }
+
+    fun saveUsbIrdaDiagnosticLog() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val content = usbIrdaManager.exportDiagnosticLogText()
+            val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+            val fileName = "emugotchi_irda_diag_$stamp.log"
+            val result = runCatching {
+                // Save persistent copy in app Documents/irda_logs/
+                val extDocs = appContext.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS)
+                val logDir = java.io.File(extDocs ?: appContext.filesDir, "irda_logs").apply { mkdirs() }
+                val savedFile = java.io.File(logDir, fileName)
+                savedFile.writeText(content, Charsets.UTF_8)
+
+                // Also stage in cacheDir/irda_logs for FileProvider share sheet so user can save to Downloads/Drive/etc.
+                val shareDir = java.io.File(appContext.cacheDir, "irda_logs").apply { mkdirs() }
+                val shareFile = java.io.File(shareDir, fileName)
+                shareFile.writeText(content, Charsets.UTF_8)
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    appContext,
+                    "${appContext.packageName}.fileprovider",
+                    shareFile
+                )
+                val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                    putExtra(android.content.Intent.EXTRA_SUBJECT, "Emugotchi IrDA Diagnostic Log ($stamp)")
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val chooser = android.content.Intent.createChooser(shareIntent, "Save or Share IrDA Diagnostic Log").apply {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                appContext.startActivity(chooser)
+                savedFile.absolutePath
+            }
+            val msg = result.fold(
+                onSuccess = { "Saved IrDA log ($fileName)" },
+                onFailure = { "Could not save IrDA log: ${it.message}" }
+            )
+            _uiState.update { it.copy(statusMessage = msg) }
+        }
+    }
+
+    // --- Per-Device / Session Save State Management (Library Long-Press Menu) ---
+
+    fun hasSavedStateFor(gameId: String): Boolean =
+        repository.hasSavedStateFor(gameId) || _uiState.value.activeGame?.id == gameId
+
+    fun backupSingleDeviceState(entry: BrickGameEntry, targetUri: Uri) {
+        viewModelScope.launch {
+            val isRunningThis = _uiState.value.activeGame?.id == entry.id && !_uiState.value.isStopped
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (isRunningThis) {
+                        exportCurrentStateBytes()?.let { repository.saveStateBytes(entry.id, it) }
+                    }
+                    val os = appContext.contentResolver.openOutputStream(targetUri)
+                        ?: throw IllegalStateException("Unable to open destination file")
+                    os.use { repository.exportDeviceStateBackup(entry.id, entry.displayName, it) }
+                }
+            }
+            val msg = res.fold(
+                onSuccess = { count ->
+                    if (count > 0) "Backed up ${entry.displayName} state ($count file${if (count == 1) "" else "s"})"
+                    else "No saved state found yet for ${entry.displayName} (exported empty placeholder)"
+                },
+                onFailure = { "Backup failed: ${it.message}" }
+            )
+            _uiState.update { it.copy(statusMessage = msg) }
+        }
+    }
+
+    fun restoreSingleDeviceState(entry: BrickGameEntry, sourceUri: Uri) {
+        viewModelScope.launch {
+            val wasActive = _uiState.value.activeGame?.id == entry.id && !_uiState.value.isStopped
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val ins = appContext.contentResolver.openInputStream(sourceUri)
+                        ?: throw IllegalStateException("Unable to open backup file")
+                    ins.use { repository.importDeviceStateBackup(entry.id, it) }
+                }
+            }
+            val msg = res.fold(
+                onSuccess = { count ->
+                    if (count > 0) {
+                        if (wasActive) loadGame(entry)
+                        "Restored saved state for ${entry.displayName} ($count file${if (count == 1) "" else "s"})"
+                    } else {
+                        "Backup file did not contain any Emugotchi save state data"
+                    }
+                },
+                onFailure = { "Restore failed: ${it.message}" }
+            )
+            _uiState.update { it.copy(statusMessage = msg) }
+        }
+    }
+
+    fun clearSingleDeviceState(entry: BrickGameEntry) {
+        viewModelScope.launch {
+            val wasActive = _uiState.value.activeGame?.id == entry.id && !_uiState.value.isStopped
+            if (wasActive) {
+                stopEmulation()
+            }
+            withContext(Dispatchers.IO) {
+                repository.clearDeviceSavedState(entry.id)
+            }
+            _uiState.update { it.copy(statusMessage = "Cleared saved state for ${entry.displayName}") }
+        }
     }
 
     fun handleUsbDeviceAttachedIntent(device: UsbDevice?) {

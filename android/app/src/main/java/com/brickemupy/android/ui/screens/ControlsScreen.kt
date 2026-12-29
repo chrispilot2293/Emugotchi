@@ -912,6 +912,89 @@ fun ControlsScreen(
                                 Text("Disconnect")
                             }
                         }
+
+                        // IrDA Signal Diagnostic Analyzer & Troubleshooting Log Exporter
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = cs.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("IrDA Signal Analyzer", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = ir.activeProtocol,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.primary
+                                    )
+                                }
+                                Text(
+                                    text = ir.lastRxSummary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = cs.surfaceContainerLowest,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        if (ir.diagnosticLogLines.isEmpty()) {
+                                            Text(
+                                                text = "Aim a physical Tamagotchi IR sensor at the USB transceiver and start a connection to capture pulses & bytes…",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = cs.onSurfaceVariant
+                                            )
+                                        } else {
+                                            ir.diagnosticLogLines.takeLast(10).forEach { line ->
+                                                Text(
+                                                    text = line,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (line.contains("| RX |")) cs.primary else cs.onSurface
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = ir.diagnosticEnabled,
+                                        onClick = { viewModel.setUsbIrdaDiagnosticEnabled(!ir.diagnosticEnabled) },
+                                        label = { Text(if (ir.diagnosticEnabled) "Capture ON" else "Paused") }
+                                    )
+                                    OutlinedButton(
+                                        onClick = { viewModel.clearUsbIrdaDiagnosticLogs() },
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("Clear", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { viewModel.saveUsbIrdaDiagnosticLog() },
+                                        shape = CircleShape,
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("Save Log", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
                     } else if (ir.discoveredDevices.isNotEmpty()) {
                         ir.discoveredDevices.forEach { dev ->
                             Surface(
