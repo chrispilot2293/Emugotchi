@@ -55,6 +55,84 @@ fun classifyWearCategory(id: String, displayName: String, core: String): WearDev
     return WearDeviceCategory.BRICK_AND_OTHER
 }
 
+/**
+ * Groups Wear OS devices into clean expandable model folders (so e.g. all ON/Meets/Some
+ * editions sit inside one "Tamagotchi ON / Meets / Some" folder, Paradise versions sit inside
+ * "Tamagotchi Paradise", P1 variants sit inside "Tamagotchi P1", etc.).
+ */
+fun resolveWearModelFolder(id: String, displayName: String, core: String): String {
+    val lowName = displayName.lowercase()
+    val lowId = id.lowercase()
+    val upCore = core.uppercase()
+    return when {
+        upCore == "GPBT03" || lowName.contains("meets") || lowName.contains(" on ") ||
+            lowName.endsWith(" on") || lowName.contains(" on (") ||
+            lowName.contains("tamagotchi some") || lowId.contains("on_meets") ->
+            "Tamagotchi ON / Meets / Some"
+        upCore == "SONIX_CM3" || lowName.contains("paradise") || lowId.contains("paradise") ->
+            "Tamagotchi Paradise"
+        upCore == "SONIX_PIX" || lowName.contains("pix") ->
+            "Tamagotchi Pix"
+        upCore == "UNSP_SMART" || lowName.contains("smart") ->
+            "Tamagotchi Smart"
+        lowName.contains("m!x") || lowName.contains(" mix") || lowId.contains("mix") ->
+            "Tamagotchi M!x"
+        lowName.contains("4u") ->
+            "Tamagotchi 4U / 4U+"
+        lowName.contains("p's") || lowName.contains("tamagotchi ps") ->
+            "Tamagotchi P's"
+        lowName.contains("id l") || lowName.contains("idl") ->
+            "Tamagotchi iD L"
+        lowName.contains("tamagotchi id") || lowName.contains("id melody") ->
+            "Tamagotchi iD"
+        lowName.contains("plus color") || lowName.contains("+color") || lowName.contains("hexagon") ->
+            "Tamagotchi Plus Color"
+        upCore == "T7_6502" && lowName.contains("friends") ->
+            "Tamagotchi Friends"
+        upCore == "T7_6502" || lowName.contains("tama-go") || lowName.contains("tamago") ->
+            "TamaTown Tama-Go"
+        upCore == "TNX9_DEVIL" || upCore == "MONSTER_ROM" ||
+            lowName.contains("devilgotchi") || lowName.contains("tamagotchi monster") ->
+            "Devilgotchi"
+        upCore == "GPCE4_PENC" || lowName.contains("pendulum color") ->
+            "Digimon Pendulum Color"
+        upCore == "GPCE4_DMC" || lowName.contains("digimon color") ->
+            "Digimon Color"
+        lowName.contains("digimon") ->
+            "Digimon Classic"
+        lowName.contains("uratama") ->
+            "Uratama"
+        lowName.contains("connection v3") || lowName.contains("tamagotchi v3") ->
+            "Tamagotchi Connection V3"
+        lowName.contains("tamagotchi p1") || lowName.contains("gen 1") ->
+            "Tamagotchi P1"
+        lowName.contains("tamagotchi p2") || lowName.contains("gen 2") ->
+            "Tamagotchi P2"
+        lowName.contains("angel") ->
+            "Tamagotchi Angel"
+        lowName.contains("umino") || lowName.contains("ocean") ->
+            "Tamagotchi Umino"
+        lowName.contains("morino") || lowName.contains("forest") ->
+            "Tamagotchi Morino"
+        lowName.contains("mothra") ->
+            "Tamagotchi Mothra"
+        lowName.contains("genjintch") || lowName.contains("genjitchi") ->
+            "Tamagotchi Genjintch"
+        lowName.contains("santaclautch") || lowName.contains("santa") ->
+            "Santaclautchi"
+        lowName.contains("tamaotch") ->
+            "TamaOtch"
+        lowName.contains("yasashii") ->
+            "Tamagotchi Yasashii"
+        lowName.contains("mini") && lowName.contains("tamagotchi") ->
+            "Tamagotchi Mini"
+        else -> displayName
+            .replace(Regex("\\s*\\([^)]*\\)\\s*$"), "")
+            .trim()
+            .ifBlank { displayName }
+    }
+}
+
 data class WearGameItem(
     val id: String,
     val displayName: String,
@@ -64,6 +142,9 @@ data class WearGameItem(
 ) {
     val category: WearDeviceCategory
         get() = classifyWearCategory(id, displayName, core)
+
+    val modelFolder: String
+        get() = resolveWearModelFolder(id, displayName, core)
 
     val isColorTama: Boolean
         get() = core.equals("S1C33", ignoreCase = true) ||
@@ -102,6 +183,9 @@ data class WearRemoteGameEntry(
     val category: WearDeviceCategory
         get() = classifyWearCategory(id, displayName, core)
 
+    val modelFolder: String
+        get() = resolveWearModelFolder(id, displayName, core)
+
     val isColorTama: Boolean
         get() = core.equals("S1C33", ignoreCase = true) ||
             core.equals("GPBT03", ignoreCase = true) ||
@@ -118,6 +202,13 @@ data class WearRemoteGameEntry(
             id.contains("paradise", ignoreCase = true) ||
             displayName.contains("paradise", ignoreCase = true)
 }
+
+data class WearBulkSyncProgress(
+    val done: Int,
+    val total: Int,
+    val label: String,
+    val finished: Boolean
+)
 
 /**
  * Lock-free in-memory cache of the newest live VRAM frame per handheld so BrickLcdComplicationService
@@ -153,7 +244,7 @@ object WearLiveColorCache {
 }
 
 object WearSyncBus {
-    private val _bundleReceived = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val _bundleReceived = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val bundleReceived: SharedFlow<String> = _bundleReceived.asSharedFlow()
 
     private val _liveVramReceived = MutableSharedFlow<ByteArray>(extraBufferCapacity = 8)
@@ -164,6 +255,9 @@ object WearSyncBus {
 
     private val _catalogUpdated = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
     val catalogUpdated: SharedFlow<Unit> = _catalogUpdated.asSharedFlow()
+
+    private val _bulkSyncProgress = kotlinx.coroutines.flow.MutableStateFlow<WearBulkSyncProgress?>(null)
+    val bulkSyncProgress: kotlinx.coroutines.flow.StateFlow<WearBulkSyncProgress?> = _bulkSyncProgress
 
     fun notifyBundleReceived(gameId: String) {
         _bundleReceived.tryEmit(gameId)
@@ -180,6 +274,10 @@ object WearSyncBus {
     fun notifyCatalogUpdated() {
         _catalogUpdated.tryEmit(Unit)
     }
+
+    fun notifyBulkSyncProgress(progress: WearBulkSyncProgress?) {
+        _bulkSyncProgress.value = progress
+    }
 }
 
 class WearSyncedStore(private val context: Context) {
@@ -194,6 +292,14 @@ class WearSyncedStore(private val context: Context) {
     var swipeControlsEnabled: Boolean
         get() = prefs.getBoolean("swipe_controls_enabled", true)
         set(value) = prefs.edit().putBoolean("swipe_controls_enabled", value).apply()
+
+    var wearSetupCompleted: Boolean
+        get() = prefs.getBoolean("wear_setup_completed_v1", false)
+        set(value) = prefs.edit().putBoolean("wear_setup_completed_v1", value).apply()
+
+    var initialBulkRomSyncDone: Boolean
+        get() = prefs.getBoolean("initial_bulk_rom_sync_done_v1", false)
+        set(value) = prefs.edit().putBoolean("initial_bulk_rom_sync_done_v1", value).apply()
 
     var attentionAlertsEnabled: Boolean
         get() = prefs.getBoolean("attention_alerts_enabled", true)
@@ -252,6 +358,37 @@ class WearSyncedStore(private val context: Context) {
     var watchFaceFullScreenLcd: Boolean
         get() = prefs.getBoolean("wf_full_screen_lcd", true)
         set(value) = prefs.edit().putBoolean("wf_full_screen_lcd", value).apply()
+
+    /**
+     * Circular display scaling mode for Color Tamagotchi / M!x / ON / Meets / Paradise on Wear OS:
+     *  - "cropped" : Full Screen (Cropped) — true edge-to-edge center crop filling 100% of the circle
+     *  - "wrap"    : Full Screen (Wrap) — Elliptical Grid squircle warp wrapping edge pixels around the screen radius
+     *  - "fit"     : Fit (Inscribed) — full uncropped square inscribed inside the circular display
+     */
+    var colorDisplayMode: String
+        get() = com.brickemupy.android.renderer.CircularColorLcdRenderer.normalizeMode(
+            prefs.getString(
+                "color_display_mode",
+                if (prefs.getBoolean("full_screen_lcd", true)) {
+                    com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_CROPPED
+                } else {
+                    com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_FIT
+                }
+            )
+        )
+        set(value) = prefs.edit().putString(
+            "color_display_mode",
+            com.brickemupy.android.renderer.CircularColorLcdRenderer.normalizeMode(value)
+        ).apply()
+
+    fun colorDisplayModeLabel(mode: String = colorDisplayMode): String =
+        com.brickemupy.android.renderer.CircularColorLcdRenderer.displayLabel(mode)
+
+    fun cycleColorDisplayMode(): String {
+        val next = com.brickemupy.android.renderer.CircularColorLcdRenderer.nextMode(colorDisplayMode)
+        colorDisplayMode = next
+        return next
+    }
 
     /**
      * Curves top & bottom virtual-pet status icons around the circular watch display edges

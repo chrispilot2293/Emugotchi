@@ -766,6 +766,7 @@ class GameRepository(private val context: Context) {
     private val userRomsDir: File get() = File(context.filesDir, "user_roms").apply { mkdirs() }
     private val customShellsDir: File get() = File(context.filesDir, "custom_shells").apply { mkdirs() }
     private val vdpDir: File get() = File(context.filesDir, "vdp_roms").apply { mkdirs() }
+    private val tamaGoFiguresDir: File get() = File(context.filesDir, "tamago_figures").apply { mkdirs() }
     private val extractedRomsDir: File get() = File(context.cacheDir, "extracted_roms").apply { mkdirs() }
     private val savesDir: File get() = File(context.filesDir, "saves").apply { mkdirs() }
     private val tamaSavesDir: File get() = File(context.filesDir, "tamaemu_saves").apply { mkdirs() }
@@ -1066,6 +1067,60 @@ class GameRepository(private val context: Context) {
             dest.outputStream().use { out -> input.copyTo(out) }
         } ?: throw IllegalStateException("Cannot read selected VDP file from system storage")
         dest.absolutePath
+    }
+
+    suspend fun importTamaGoFigure(uri: Uri): File = withContext(Dispatchers.IO) {
+        val rawName = queryDisplayName(uri) ?: "gotchi_figure_${System.currentTimeMillis() % 10000}.bin"
+        val cleanName = rawName.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifBlank { "gotchi_figure.bin" }
+        val dest = File(tamaGoFiguresDir, cleanName)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            dest.outputStream().use { out -> input.copyTo(out) }
+        } ?: throw IllegalStateException("Cannot read selected Gotchi Figure file from system storage")
+        dest
+    }
+
+    fun isTamaGoFigureCandidate(nameLower: String, relPathLower: String, sizeBytes: Long): Boolean {
+        if (sizeBytes !in 16_384L..2_097_152L) return false
+        val validExt = nameLower.endsWith(".bin") || nameLower.endsWith(".fig") || nameLower.endsWith(".rom")
+        if (!validExt) return false
+        val inFigureDir = relPathLower.contains("figure") || relPathLower.contains("gotchi_fig") || relPathLower.contains("tamago_fig")
+        if (inFigureDir) return true
+        return nameLower.endsWith(".fig") ||
+            nameLower.contains("figure") ||
+            nameLower.contains("gotchi_fig") ||
+            (relPathLower.contains("tamago") && (
+                nameLower.contains("lite") || nameLower.contains("mametchi") || nameLower.contains("memetchi") ||
+                    nameLower.contains("kuchipatchi") || nameLower.contains("chamametchi") ||
+                    nameLower.contains("kuromametchi") || nameLower.contains("kikitchi") ||
+                    nameLower.contains("ringotchi") || nameLower.contains("violetchi") ||
+                    nameLower.contains("makiko") || nameLower.contains("sebire") ||
+                    nameLower.contains("shimashimatchi") || nameLower.contains("lovelitchi") ||
+                    nameLower.contains("grippatchi") || nameLower.contains("ponytchi")
+                ))
+    }
+
+    fun listTamaGoFigures(): List<File> {
+        val seen = LinkedHashMap<String, File>()
+        tamaGoFiguresDir.listFiles()?.sortedBy { it.name.lowercase() }?.forEach { f ->
+            if (f.isFile && f.length() > 0L) seen[f.name.lowercase()] = f
+        }
+        val packDir = File(userRomsDir, "archive_pack")
+        if (packDir.isDirectory) {
+            fun walk(dir: File) {
+                dir.listFiles()?.sortedBy { it.name.lowercase() }?.forEach { child ->
+                    if (child.isDirectory && !child.name.startsWith(".") && child.name != "__MACOSX") {
+                        walk(child)
+                    } else if (child.isFile) {
+                        val rel = child.absolutePath.removePrefix(packDir.absolutePath).replace('\\', '/').lowercase()
+                        if (isTamaGoFigureCandidate(child.name.lowercase(), rel, child.length())) {
+                            seen.putIfAbsent(child.name.lowercase(), child)
+                        }
+                    }
+                }
+            }
+            walk(packDir)
+        }
+        return seen.values.toList()
     }
 
     suspend fun importCustomShellSvg(gameId: String, uri: Uri): DeviceShellOption = withContext(Dispatchers.IO) {
@@ -1764,7 +1819,7 @@ class GameRepository(private val context: Context) {
                 instanceFollowRedirects = false
                 connectTimeout = 25_000
                 readTimeout = 45_000
-                setRequestProperty("User-Agent", "Emugotchi/3.6.3 (Android)")
+                setRequestProperty("User-Agent", "Emugotchi/3.6.4 (Android)")
             }
             val code = c.responseCode
             if (code in 300..399) {
@@ -1925,6 +1980,13 @@ class GameRepository(private val context: Context) {
                 targets = matchRomByContentAndPath(file, relPathLower)
             }
 
+            // 4. Tama-Go Gotchi Figure ROM detection (copy into tamago_figures for one-tap attach/swap)
+            if (targets.isEmpty() && isTamaGoFigureCandidate(nameLower, relPathLower, len)) {
+                val dest = File(tamaGoFiguresDir, file.name)
+                runCatching { file.copyTo(dest, overwrite = true) }
+                continue
+            }
+
             for (gameId in targets) {
                 if (!overrides.containsKey(gameId)) {
                     overrides[gameId] = file.absolutePath
@@ -2037,7 +2099,7 @@ class GameRepository(private val context: Context) {
 
                 val metaJson = buildJsonObject {
                     put("app", JsonPrimitive("Emugotchi"))
-                    put("version", JsonPrimitive("3.6.3"))
+                    put("version", JsonPrimitive("3.6.4"))
                     put("exportedAtMs", JsonPrimitive(System.currentTimeMillis()))
                     put("filesCount", JsonPrimitive(count))
                 }.toString()

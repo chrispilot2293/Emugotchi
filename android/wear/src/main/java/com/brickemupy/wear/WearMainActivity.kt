@@ -294,6 +294,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.brickemupy.android.cores.t7.T7SvgOverlay.init(applicationContext)
         lifecycle.addObserver(AmbientLifecycleObserver(this, ambientCallback))
 
         store = WearSyncedStore(applicationContext)
@@ -648,6 +649,26 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         if (ok) "Pulling active ROM from phone…" else "Could not reach phone"
     }
 
+    private suspend fun requestBulkRomSyncFromPhone(forceAll: Boolean = false): String = withContext(Dispatchers.IO) {
+        val phone = findReachablePhoneNode() ?: return@withContext "No phone reachable for ROM sync"
+        val existingIds = if (forceAll) {
+            "FORCE"
+        } else {
+            store.listGames().filter { it.isSyncedFromPhone }.joinToString("\n") { it.id }
+        }
+        val ok = runCatching {
+            Wearable.getMessageClient(applicationContext)
+                .sendMessage(
+                    phone.id,
+                    WearSyncListenerService.PATH_REQUEST_SYNC_ALL,
+                    existingIds.toByteArray(Charsets.UTF_8)
+                )
+                .await()
+            true
+        }.getOrDefault(false)
+        if (ok) "Syncing all phone ROMs to watch…" else "Could not reach phone for ROM sync"
+    }
+
     @Composable
     private fun WearEmulatorApp() {
         val scope = rememberCoroutineScope()
@@ -656,6 +677,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         var mirrorActiveRemote by remember { mutableStateOf<WearRemoteGameEntry?>(null) }
         var activePrepared by remember { mutableStateOf<WearPreparedGame?>(null) }
         var fullScreenLcd by remember { mutableStateOf(store.fullScreenLcdMode) }
+        var colorDisplayMode by remember { mutableStateOf(store.colorDisplayMode) }
         var liveMirror by remember { mutableStateOf(store.liveMirrorMode) }
         var mirrorTransport by remember { mutableStateOf(store.mirrorTransportMode) }
         var swipeControls by remember { mutableStateOf(store.swipeControlsEnabled) }
@@ -667,6 +689,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         var paradiseRotaryMode by remember { mutableStateOf(store.paradiseRotaryMode) }
         var attentionAlerts by remember { mutableStateOf(store.attentionAlertsEnabled) }
         var muted by remember { mutableStateOf(store.audioMuted) }
+        var showSetupWizard by remember { mutableStateOf(!store.wearSetupCompleted) }
+        var bulkSyncProgress by remember { mutableStateOf<WearBulkSyncProgress?>(WearSyncBus.bulkSyncProgress.value) }
         var showMenu by remember { mutableStateOf(false) }
         var statusBanner by remember { mutableStateOf<String?>(null) }
         var loading by remember { mutableStateOf(true) }
@@ -764,7 +788,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             }
         }
 
-        // Initial load
+        // Initial load + automatic first-launch bulk push of all phone ROMs over ChannelClient
         LaunchedEffect(Unit) {
             val list = store.listGames()
             games = list
@@ -774,6 +798,24 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 loadWearGame(first, useLiveMirror = liveMirror)
             } else {
                 loading = false
+            }
+            if (!store.initialBulkRomSyncDone) {
+                requestBulkRomSyncFromPhone(forceAll = false)
+            }
+        }
+
+        // Collect live phone -> watch bulk ROM transfer progress
+        LaunchedEffect(Unit) {
+            WearSyncBus.bulkSyncProgress.collect { prog ->
+                bulkSyncProgress = prog
+                if (prog != null && prog.finished) {
+                    games = store.listGames()
+                    remoteCatalog = store.loadRemoteCatalog()
+                    delay(3500L)
+                    if (WearSyncBus.bulkSyncProgress.value?.finished == true) {
+                        WearSyncBus.notifyBulkSyncProgress(null)
+                    }
+                }
             }
         }
 
@@ -790,6 +832,10 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 val list = store.listGames()
                 games = list
                 fullScreenLcd = store.fullScreenLcdMode
+                // Do not interrupt active gameplay when background bulk ROM push is populating library
+                if (bulkSyncProgress != null && bulkSyncProgress?.finished == false) {
+                    return@collect
+                }
                 if (!liveMirror) {
                     // Standalone mode: ROM is available locally, do NOT interrupt or sync state!
                     // Only auto-start if the current item was waiting for its ROM to be synced!
@@ -1008,6 +1054,40 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                             .padding(top = 6.dp)
                     )
                 }
+            } else if (showSetupWizard) {
+                WearFirstRunWizard(
+                    initialColorMode = colorDisplayMode,
+                    initialFullScreenLcd = fullScreenLcd,
+                    initialArcIcons = wfArcIcons,
+                    initialLiveMirror = liveMirror,
+                    bulkSyncProgress = bulkSyncProgress,
+                    onFinish = { chosenColorMode, chosenFullScreen, chosenArcIcons, chosenLiveMirror ->
+                        colorDisplayMode = chosenColorMode
+                        store.colorDisplayMode = chosenColorMode
+                        colorLcdViewRef?.get()?.displayMode = chosenColorMode
+                        fullScreenLcd = chosenFullScreen
+                        store.fullScreenLcdMode = chosenFullScreen
+                        wfArcIcons = chosenArcIcons
+                        store.watchFaceArcIcons = chosenArcIcons
+                        swipeControls = true
+                        store.swipeControlsEnabled = true
+                        val modeChanged = liveMirror != chosenLiveMirror
+                        liveMirror = chosenLiveMirror
+                        store.liveMirrorMode = chosenLiveMirror
+                        store.wearSetupCompleted = true
+                        showSetupWizard = false
+                        BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+                        if (modeChanged) {
+                            val item = activePrepared?.item ?: games.firstOrNull()
+                            if (item != null) {
+                                loadWearGame(item, useLiveMirror = chosenLiveMirror)
+                            }
+                        }
+                        if (!store.initialBulkRomSyncDone) {
+                            scope.launch { requestBulkRomSyncFromPhone(forceAll = false) }
+                        }
+                    }
+                )
             } else if (showMenu) {
                 WearQuickMenu(
                     store = store,
@@ -1015,6 +1095,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     mirrorDevices = mirrorSwitchDevices,
                     activeId = effectiveActiveId,
                     fullScreenLcd = fullScreenLcd,
+                    colorDisplayModeLabel = store.colorDisplayModeLabel(colorDisplayMode),
+                    isColorTamaActive = activeIsColorTama,
                     liveMirror = liveMirror,
                     mirrorTransportLabel = store.mirrorTransportDisplayName(mirrorTransport),
                     swipeControls = swipeControls,
@@ -1028,6 +1110,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     isParadiseActive = activeIsParadise,
                     attentionAlerts = attentionAlerts,
                     muted = muted,
+                    bulkSyncProgress = bulkSyncProgress,
                     onToggleParadiseRotaryMode = {
                         paradiseRotaryMode = store.toggleParadiseRotaryMode()
                     },
@@ -1070,6 +1153,11 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         fullScreenLcd = !fullScreenLcd
                         store.fullScreenLcdMode = fullScreenLcd
                         showMenu = false
+                    },
+                    onCycleColorDisplayMode = {
+                        val next = store.cycleColorDisplayMode()
+                        colorDisplayMode = next
+                        BrickComplicationRefresher.requestLcdRefresh(applicationContext)
                     },
                     onToggleWatchFaceShell = {
                         val next = !wfFullScreen
@@ -1114,6 +1202,15 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     onPullFromPhone = {
                         showMenu = false
                         scope.launch { statusBanner = requestSyncFromPhone() }
+                    },
+                    onSyncAllRoms = {
+                        scope.launch {
+                            statusBanner = requestBulkRomSyncFromPhone(forceAll = false)
+                        }
+                    },
+                    onOpenSetupWizard = {
+                        showMenu = false
+                        showSetupWizard = true
                     },
                     onSyncClock = {
                         if (isLiveMirrorActive) sendRemoteCommand("CLOCK")
@@ -1222,12 +1319,12 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                 modifier = Modifier.fillMaxSize(),
                                 factory = { ctx ->
                                     WearColorLcdView(ctx).apply {
-                                        this.fullScreenLcd = fullScreenLcd
+                                        this.displayMode = colorDisplayMode
                                         colorLcdViewRef = WeakReference(this)
                                     }
                                 },
                                 update = { view ->
-                                    view.fullScreenLcd = fullScreenLcd
+                                    view.displayMode = colorDisplayMode
                                     colorLcdViewRef = WeakReference(view)
                                 }
                             )
@@ -1514,6 +1611,25 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         Button(onClick = { showMenu = true }) {
                             Text("Menu", fontSize = 11.sp)
                         }
+                    }
+                }
+
+                bulkSyncProgress?.takeIf { !it.finished && it.total > 0 }?.let { prog ->
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp, start = 16.dp, end = 16.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xCC0D2320))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "Syncing ROMs ${prog.done}/${prog.total}",
+                            color = Color(0xFF8FF7E4),
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
@@ -1813,6 +1929,8 @@ private fun WearQuickMenu(
     mirrorDevices: List<WearRemoteGameEntry>,
     activeId: String?,
     fullScreenLcd: Boolean,
+    colorDisplayModeLabel: String,
+    isColorTamaActive: Boolean,
     liveMirror: Boolean,
     mirrorTransportLabel: String,
     swipeControls: Boolean,
@@ -1826,12 +1944,14 @@ private fun WearQuickMenu(
     isParadiseActive: Boolean,
     attentionAlerts: Boolean,
     muted: Boolean,
+    bulkSyncProgress: WearBulkSyncProgress?,
     onToggleParadiseRotaryMode: () -> Unit,
     onToggleAttentionAlerts: () -> Unit,
     onToggleLiveMirror: () -> Unit,
     onCycleMirrorTransport: () -> Unit,
     onToggleSwipeControls: () -> Unit,
     onToggleFullScreen: () -> Unit,
+    onCycleColorDisplayMode: () -> Unit,
     onToggleWatchFaceShell: () -> Unit,
     onToggleArcIcons: () -> Unit,
     onToggleLiveAod: () -> Unit,
@@ -1839,6 +1959,8 @@ private fun WearQuickMenu(
     onCycleShellTapMode: () -> Unit,
     onToggleMute: () -> Unit,
     onPullFromPhone: () -> Unit,
+    onSyncAllRoms: () -> Unit,
+    onOpenSetupWizard: () -> Unit,
     onSyncClock: () -> Unit,
     onReset: () -> Unit,
     onStopRom: () -> Unit,
@@ -1854,6 +1976,13 @@ private fun WearQuickMenu(
             localGames.firstOrNull { it.id == activeId }?.category
         } ?: WearDeviceCategory.TAMAGOTCHI_COLOR
     }
+    val activeFolder = remember(activeId, mirrorDevices, localGames, liveMirror) {
+        if (liveMirror) {
+            mirrorDevices.firstOrNull { it.id == activeId }?.modelFolder
+        } else {
+            localGames.firstOrNull { it.id == activeId }?.modelFolder
+        }
+    }
     val expandedCats = remember(activeCategory) {
         mutableStateMapOf(
             WearDeviceCategory.TAMAGOTCHI_COLOR to (activeCategory == WearDeviceCategory.TAMAGOTCHI_COLOR),
@@ -1861,6 +1990,11 @@ private fun WearQuickMenu(
             WearDeviceCategory.DIGIMON to (activeCategory == WearDeviceCategory.DIGIMON),
             WearDeviceCategory.BRICK_AND_OTHER to (activeCategory == WearDeviceCategory.BRICK_AND_OTHER)
         )
+    }
+    val expandedFolders = remember(activeFolder) {
+        mutableStateMapOf<String, Boolean>().apply {
+            if (activeFolder != null) put(activeFolder, true)
+        }
     }
 
     ScalingLazyColumn(
@@ -1912,6 +2046,33 @@ private fun WearQuickMenu(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+        item {
+            FilledTonalButton(onClick = onCycleColorDisplayMode, modifier = Modifier.fillMaxWidth()) {
+                Icon(
+                    imageVector = WearIcons.Fullscreen,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.size(6.dp))
+                Text(
+                    text = "Color LCD: $colorDisplayModeLabel",
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (isColorTamaActive) {
+            item {
+                Text(
+                    text = "Cropped fills edge-to-edge • Wrap curves edges around the circle • Fit stays square",
+                    fontSize = 9.sp,
+                    color = Color(0xFF9EC4BC),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
         item {
             FilledTonalButton(onClick = onToggleParadiseRotaryMode, modifier = Modifier.fillMaxWidth()) {
@@ -1980,15 +2141,17 @@ private fun WearQuickMenu(
                 modifier = Modifier.fillMaxWidth()
             )
         }
-        item {
-            FilledTonalButton(onClick = onToggleFullScreen, modifier = Modifier.fillMaxWidth()) {
-                Icon(
-                    imageVector = if (fullScreenLcd) WearIcons.FullscreenExit else WearIcons.Fullscreen,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.size(6.dp))
-                Text(if (fullScreenLcd) "Show Device Shell" else "Full-Screen LCD", fontSize = 11.sp)
+        if (!isColorTamaActive) {
+            item {
+                FilledTonalButton(onClick = onToggleFullScreen, modifier = Modifier.fillMaxWidth()) {
+                    Icon(
+                        imageVector = if (fullScreenLcd) WearIcons.FullscreenExit else WearIcons.Fullscreen,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text(if (fullScreenLcd) "Show Device Shell" else "Full-Screen LCD", fontSize = 11.sp)
+                }
             }
         }
         item {
@@ -2018,6 +2181,23 @@ private fun WearQuickMenu(
                     Spacer(Modifier.size(6.dp))
                     Text("Refresh Active Mirror ROM", fontSize = 11.sp)
                 }
+            }
+        }
+        item {
+            FilledTonalButton(onClick = onSyncAllRoms, modifier = Modifier.fillMaxWidth()) {
+                Icon(WearIcons.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(6.dp))
+                val label = if (bulkSyncProgress != null && !bulkSyncProgress.finished && bulkSyncProgress.total > 0) {
+                    "Syncing ${bulkSyncProgress.done}/${bulkSyncProgress.total}…"
+                } else {
+                    "Sync All Phone ROMs"
+                }
+                Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        item {
+            FilledTonalButton(onClick = onOpenSetupWizard, modifier = Modifier.fillMaxWidth()) {
+                Text("Setup Wizard", fontSize = 11.sp)
             }
         }
         item {
@@ -2068,13 +2248,14 @@ private fun WearQuickMenu(
                 val catDevices = mirrorDevices.filter { it.category == cat }
                 if (catDevices.isEmpty()) continue
                 val isOpen = expandedCats[cat] == true
+                val folders = catDevices.groupBy { it.modelFolder }
                 item(key = "m_cat_${cat.name}") {
                     Button(
                         onClick = { expandedCats[cat] = !isOpen },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "${if (isOpen) "▾" else "▸"} ${cat.title} (${catDevices.size})",
+                            text = "${if (isOpen) "▾" else "▸"} ${cat.title} (${folders.size})",
                             fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -2082,29 +2263,93 @@ private fun WearQuickMenu(
                     }
                 }
                 if (isOpen) {
-                    items(catDevices, key = { "m_" + it.id }) { dev ->
-                        val isCur = dev.id == activeId
-                        FilledTonalButton(
-                            onClick = { onSelectMirrorDevice(dev) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                WearDeviceThumb(
-                                    store = store,
-                                    gameId = dev.id,
-                                    category = dev.category,
-                                    isActive = isCur
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = if (isCur) "● ${dev.displayName}" else dev.displayName,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                    for ((folderName, versions) in folders) {
+                        val folderKey = "m_f_${cat.name}_$folderName"
+                        val firstDev = versions.first()
+                        val hasActive = versions.any { it.id == activeId }
+                        if (versions.size == 1) {
+                            item(key = "m_${firstDev.id}") {
+                                FilledTonalButton(
+                                    onClick = { onSelectMirrorDevice(firstDev) },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        WearDeviceThumb(
+                                            store = store,
+                                            gameId = firstDev.id,
+                                            category = firstDev.category,
+                                            isActive = hasActive
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = if (hasActive) "● ${firstDev.displayName}" else firstDev.displayName,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            val folderOpen = expandedFolders[folderName] == true
+                            item(key = folderKey) {
+                                FilledTonalButton(
+                                    onClick = { expandedFolders[folderName] = !folderOpen },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        WearDeviceThumb(
+                                            store = store,
+                                            gameId = firstDev.id,
+                                            category = firstDev.category,
+                                            isActive = hasActive
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "${if (folderOpen) "▾" else "▸"} $folderName (${versions.size})",
+                                            fontSize = 11.sp,
+                                            fontWeight = if (hasActive) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            if (folderOpen) {
+                                items(versions, key = { "m_" + it.id }) { dev ->
+                                    val isCur = dev.id == activeId
+                                    FilledTonalButton(
+                                        onClick = { onSelectMirrorDevice(dev) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 10.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            WearDeviceThumb(
+                                                store = store,
+                                                gameId = dev.id,
+                                                category = dev.category,
+                                                isActive = isCur
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isCur) "● ${dev.displayName}" else dev.displayName,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2126,13 +2371,14 @@ private fun WearQuickMenu(
                 val catGames = localGames.filter { it.category == cat }
                 if (catGames.isEmpty()) continue
                 val isOpen = expandedCats[cat] == true
+                val folders = catGames.groupBy { it.modelFolder }
                 item(key = "s_cat_${cat.name}") {
                     Button(
                         onClick = { expandedCats[cat] = !isOpen },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "${if (isOpen) "▾" else "▸"} ${cat.title} (${catGames.size})",
+                            text = "${if (isOpen) "▾" else "▸"} ${cat.title} (${folders.size})",
                             fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -2140,29 +2386,93 @@ private fun WearQuickMenu(
                     }
                 }
                 if (isOpen) {
-                    items(catGames, key = { "s_" + it.id }) { g ->
-                        val isCur = g.id == activeId
-                        FilledTonalButton(
-                            onClick = { onSelectStandaloneGame(g) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                WearDeviceThumb(
-                                    store = store,
-                                    gameId = g.id,
-                                    category = g.category,
-                                    isActive = isCur
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = if (isCur) "● ${g.displayName}" else g.displayName,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                    for ((folderName, versions) in folders) {
+                        val folderKey = "s_f_${cat.name}_$folderName"
+                        val firstGame = versions.first()
+                        val hasActive = versions.any { it.id == activeId }
+                        if (versions.size == 1) {
+                            item(key = "s_${firstGame.id}") {
+                                FilledTonalButton(
+                                    onClick = { onSelectStandaloneGame(firstGame) },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        WearDeviceThumb(
+                                            store = store,
+                                            gameId = firstGame.id,
+                                            category = firstGame.category,
+                                            isActive = hasActive
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = if (hasActive) "● ${firstGame.displayName}" else firstGame.displayName,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            val folderOpen = expandedFolders[folderName] == true
+                            item(key = folderKey) {
+                                FilledTonalButton(
+                                    onClick = { expandedFolders[folderName] = !folderOpen },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        WearDeviceThumb(
+                                            store = store,
+                                            gameId = firstGame.id,
+                                            category = firstGame.category,
+                                            isActive = hasActive
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "${if (folderOpen) "▾" else "▸"} $folderName (${versions.size})",
+                                            fontSize = 11.sp,
+                                            fontWeight = if (hasActive) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            if (folderOpen) {
+                                items(versions, key = { "s_" + it.id }) { g ->
+                                    val isCur = g.id == activeId
+                                    FilledTonalButton(
+                                        onClick = { onSelectStandaloneGame(g) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 10.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            WearDeviceThumb(
+                                                store = store,
+                                                gameId = g.id,
+                                                category = g.category,
+                                                isActive = isCur
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isCur) "● ${g.displayName}" else g.displayName,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2183,6 +2493,247 @@ private fun WearQuickMenu(
 }
 
 /**
+ * 3-step Wear OS first-run onboarding wizard (also re-openable anytime from Quick Menu -> Setup Wizard):
+ *  1. Interactive Swipe Gesture Tutorial
+ *  2. Preferred Watch Screen Layout (Color Circular LCD mode + Classic Arc/Shell mode)
+ *  3. Mode Selection (Live Phone Mirror vs Standalone Watch) + automatic background ROM push status
+ */
+@Composable
+private fun WearFirstRunWizard(
+    initialColorMode: String,
+    initialFullScreenLcd: Boolean,
+    initialArcIcons: Boolean,
+    initialLiveMirror: Boolean,
+    bulkSyncProgress: WearBulkSyncProgress?,
+    onFinish: (colorMode: String, fullScreenLcd: Boolean, arcIcons: Boolean, liveMirror: Boolean) -> Unit
+) {
+    var step by remember { mutableIntStateOf(0) }
+    var colorMode by remember { mutableStateOf(initialColorMode) }
+    var fullScreenLcd by remember { mutableStateOf(initialFullScreenLcd) }
+    var arcIcons by remember { mutableStateOf(initialArcIcons) }
+    var liveMirror by remember { mutableStateOf(initialLiveMirror) }
+    var gestureDemoHint by remember { mutableStateOf("Try swiping or tapping here") }
+
+    ScalingLazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        item {
+            Text(
+                text = "Emugotchi Setup (${step + 1}/3)",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF8FF7E4),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        when (step) {
+            0 -> {
+                item {
+                    Text(
+                        text = "Swipe Controls",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF152725))
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown()
+                                    val start = down.position
+                                    var last = start
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        val ch = ev.changes.firstOrNull() ?: break
+                                        last = ch.position
+                                        if (!ch.pressed) break
+                                        ch.consume()
+                                    }
+                                    val dx = last.x - start.x
+                                    gestureDemoHint = when {
+                                        dx > 28f -> "✓ Swipe Right → Button A"
+                                        dx < -28f -> "✓ Swipe Left → Button C"
+                                        else -> "✓ Tap Center → Button B"
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "→ Right: A (Select)\n• Tap: B (Confirm)\n← Left: C (Cancel)\n2-Finger: A+C • Hold: Menu",
+                                fontSize = 10.sp,
+                                color = Color(0xFFD9F7F1),
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = gestureDemoHint,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF7CFFB2),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+                item {
+                    Button(onClick = { step = 1 }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Next: Screen Layout", fontSize = 11.sp)
+                    }
+                }
+            }
+
+            1 -> {
+                item {
+                    Text(
+                        text = "Preferred Screen Layout",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                item {
+                    val isCropped = colorMode == com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_CROPPED
+                    FilledTonalButton(
+                        onClick = { colorMode = com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_CROPPED },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isCropped) "● Full Screen (Cropped)" else "Full Screen (Cropped)",
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+                item {
+                    val isWrap = colorMode == com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_WRAP
+                    FilledTonalButton(
+                        onClick = { colorMode = com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_WRAP },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isWrap) "● Full Screen (Wrap)" else "Full Screen (Wrap)",
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+                item {
+                    val isFit = colorMode == com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_FIT
+                    FilledTonalButton(
+                        onClick = { colorMode = com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_FIT },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isFit) "● Fit (Inscribed Square)" else "Fit (Inscribed Square)",
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+                item {
+                    FilledTonalButton(
+                        onClick = {
+                            val nextFull = !fullScreenLcd
+                            fullScreenLcd = nextFull
+                            arcIcons = nextFull
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (fullScreenLcd) "Classic: Full LCD + Arc Icons" else "Classic: Device Shell",
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+                item {
+                    Button(onClick = { step = 2 }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Next: Play Mode", fontSize = 11.sp)
+                    }
+                }
+            }
+
+            else -> {
+                item {
+                    Text(
+                        text = "Choose Play Mode",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                item {
+                    FilledTonalButton(
+                        onClick = { liveMirror = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (liveMirror) "● Live Phone Mirror" else "Live Phone Mirror",
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                item {
+                    FilledTonalButton(
+                        onClick = { liveMirror = false },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (!liveMirror) "● Standalone Watch" else "Standalone Watch",
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                item {
+                    val syncNote = when {
+                        bulkSyncProgress != null && !bulkSyncProgress.finished && bulkSyncProgress.total > 0 ->
+                            "Syncing phone ROMs (${bulkSyncProgress.done}/${bulkSyncProgress.total})…"
+                        bulkSyncProgress?.finished == true ->
+                            "Phone ROMs synced to watch!"
+                        else -> if (liveMirror) {
+                            "Streams live video & audio from phone in real time."
+                        } else {
+                            "Runs locally on watch. Phone ROMs push automatically."
+                        }
+                    }
+                    Text(
+                        text = syncNote,
+                        fontSize = 9.sp,
+                        color = Color(0xFF9EC4BC),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                item {
+                    Button(
+                        onClick = { onFinish(colorMode, fullScreenLcd, arcIcons, liveMirror) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Finish & Play", fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Lightweight zero-recomposition Android View for rendering Color Tamagotchi frames on Wear OS
  * at native speed without triggering Jetpack Compose recompositions or per-frame Bitmap allocations.
  */
@@ -2193,13 +2744,20 @@ private class WearColorLcdView(context: Context) : android.view.View(context) {
         isFilterBitmap = false
         isAntiAlias = false
     }
+    private val wrapPaint = android.graphics.Paint(
+        android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG
+    )
     private val dstRect = RectF()
+    private var cachedWrapMesh: FloatArray? = null
+    private var cachedMeshW: Int = 0
+    private var cachedMeshH: Int = 0
 
     @Volatile
-    var fullScreenLcd: Boolean = true
+    var displayMode: String = com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_CROPPED
         set(value) {
-            if (field != value) {
-                field = value
+            val norm = com.brickemupy.android.renderer.CircularColorLcdRenderer.normalizeMode(value)
+            if (field != norm) {
+                field = norm
                 postInvalidate()
             }
         }
@@ -2238,23 +2796,25 @@ private class WearColorLcdView(context: Context) : android.view.View(context) {
         synchronized(bmpLock) {
             val bmp = bitmap ?: return
             if (bmp.isRecycled) return
-            val w = width.toFloat()
-            val h = height.toFloat()
-            val side = minOf(w, h) * if (fullScreenLcd) 0.72f else 0.62f
-            val aspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
-            val drawW: Float
-            val drawH: Float
-            if (aspect >= 1f) {
-                drawW = side
-                drawH = side / aspect
-            } else {
-                drawH = side
-                drawW = side * aspect
+            val w = width
+            val h = height
+            if (w <= 0 || h <= 0) return
+            if (w != cachedMeshW || h != cachedMeshH) {
+                cachedWrapMesh = null
+                cachedMeshW = w
+                cachedMeshH = h
             }
-            val left = (w - drawW) * 0.5f
-            val top = (h - drawH) * 0.5f
-            dstRect.set(left, top, left + drawW, top + drawH)
-            canvas.drawBitmap(bmp, null, dstRect, paint)
+            cachedWrapMesh = com.brickemupy.android.renderer.CircularColorLcdRenderer.drawColorLcd(
+                canvas = canvas,
+                bitmap = bmp,
+                width = w.toFloat(),
+                height = h.toFloat(),
+                mode = displayMode,
+                crispPaint = paint,
+                wrapPaint = wrapPaint,
+                scratchRect = dstRect,
+                cachedMesh = cachedWrapMesh
+            )
         }
     }
 }

@@ -144,6 +144,7 @@ interface KotlinColorCore {
     fun drainPcmSamples(): Pair<ShortArray, Int>? = null
 
     fun syncClock(year: Int, month: Int, day: Int, dow: Int, hour24: Int, minute: Int, second: Int)
+    fun needsCalendarResync(year: Int, month: Int, day: Int, hour24: Int, minute: Int, second: Int): Boolean = false
     fun setNfcTouch(on: Boolean) {}
 
     /** Tamagotchi Paradise rotary zoom dial delta (+1 clockwise, -1 counter-clockwise) or dial click. */

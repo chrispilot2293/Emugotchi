@@ -1266,12 +1266,14 @@ class Gpbt03Sys(flashImage: ByteArray) : ArmBus {
     @Volatile
     var irLinkActive: Boolean = false
     @Volatile
+    var irFast: Boolean = false
+    @Volatile
     var onIrTxByte: ((Byte) -> Unit)? = null
     @Volatile
     var onIrBaudChanged: ((Int) -> Unit)? = null
     private var lastNotifiedUartBaud: Int = -1
     private val uartRxLock = Any()
-    private val uartRxBuf = ByteArray(256)
+    private val uartRxBuf = ByteArray(4096)
     private var uartRxHead: Int = 0
     private var uartRxCount: Int = 0
     private var uartTxFreeSec: Double = 0.0
@@ -1281,7 +1283,7 @@ class Gpbt03Sys(flashImage: ByteArray) : ArmBus {
         synchronized(uartRxLock) {
             for (b in data) {
                 if (uartRxCount >= uartRxBuf.size) break
-                uartRxBuf[(uartRxHead + uartRxCount) and 255] = b
+                uartRxBuf[(uartRxHead + uartRxCount) and 4095] = b
                 uartRxCount++
             }
         }
@@ -1332,14 +1334,18 @@ class Gpbt03Sys(flashImage: ByteArray) : ArmBus {
     private fun uartReadByte(): Int = synchronized(uartRxLock) {
         if (uartRxCount == 0) return 0
         val b = uartRxBuf[uartRxHead].toInt() and 0xFF
-        uartRxHead = (uartRxHead + 1) and 255
+        uartRxHead = (uartRxHead + 1) and 4095
         uartRxCount--
         b
     }
 
     private fun uartWriteByte(b: Int) {
-        val base = if (now > uartTxFreeSec) now else uartTxFreeSec
-        uartTxFreeSec = base + uartByteSec()
+        if (irFast) {
+            uartTxFreeSec = now
+        } else {
+            val base = if (now > uartTxFreeSec) now else uartTxFreeSec
+            uartTxFreeSec = base + uartByteSec()
+        }
         if (irLinkActive) {
             onIrTxByte?.invoke(b.toByte())
         }

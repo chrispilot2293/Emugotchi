@@ -14,12 +14,22 @@ val generatedAssetsDir = layout.buildDirectory.dir("wear_brickemupy_assets")
 
 // Bundle two lightweight iconic starter games so the Wear OS app works standalone too;
 // all other ROMs + states sync seamlessly from the paired Android phone over Wearable ChannelClient.
+// Also include Tama-Go & Tamagotchi Friends SVG icon/background overlays for crisp standalone LCD rendering.
 val syncWearStarterAssets by tasks.registering(Sync::class) {
-    into(generatedAssetsDir.map { it.dir("starter_bricks") })
+    into(generatedAssetsDir)
     from(File(repoRoot, "assets")) {
+        into("starter_bricks")
         include(
             "E23PlusMarkII96in1.brick", "E23PlusMarkII96in1.svg", "E23PlusMarkII96in1.bin", "E23PlusMarkII96in1.srom",
             "Keychain55in1.brick", "Keychain55in1.svg", "Keychain55in1.bin", "Keychain55in1.srom"
+        )
+    }
+    from(File(repoRoot, "assets")) {
+        into("bricks")
+        include(
+            "shells/Tamagotchi_TamaGo_Icons_1to1.svg",
+            "shells/Tamagotchi_Friends_Icons_1to1.svg",
+            "shells/Tamagotchi_Friends_Icon_Background.svg"
         )
     }
 }
@@ -46,8 +56,8 @@ android {
         applicationId = "com.brickemupy.android"
         minSdk = 28
         targetSdk = 34
-        versionCode = 29
-        versionName = "3.6.3"
+        versionCode = 30
+        versionName = "3.6.4"
     }
 
     signingConfigs {

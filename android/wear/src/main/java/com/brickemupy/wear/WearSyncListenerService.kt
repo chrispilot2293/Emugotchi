@@ -24,6 +24,8 @@ class WearSyncListenerService : WearableListenerService() {
         const val PATH_SYNC_BUNDLE = "/brickemupy/sync/bundle"
         const val PATH_STATE_BACK = "/brickemupy/sync/state_back"
         const val PATH_REQUEST_SYNC = "/brickemupy/cmd/request_sync"
+        const val PATH_REQUEST_SYNC_ALL = "/brickemupy/cmd/request_sync_all"
+        const val PATH_BULK_SYNC_PROGRESS = "/brickemupy/sync/bulk_progress"
         const val PATH_MIRROR_START = "/brickemupy/mirror/start"
         const val PATH_MIRROR_STOP = "/brickemupy/mirror/stop"
         const val PATH_LIVE_VRAM = "/brickemupy/mirror/vram"
@@ -73,6 +75,25 @@ class WearSyncListenerService : WearableListenerService() {
                     WearSyncedStore(applicationContext).saveRemoteCatalog(text)
                     WearSyncBus.notifyCatalogUpdated()
                 }
+            }
+            PATH_BULK_SYNC_PROGRESS -> {
+                val raw = messageEvent.data.toString(Charsets.UTF_8)
+                val parts = raw.split("|", limit = 3)
+                val done = parts.getOrNull(0)?.toIntOrNull() ?: 0
+                val total = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                val label = parts.getOrNull(2).orEmpty()
+                val finished = label == "DONE"
+                if (finished) {
+                    WearSyncedStore(applicationContext).initialBulkRomSyncDone = true
+                }
+                WearSyncBus.notifyBulkSyncProgress(
+                    WearBulkSyncProgress(
+                        done = done,
+                        total = total,
+                        label = if (finished) "All ROMs synced ($total)" else label,
+                        finished = finished
+                    )
+                )
             }
             PATH_ATTENTION_ALERT -> {
                 val raw = messageEvent.data.toString(Charsets.UTF_8)

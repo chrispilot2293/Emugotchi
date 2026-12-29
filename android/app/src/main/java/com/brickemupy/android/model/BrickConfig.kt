@@ -118,6 +118,11 @@ data class BrickGameEntry(
                 fileName.contains("MyLab", ignoreCase = true)
             )
 
+    val isTamaGoTama: Boolean
+        get() = core.equals("T7_6502", ignoreCase = true) &&
+            resolvedColorKeyLower != "friends" &&
+            !fileName.contains("Friends", ignoreCase = true)
+
     private val resolvedColorKeyLower: String
         get() = (colorDeviceKeyOverride
             ?: rawConfigJson?.get("tamaemu_device")?.toString()?.trim('"')
@@ -126,7 +131,7 @@ data class BrickGameEntry(
     /**
      * Hardware link device/protocol identifier, or null if the device has no hardware
      * linking capability (e.g. P1, P2, Angel, Morino, Umino, Mothra, Genjintch,
-     * Yasashii, Mini, Tama-Go, Pix, Brick Games, LCD Games).
+     * Yasashii, Mini, Pix, Brick Games, LCD Games).
      */
     val linkProtocolKey: String?
         get() = when {
@@ -160,8 +165,9 @@ data class BrickGameEntry(
                 ) -> "S1C33_IDL"
             // Tamagotchi iD / iD Melody: dual-mode IR (+C, iD, iD L)
             core.equals("S1C33", ignoreCase = true) -> "S1C33_ID"
-            // Tamagotchi Friends links via RF/NFC BUMP (Tama-Go uses figure bridge, not peer link)
+            // Tamagotchi Friends links via RF/NFC BUMP; TamaTown Tama-Go links via IR (Tama-Go <-> Tama-Go)
             core.equals("T7_6502", ignoreCase = true) && (resolvedColorKeyLower == "friends" || fileName.contains("Friends", ignoreCase = true)) -> "NFC_FRIENDS"
+            core.equals("T7_6502", ignoreCase = true) -> "IR_TAMAGO"
             // Tamagotchi Smart links via acoustic sound modem
             core.equals("UNSP_SMART", ignoreCase = true) -> "SOUND_SMART"
             // Tamagotchi Paradise & Paradise MyLab link via UART

@@ -97,6 +97,7 @@ data class EmulatorUiState(
     val availableShells: List<DeviceShellOption> = emptyList(),
     val activeShellSpec: String = "",
     val activeVdpName: String? = null,
+    val availableTamaGoFigures: List<File> = emptyList(),
     val active4uNfcName: String? = null,
     val active4uTouchSpot: Boolean = false,
     val linkedPeerGame: BrickGameEntry? = null,
@@ -222,6 +223,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     }
 
     init {
+        com.brickemupy.android.cores.t7.T7SvgOverlay.init(appContext)
         audioEngine.start()
         usbIrdaManager.register()
         _uiState.update {
@@ -500,13 +502,20 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     val savedState = withContext(Dispatchers.IO) { repository.loadStateBytes(entry.id) }
                     val shells = repository.listShellOptionsForGame(entry)
                     val activeShellSpec = prefs.deviceShellOverrides[entry.id] ?: ""
-                    val vdpFiles = if (entry.isPsTama) {
+                    val vdpFiles = if (entry.isPsTama || entry.isTamaGoTama) {
                         prefs.vdpPathsFor(entry.id).map { File(it) }.filter { it.exists() && it.length() > 0L }
                     } else emptyList()
                     val vdpByteList = vdpFiles.mapNotNull { f ->
                         withContext(Dispatchers.IO) { runCatching { f.readBytes() }.getOrNull() }
                     }
-                    val activeVdpName = formatVdpSummary(vdpFiles)
+                    val activeVdpName = if (entry.isTamaGoTama) {
+                        vdpFiles.firstOrNull()?.nameWithoutExtension
+                    } else {
+                        formatVdpSummary(vdpFiles)
+                    }
+                    val tamaGoFigures = if (entry.isTamaGoTama) {
+                        withContext(Dispatchers.IO) { repository.listTamaGoFigures() }
+                    } else emptyList()
 
                     attentionDetector.resetForSession(
                         prepared.svgScene,
@@ -520,6 +529,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                             availableShells = shells,
                             activeShellSpec = activeShellSpec,
                             activeVdpName = activeVdpName,
+                            availableTamaGoFigures = tamaGoFigures,
                             isLoadingGame = entry.isParadiseTama, // keep spinner visible during Paradise key search
                             isPaused = false,
                             isStopped = false,
@@ -1483,13 +1493,57 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             _uiState.update {
                 it.copy(
                     activeVdpName = null,
-                    statusMessage = "Ejected Virtual Deco Pierce"
+                    statusMessage = if (active.isTamaGoTama) "Removed Gotchi Figure" else "Ejected Virtual Deco Pierce"
                 )
             }
         }
     }
 
-    // --- Tamagotchi 4U / 4U+ NFC, BUMP & Touch Card (TamaNest tn4u) ---
+    // --- TamaTown Tama-Go Gotchi Figure (SPI Cartridge) Support ---
+    fun attachTamaGoFigure(file: File) {
+        val active = _uiState.value.activeGame ?: return
+        if (!active.isTamaGoTama) return
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                if (bytes.size < 1024) {
+                    _uiState.update { it.copy(errorMessage = "Selected Gotchi Figure file is too small or empty.") }
+                    return@launch
+                }
+                val ok = withContext(Dispatchers.IO) { colorSession.attachVdp(bytes) }
+                if (ok) {
+                    settingsStore.setDeviceVdpPaths(active.id, listOf(file.absolutePath))
+                    val figures = withContext(Dispatchers.IO) { repository.listTamaGoFigures() }
+                    _uiState.update {
+                        it.copy(
+                            activeVdpName = file.nameWithoutExtension,
+                            availableTamaGoFigures = figures,
+                            statusMessage = "Attached Gotchi Figure: ${file.nameWithoutExtension}"
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(errorMessage = "Could not attach Gotchi Figure to Tama-Go.") }
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = "Could not attach Gotchi Figure: ${e.message}") }
+            }
+        }
+    }
+
+    fun importAndAttachTamaGoFigure(uri: Uri) {
+        val active = _uiState.value.activeGame ?: return
+        if (!active.isTamaGoTama) return
+        viewModelScope.launch {
+            try {
+                val file = repository.importTamaGoFigure(uri)
+                attachTamaGoFigure(file)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = "Could not import Gotchi Figure: ${e.message}") }
+            }
+        }
+    }
+
+    // --- Tamagotchi 4U / 4U+ NFC, BUMP & Touch Card (TamaNest tn4u + .jpeg Touch Cards) ---
     fun trigger4uBump() {
         val active = _uiState.value.activeGame ?: return
         if (!active.is4uTama) return
@@ -1540,25 +1594,23 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                         ?: throw IllegalStateException("Unable to read selected NFC file")
                     displayName to data
                 }
-                val isTc01 = com.brickemupy.android.cores.s1c33.S1C33Tn4u.isTc01TouchCard(bytes)
-                val isNdef = com.brickemupy.android.cores.s1c33.S1C33Tn4u.isValidNdef(bytes)
-                val isTamago = bytes.size >= 0x60 &&
-                    bytes[0] == 'T'.code.toByte() && bytes[1] == 'A'.code.toByte() &&
-                    bytes[2] == 'M'.code.toByte() && bytes[3] == 'A'.code.toByte() &&
-                    bytes[4] == 'G'.code.toByte() && bytes[5] == 'O'.code.toByte()
-                if (!isTc01 && !isNdef && !isTamago) {
+                val extracted = com.brickemupy.android.cores.s1c33.S1C33Tn4u.extractTouchCardPayload(bytes)
+                if (extracted == null) {
                     _uiState.update {
-                        it.copy(errorMessage = "Unrecognized 4U NFC file. Select a TamaNest TC01 Touch Card, TAMAGO download item, or NDEF file.")
+                        it.copy(errorMessage = "Unrecognized 4U NFC file. Select a .jpeg/.jpg 4U Touch Card, TC01 card, TAMAGO download item, or NDEF file.")
                     }
                     return@launch
                 }
                 withContext(Dispatchers.IO) {
-                    colorSession.sendNfcPayload(bytes)
+                    colorSession.sendNfcPayload(extracted.payload)
                 }
-                val kind = when {
-                    isTc01 -> "Touch Card"
-                    isNdef -> "NDEF Peer"
-                    else -> "4U App Item"
+                val kind = when (extracted.kind) {
+                    com.brickemupy.android.cores.s1c33.S1C33Tn4u.TouchCardPayloadKind.TC01 ->
+                        if (extracted.fromImageContainer) "JPEG Touch Card" else "Touch Card"
+                    com.brickemupy.android.cores.s1c33.S1C33Tn4u.TouchCardPayloadKind.NDEF ->
+                        if (extracted.fromImageContainer) "JPEG NDEF Card" else "NDEF Peer"
+                    com.brickemupy.android.cores.s1c33.S1C33Tn4u.TouchCardPayloadKind.TAMAGO ->
+                        if (extracted.fromImageContainer) "JPEG Touch Card" else "4U App Item"
                 }
                 _uiState.update {
                     it.copy(

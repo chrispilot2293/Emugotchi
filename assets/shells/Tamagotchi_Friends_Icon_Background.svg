@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 500 500" width="500" height="500">
+  <defs>
+    <!-- Canonical Tamagotchi Friends rounded heart shape -->
+    <path id="heartShape" d="M 0,-23.5 C -8,-38 -25,-44 -38,-38 C -50,-32 -53,-14 -46,4 C -39,20 -18,34 0,43.5 C 18,34 39,20 46,4 C 53,-14 50,-32 38,-38 C 25,-44 8,-38 0,-23.5 Z" />
+
+    <!-- Screen bounds clip (cleanly trims edge half-hearts at x=0, x=500, y=0, y=500) -->
+    <clipPath id="screenBoundsClip">
+      <rect x="0" y="0" width="500" height="500" />
+    </clipPath>
+
+    <!-- Soft pastel pink scalloped ribbon strip gradients -->
+    <linearGradient id="topStripPinkGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f7b9d4" />
+      <stop offset="55%" stop-color="#fac4dc" />
+      <stop offset="100%" stop-color="#f5b3cf" />
+    </linearGradient>
+    <linearGradient id="botStripPinkGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f5b3cf" />
+      <stop offset="45%" stop-color="#fac4dc" />
+      <stop offset="100%" stop-color="#f7b9d4" />
+    </linearGradient>
+
+    <!-- Large Glowing Sky-Blue Heart radial gradient (luminous pale center -> dreamy baby-blue rim) -->
+    <radialGradient id="largeBlueHeartGrad" cx="50%" cy="46%" r="58%">
+      <stop offset="0%" stop-color="#f0faff" />
+      <stop offset="38%" stop-color="#d4f0fe" />
+      <stop offset="74%" stop-color="#a2ddfc" />
+      <stop offset="94%" stop-color="#8ad3fa" />
+      <stop offset="100%" stop-color="#9ed9fa" stop-opacity="0.86" />
+    </radialGradient>
+
+    <!-- Large Glowing Rose-Pink Heart radial gradient (luminous blush center -> dreamy pastel-rose rim) -->
+    <radialGradient id="largePinkHeartGrad" cx="50%" cy="46%" r="58%">
+      <stop offset="0%" stop-color="#fff0f6" />
+      <stop offset="38%" stop-color="#fecde2" />
+      <stop offset="74%" stop-color="#f9a1c7" />
+      <stop offset="94%" stop-color="#f286b6" />
+      <stop offset="100%" stop-color="#f69bc3" stop-opacity="0.86" />
+    </radialGradient>
+
+    <!-- Small Glowing Accent Blue Heart radial gradient -->
+    <radialGradient id="smallBlueHeartGrad" cx="50%" cy="46%" r="56%">
+      <stop offset="0%" stop-color="#eef9ff" />
+      <stop offset="45%" stop-color="#c9ecfd" />
+      <stop offset="85%" stop-color="#97dafc" />
+      <stop offset="100%" stop-color="#a6dffb" stop-opacity="0.72" />
+    </radialGradient>
+
+    <!-- Small Glowing Accent Pink Heart radial gradient -->
+    <radialGradient id="smallPinkHeartGrad" cx="50%" cy="46%" r="56%">
+      <stop offset="0%" stop-color="#ffebf4" />
+      <stop offset="45%" stop-color="#fdc3dd" />
+      <stop offset="85%" stop-color="#f58fbb" />
+      <stop offset="100%" stop-color="#f7a0c7" stop-opacity="0.72" />
+    </radialGradient>
+
+    <!-- Small Glowing White Heart radial gradient (soft airbrushed pearly white glow) -->
+    <radialGradient id="whiteHeartGrad" cx="50%" cy="46%" r="56%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="52%" stop-color="#fff8fb" />
+      <stop offset="84%" stop-color="#ffe6f1" />
+      <stop offset="100%" stop-color="#fcd4e6" stop-opacity="0.72" />
+    </radialGradient>
+
+    <!-- Soft airbrushed glow filter matching the original printed LCD backdrop -->
+    <filter id="softHeartGlow" x="-12%" y="-12%" width="124%" height="124%">
+      <feGaussianBlur stdDeviation="1.5" />
+    </filter>
+  </defs>
+
+  <g id="iconBackground" clip-path="url(#screenBoundsClip)">
+    <!-- ==================== TOP ICON BACKGROUND STRIP ==================== -->
+    <g id="topIconStrip">
+      <!-- Scalloped pastel pink base ribbon -->
+      <path id="topScallopBase" d="M 0,0 L 500,0 L 500,94.5 C 484,104.5 468,107.5 450,107.5 C 432,107.5 416,104.5 400,94.5 C 384,104.5 368,107.5 350,107.5 C 332,107.5 316,104.5 300,94.5 C 284,104.5 268,107.5 250,107.5 C 232,107.5 216,104.5 200,94.5 C 184,104.5 168,107.5 150,107.5 C 132,107.5 116,104.5 100,94.5 C 84,104.5 68,107.5 50,107.5 C 32,107.5 16,104.5 0,94.5 Z" fill="url(#topStripPinkGrad)" />
+      <!-- 5 Small alternating Pink/Blue glowing hearts along the top outer edge -->
+      <g id="topOuterHearts" filter="url(#softHeartGlow)">
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(50, 7.5) scale(0.43)" fill="url(#smallPinkHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(150, 7.5) scale(0.43)" fill="url(#smallBlueHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(250, 7.5) scale(0.43)" fill="url(#smallPinkHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(350, 7.5) scale(0.43)" fill="url(#smallBlueHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(450, 7.5) scale(0.43)" fill="url(#smallPinkHeartGrad)" />
+      </g>
+      <!-- 5 Large alternating Blue/Pink glowing hearts behind the 5 top icons -->
+      <g id="topLargeHearts" filter="url(#softHeartGlow)">
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(50, 62.0) scale(0.92)" fill="url(#largeBlueHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(150, 62.0) scale(0.92)" fill="url(#largePinkHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(250, 62.0) scale(0.92)" fill="url(#largeBlueHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(350, 62.0) scale(0.92)" fill="url(#largePinkHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(450, 62.0) scale(0.92)" fill="url(#largeBlueHeartGrad)" />
+      </g>
+      <!-- 6 Small glowing white hearts nestled in the top scalloped dips -->
+      <g id="topWhiteHearts" filter="url(#softHeartGlow)">
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(0, 89.0) scale(0.36)" fill="url(#whiteHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(100, 89.0) scale(0.36)" fill="url(#whiteHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(200, 89.0) scale(0.36)" fill="url(#whiteHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(300, 89.0) scale(0.36)" fill="url(#whiteHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(400, 89.0) scale(0.36)" fill="url(#whiteHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(500, 89.0) scale(0.36)" fill="url(#whiteHeartGrad)" />
+      </g>
+    </g>
+
+    <!-- ==================== BOTTOM ICON BACKGROUND STRIP ==================== -->
+    <g id="bottomIconStrip">
+      <!-- Scalloped pastel pink base ribbon -->
+      <path id="bottomScallopBase" d="M 0,500 L 500,500 L 500,405.5 C 484,395.5 468,392.5 450,392.5 C 432,392.5 416,395.5 400,405.5 C 384,395.5 368,392.5 350,392.5 C 332,392.5 316,395.5 300,405.5 C 284,395.5 268,392.5 250,392.5 C 232,392.5 216,395.5 200,405.5 C 184,395.5 168,392.5 150,392.5 C 132,392.5 116,395.5 100,405.5 C 84,395.5 68,392.5 50,392.5 C 32,392.5 16,395.5 0,405.5 Z" fill="url(#botStripPinkGrad)" />
+      <!-- 5 Large alternating Blue/Pink glowing hearts behind the 5 bottom icons -->
+      <g id="bottomLargeHearts" filter="url(#softHeartGlow)">
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(50, 444.5) scale(0.92)" fill="url(#largeBlueHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(150, 444.5) scale(0.92)" fill="url(#largePinkHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(250, 444.5) scale(0.92)" fill="url(#largeBlueHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(350, 444.5) scale(0.92)" fill="url(#largePinkHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(450, 444.5) scale(0.92)" fill="url(#largeBlueHeartGrad)" />
+      </g>
+      <!-- 6 Small glowing white hearts nestled in the bottom scalloped dips -->
+      <g id="bottomWhiteHearts" filter="url(#softHeartGlow)">
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(0, 410.5) scale(0.37)" fill="url(#whiteHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(100, 410.5) scale(0.37)" fill="url(#whiteHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(200, 410.5) scale(0.37)" fill="url(#whiteHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(300, 410.5) scale(0.37)" fill="url(#whiteHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(400, 410.5) scale(0.37)" fill="url(#whiteHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(500, 410.5) scale(0.37)" fill="url(#whiteHeartGrad)" />
+      </g>
+      <!-- 6 Small alternating Blue/Pink glowing hearts along the bottom outer edge -->
+      <g id="bottomOuterHearts" filter="url(#softHeartGlow)">
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(0, 476.5) scale(0.41)" fill="url(#smallBlueHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(100, 476.5) scale(0.41)" fill="url(#smallPinkHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(200, 476.5) scale(0.41)" fill="url(#smallBlueHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(300, 476.5) scale(0.41)" fill="url(#smallPinkHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(400, 476.5) scale(0.41)" fill="url(#smallBlueHeartGrad)" />
+      <use href="#heartShape" xlink:href="#heartShape" transform="translate(500, 476.5) scale(0.41)" fill="url(#smallPinkHeartGrad)" />
+      </g>
+    </g>
+  </g>
+</svg>

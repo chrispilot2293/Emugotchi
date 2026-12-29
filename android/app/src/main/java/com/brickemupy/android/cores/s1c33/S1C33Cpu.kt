@@ -608,6 +608,13 @@ class S1C33Cpu(
         s.stopped = false
         s.stopReason = ""
         if (dev.nfcPn512) s.pn512.powerOn()
+        if (dev.isMix) {
+            val base = dev.ioBase
+            // S1C33L27 reset defaults (TamaCube l27_begin): 24-hour mode + valid 2000-01-01 calendar
+            s.ioram[0x301908 - base] = 0x10
+            if (s.ioram[0x30191C - base].toInt() == 0) s.ioram[0x30191C - base] = 1
+            if (s.ioram[0x301920 - base].toInt() == 0) s.ioram[0x301920 - base] = 1
+        }
         s.pc = mem.read32(s.ttbr)
     }
 

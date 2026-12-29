@@ -158,9 +158,37 @@ class DisplayController {
 
     fun recevoirTrame(pixels: IntArray, count: Int) {
         if (myLab && streamCommand == 0x2C) {
+            val w = width
+            val h = height
+            val buf = vram
+            val cStart = colStart
+            val cEnd = colEnd
+            val rStart = rowStart
+            val rEnd = rowEnd
+            var x = streamX
+            var y = streamY
+            var frames = trames
             for (i in 0 until count) {
-                writePanelPixel(pixels[i])
+                val col = (w - 1) - y
+                if (col >= 0 && col < w && x >= 0 && x < h) {
+                    buf[x * w + col] = pixels[i] and 0xFFFF
+                }
+                if (x >= cEnd) {
+                    x = cStart
+                    if (y >= rEnd) {
+                        y = rStart
+                        frames++
+                    } else if (y < 0xFFFF) {
+                        y++
+                    }
+                } else if (x < 0xFFFF) {
+                    x++
+                }
             }
+            streamX = x
+            streamY = y
+            trames = frames
+            dirty = true
             return
         }
         val n = minOf(count, vram.size)
@@ -173,15 +201,13 @@ class DisplayController {
         val count = minOf(vram.size, outPixels.size)
         if (!isEnabled) {
             val black = 0xFF00_0000.toInt()
-            for (i in 0 until count) outPixels[i] = black
+            outPixels.fill(black, 0, count)
             return
         }
+        val lut = RGB565_TO_ARGB8888
+        val buf = vram
         for (i in 0 until count) {
-            val raw = vram[i]
-            val r = (((raw ushr 11) and 0x1F) * 255) / 31
-            val g = (((raw ushr 5) and 0x3F) * 255) / 63
-            val b = ((raw and 0x1F) * 255) / 31
-            outPixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            outPixels[i] = lut[buf[i] and 0xFFFF]
         }
     }
 
@@ -231,6 +257,13 @@ class DisplayController {
         const val LCD_WIDTH: Int = 128
         const val LCD_HEIGHT: Int = 128
         const val PANNEAU_DONNEES: Int = 0x4000_E01C
+
+        val RGB565_TO_ARGB8888: IntArray = IntArray(65536) { raw ->
+            val r = (((raw ushr 11) and 0x1F) * 255) / 31
+            val g = (((raw ushr 5) and 0x3F) * 255) / 63
+            val b = ((raw and 0x1F) * 255) / 31
+            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
     }
 }
 
@@ -493,6 +526,7 @@ class SnSysRegisters {
     var pllLocked: Boolean = false
     var secondes: Int = 0
     var reste: Long = 0L
+    var cyclesPerSecond: Long = CYCLES_PAR_SECONDE
     var reveilDemande: Boolean = false
     var powerDownRequested: Boolean = false
 
@@ -542,9 +576,10 @@ class SnSysRegisters {
             return
         }
         val avant = secondes
+        val cps = cyclesPerSecond.coerceAtLeast(1_000_000L)
         reste += cycles.toLong()
-        while (reste >= CYCLES_PAR_SECONDE) {
-            reste -= CYCLES_PAR_SECONDE
+        while (reste >= cps) {
+            reste -= cps
             secondes += 1
         }
         if (secondes == avant) return

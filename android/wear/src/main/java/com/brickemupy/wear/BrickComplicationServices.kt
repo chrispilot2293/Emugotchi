@@ -367,6 +367,9 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
             isFilterBitmap = false
             isAntiAlias = false
         }
+        private val colorWrapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        @Volatile
+        private var colorWrapMesh: FloatArray? = null
     }
 
     override fun onComplicationActivated(complicationInstanceId: Int, type: ComplicationType) {
@@ -414,9 +417,18 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
             if (decoded != null) {
                 val ic = Canvas(interactiveBmp)
                 ic.drawColor(Color.BLACK)
-                val pad = INTERACTIVE_SIZE * 0.14f
-                val dst = RectF(pad, pad + INTERACTIVE_SIZE * 0.04f, INTERACTIVE_SIZE - pad, INTERACTIVE_SIZE - pad + INTERACTIVE_SIZE * 0.04f)
-                ic.drawBitmap(decoded, null, dst, colorDrawPaint)
+                val sizeF = INTERACTIVE_SIZE.toFloat()
+                colorWrapMesh = com.brickemupy.android.renderer.CircularColorLcdRenderer.drawColorLcd(
+                    canvas = ic,
+                    bitmap = decoded,
+                    width = sizeF,
+                    height = sizeF,
+                    mode = store.colorDisplayMode,
+                    crispPaint = colorDrawPaint,
+                    wrapPaint = colorWrapPaint,
+                    scratchRect = RectF(),
+                    cachedMesh = colorWrapMesh
+                )
                 decoded.recycle()
 
                 val ambKey = "color_$activeId"

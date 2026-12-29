@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -154,6 +155,11 @@ fun PlayScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.stage4uNfcFile(uri)
+    }
+    val pickTamaGoFigureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.importAndAttachTamaGoFigure(uri)
     }
 
     val bottomFabLift = if (hasBottomFloatingNav) 96.dp else 18.dp
@@ -446,15 +452,15 @@ fun PlayScreen(
                                     )
                                 }
                             }
-                            // Tamagotchi P's Virtual Deco Pierce (VDP) button
-                            if (uiState.activeGame?.isPsTama == true && !uiState.isStopped) {
+                            // Tamagotchi P's Virtual Deco Pierce (VDP) / Tama-Go Gotchi Figure button
+                            if ((uiState.activeGame?.isPsTama == true || uiState.activeGame?.isTamaGoTama == true) && !uiState.isStopped) {
                                 IconButton(
                                     onClick = { showVdpSheet = true },
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Extension,
-                                        contentDescription = "Virtual Deco Pierce (VDP)",
+                                        contentDescription = if (uiState.activeGame?.isTamaGoTama == true) "Gotchi Figure" else "Virtual Deco Pierce (VDP)",
                                         tint = if (uiState.activeVdpName != null) colorScheme.primary else colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(20.dp)
                                     )
@@ -1293,7 +1299,7 @@ fun PlayScreen(
                     text = when {
                         uiState.active4uNfcName != null -> "Staged: ${uiState.active4uNfcName}"
                         uiState.active4uTouchSpot -> "Built-in Type 2 Touch Spot is active."
-                        else -> "Trigger native 4U BUMP from the home room, toggle Touch Spot, or stage a Touch Card (TC01), TAMAGO download item, or NDEF file."
+                        else -> "Trigger native 4U BUMP from the home room, toggle Touch Spot, or stage a .jpeg / .jpg Touch Card, TC01 binary card, TAMAGO download item, or NDEF file."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = colorScheme.onSurfaceVariant
@@ -1336,7 +1342,7 @@ fun PlayScreen(
                     ) {
                         Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Load Touch Card / Item")
+                        Text("Load Touch Card (.jpeg / TC01)")
                     }
                     if (uiState.active4uNfcName != null || uiState.active4uTouchSpot) {
                         OutlinedButton(
@@ -1354,9 +1360,10 @@ fun PlayScreen(
         }
     }
 
-    // Tamagotchi P's Virtual Deco Pierce (VDP) Sheet
+    // Tamagotchi P's Virtual Deco Pierce (VDP) / TamaTown Tama-Go Gotchi Figure Sheet
     if (showVdpSheet) {
         val vdpSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val isTamaGo = uiState.activeGame?.isTamaGoTama == true
         ModalBottomSheet(
             onDismissRequest = { showVdpSheet = false },
             sheetState = vdpSheetState
@@ -1368,40 +1375,128 @@ fun PlayScreen(
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Tamagotchi P's Virtual Deco Pierce (VDP)", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    text = if (uiState.activeVdpName != null) {
-                        "Attached Pierce(s): ${uiState.activeVdpName}\nYou can add additional .png / .jpg / .bin / .vdp / .zip parts to combine multi-file VDPs."
-                    } else {
-                        "No Virtual Deco Pierce attached. Select one or more .png, .jpg, .bin, .vdp, or .zip Deco Pierce files to link with your Tamagotchi P's."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            showVdpSheet = false
-                            onPickVdpFile()
+                if (isTamaGo) {
+                    Text("TamaTown Tama-Go Gotchi Figure", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        text = if (uiState.activeVdpName != null) {
+                            "Attached Figure: ${uiState.activeVdpName}\nSelect the top-right Figure icon on your Tama-Go to access its bonus shops & games, or swap/remove below."
+                        } else {
+                            "No Gotchi Figure attached. Pick a scanned Gotchi Figure below or browse for a .bin / .fig Gotchi Figure dump."
                         },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (uiState.activeVdpName != null) "Add VDP / PNG(s)" else "Attach VDP / PNG(s)")
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                    if (uiState.availableTamaGoFigures.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            for (figFile in uiState.availableTamaGoFigures) {
+                                val figLabel = figFile.nameWithoutExtension
+                                val isCurrent = uiState.activeVdpName.equals(figLabel, ignoreCase = true)
+                                Surface(
+                                    onClick = {
+                                        viewModel.attachTamaGoFigure(figFile)
+                                        showVdpSheet = false
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isCurrent) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Extension,
+                                            contentDescription = null,
+                                            tint = if (isCurrent) colorScheme.primary else colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = figLabel,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isCurrent) colorScheme.onPrimaryContainer else colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = if (isCurrent) "Attached" else "Swap",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                    if (uiState.activeVdpName != null) {
-                        OutlinedButton(
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
                             onClick = {
-                                viewModel.ejectVdpForActiveGame()
                                 showVdpSheet = false
+                                pickTamaGoFigureLauncher.launch(arrayOf("*/*"))
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Eject / Clear")
+                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (uiState.activeVdpName != null) "Swap Figure File" else "Attach Figure File")
+                        }
+                        if (uiState.activeVdpName != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.ejectVdpForActiveGame()
+                                    showVdpSheet = false
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Remove Figure")
+                            }
+                        }
+                    }
+                } else {
+                    Text("Tamagotchi P's Virtual Deco Pierce (VDP)", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        text = if (uiState.activeVdpName != null) {
+                            "Attached Pierce(s): ${uiState.activeVdpName}\nYou can add additional .png / .jpg / .bin / .vdp / .zip parts to combine multi-file VDPs."
+                        } else {
+                            "No Virtual Deco Pierce attached. Select one or more .png, .jpg, .bin, .vdp, or .zip Deco Pierce files to link with your Tamagotchi P's."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                showVdpSheet = false
+                                onPickVdpFile()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (uiState.activeVdpName != null) "Add VDP / PNG(s)" else "Attach VDP / PNG(s)")
+                        }
+                        if (uiState.activeVdpName != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.ejectVdpForActiveGame()
+                                    showVdpSheet = false
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Eject / Clear")
+                            }
                         }
                     }
                 }

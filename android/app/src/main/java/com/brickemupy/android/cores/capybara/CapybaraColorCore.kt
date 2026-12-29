@@ -154,7 +154,8 @@ class CapybaraColorCore private constructor(
         outPixels: IntArray
     ): ByteArray {
         applyInputs(btnMask)
-        drainPendingPeerRx()
+        val hasLink = linkPeer != null
+        if (hasLink) drainPendingPeerRx()
         if (stayAwake && (periph.pmu.deepSleepActive || periph.snsys.powerDownActive())) {
             periph.snsys.declencherReveil()
             periph.pmu.deepSleepActive = false
@@ -164,7 +165,14 @@ class CapybaraColorCore private constructor(
         val lowPower = watchLowPowerMode
         if (isRunning) {
             val mult = rtcMult.coerceIn(1, 8)
-            val targetCycles = CYCLES_PER_FRAME * mult.toLong()
+            val baseFrameCycles = when {
+                lowPower -> CYCLES_PER_FRAME
+                isMyLab -> MYLAB_CYCLES_PER_FRAME
+                else -> PARADISE_CYCLES_PER_FRAME
+            }
+            // Keep 1 Hz hardware RTC accurate to real-world seconds even with Paradise/MyLab speed tuning
+            periph.snsys.cyclesPerSecond = baseFrameCycles * 60L
+            val targetCycles = baseFrameCycles * mult.toLong()
             val startCycles = cpu.cycles
             val budgetNs = when {
                 lowPower -> WATCH_FRAME_BUDGET_NS
@@ -184,8 +192,10 @@ class CapybaraColorCore private constructor(
                 val chunkCycleBudget = minOf(remainingCycles, chunkCycles * mult.toLong())
                 val res = runChunk(chunkCycleBudget)
                 chunks++
-                forwardPeerUart()
-                drainPendingPeerRx()
+                if (hasLink) {
+                    forwardPeerUart()
+                    drainPendingPeerRx()
+                }
                 if (!lowPower || (chunks and 1) == 1) {
                     audio.sampleAfterChunk(
                         cycles = cpu.cycles,
@@ -202,7 +212,7 @@ class CapybaraColorCore private constructor(
             }
         }
 
-        forwardPeerUart()
+        if (hasLink) forwardPeerUart()
         audio.finishFrame(cpu.cycles, 1.0f / 60.0f)
         val shouldRender = !lowPower || ((watchFrameCounter++ and 1) == 0)
         if (shouldRender) {
@@ -211,6 +221,7 @@ class CapybaraColorCore private constructor(
                 pb.renderArgb8888(bus.sram.data, bus.extRam, outPixels)
             } else if (periph.display.dirty || watchFrameCounter <= 2) {
                 periph.display.renderArgb8888(outPixels)
+                periph.display.dirty = false
             }
         }
         return EMPTY_AUDIO_EVENTS
@@ -237,19 +248,75 @@ class CapybaraColorCore private constructor(
         val nowEpoch = cal.timeInMillis / 1000L
         if (lastSyncEpochSec >= 0L) {
             val delta = nowEpoch - lastSyncEpochSec
-            // Catch up moderate positive wall-clock drift (e.g. app backgrounded) without breaking RTC epoch
-            if (delta in 2L..(365L * 86400L)) {
+            // Catch up positive wall-clock elapsed time (resume / save-state reload) or clamp small backward skew
+            if (delta in 1L..(5L * 365L * 86400L)) {
                 val secU = (periph.snsys.secondes.toLong() and 0xFFFF_FFFFL) + delta
                 periph.snsys.secondes = secU.coerceAtMost(0xFFFF_FFFFL).toInt()
+                periph.snsys.reste = 0L
                 val alarm = periph.snsys.readReg(SnSysRegisters.ALARME)
                 val status = periph.snsys.readReg(SnSysRegisters.STATUT_ALARME)
                 val armed = (status and SnSysRegisters.ALARME_ARMEE) != 0
                 if (armed && alarm != 0 && secU > (alarm.toLong() and 0xFFFF_FFFFL)) {
                     periph.snsys.declencherReveil()
                 }
+            } else if (delta < 0L && delta >= -86400L) {
+                val secU = ((periph.snsys.secondes.toLong() and 0xFFFF_FFFFL) + delta).coerceAtLeast(0L)
+                periph.snsys.secondes = secU.toInt()
+                periph.snsys.reste = 0L
+            }
+        } else {
+            // Cold boot / first sync without a prior timestamp: align hardware seconds counter to time-of-day
+            // when still zero so Paradise's clock starts aligned instead of midnight 00:00:00.
+            if (periph.snsys.secondes == 0) {
+                val todSec = hour24.coerceIn(0, 23) * 3600 + minute.coerceIn(0, 59) * 60 + second.coerceIn(0, 59)
+                periph.snsys.secondes = todSec
+                periph.snsys.reste = 0L
             }
         }
+        // Also align any Paradise calendar record currently mirrored in SRAM (year 2024..2099, month, day, hr, min, sec)
+        syncParadiseSramCalendar(year, month, day, hour24, minute, second)
         lastSyncEpochSec = nowEpoch
+    }
+
+    /**
+     * Scans Paradise's SRAM for the active calendar date/time struct if the firmware has populated it
+     * (little-endian u16 year in 2024..2099 followed by u8 month 1..12, day 1..31, hour 0..23, min 0..59, sec 0..59)
+     * and aligns it safely without touching unrelated game data.
+     */
+    private fun syncParadiseSramCalendar(year: Int, month: Int, day: Int, hour24: Int, minute: Int, second: Int) {
+        val ram = bus.sram.data
+        if (ram.size < 16 || cpu.cycles < 1_000_000L) return
+        val yLo = (year and 0xFF).toByte()
+        val yHi = ((year ushr 8) and 0xFF).toByte()
+        val mo = month.coerceIn(1, 12).toByte()
+        val dy = day.coerceIn(1, 31).toByte()
+        val hr = hour24.coerceIn(0, 23).toByte()
+        val mn = minute.coerceIn(0, 59).toByte()
+        val sc = second.coerceIn(0, 59).toByte()
+        // Only patch aligned 4-byte records with exact plausible Sonix RTC struct layout (u16 year, u8 mon, u8 day, u8 hr, u8 min, u8 sec, u8 dow/pad)
+        var i = 0
+        val lim = ram.size - 8
+        while (i <= lim) {
+            val ry = (ram[i].toInt() and 0xFF) or ((ram[i + 1].toInt() and 0xFF) shl 8)
+            if (ry in 2024..2099) {
+                val rmo = ram[i + 2].toInt() and 0xFF
+                val rdy = ram[i + 3].toInt() and 0xFF
+                val rhr = ram[i + 4].toInt() and 0xFF
+                val rmn = ram[i + 5].toInt() and 0xFF
+                val rsc = ram[i + 6].toInt() and 0xFF
+                val rdw = ram[i + 7].toInt() and 0xFF
+                if (rmo in 1..12 && rdy in 1..31 && rhr in 0..23 && rmn in 0..59 && rsc in 0..59 && rdw in 0..7) {
+                    ram[i] = yLo
+                    ram[i + 1] = yHi
+                    ram[i + 2] = mo
+                    ram[i + 3] = dy
+                    ram[i + 4] = hr
+                    ram[i + 5] = mn
+                    ram[i + 6] = sc
+                }
+            }
+            i += 4
+        }
     }
 
     override fun setDialEvent(delta: Int, pressed: Boolean) {
@@ -895,16 +962,18 @@ class CapybaraColorCore private constructor(
         private const val POLYNOME_SAUVEGARDE: Int = 0xA001
         private const val DRAPEAU_PILE_FAIBLE: Int = 1 shl 3
 
-        private const val CYCLES_PER_FRAME: Long = 1_600_000L // 96 MHz / 60 Hz
-        private const val CYCLES_PER_CHUNK: Long = 160_000L // 10 audio slices per 60 Hz frame
-        private const val MYLAB_CYCLES_PER_CHUNK: Long = 400_000L // Faster 4-slice MyLab cadence without altering Paradise
+        private const val CYCLES_PER_FRAME: Long = 1_600_000L // 96 MHz / 60 Hz baseline (Watch / reference)
+        const val PARADISE_CYCLES_PER_FRAME: Long = 1_680_000L // +5% real-device pacing boost for Base Paradise
+        const val MYLAB_CYCLES_PER_FRAME: Long = 1_920_000L // +20% real-device pacing boost for Paradise My Lab
+        private const val CYCLES_PER_CHUNK: Long = 168_000L // 10 audio slices per 60 Hz frame
+        private const val MYLAB_CYCLES_PER_CHUNK: Long = 480_000L // 4 high-throughput slices per My Lab frame
         private const val WATCH_CYCLES_PER_CHUNK: Long = 800_000L // 2 slices/frame on Snapdragon Wear OS
-        private const val INSTRUCTIONS_PER_CHUNK: Int = 8_000
-        private const val MYLAB_INSTRUCTIONS_PER_CHUNK: Int = 48_000
+        private const val INSTRUCTIONS_PER_CHUNK: Int = 16_000
+        private const val MYLAB_INSTRUCTIONS_PER_CHUNK: Int = 96_000
         private const val WATCH_INSTRUCTIONS_PER_CHUNK: Int = 60_000
         private const val MAX_CHUNKS_PER_FRAME: Int = 128
-        private const val FRAME_BUDGET_NS: Long = 22_000_000L // 22 ms safety cap
-        private const val MYLAB_FRAME_BUDGET_NS: Long = 32_000_000L // Extra headroom for MyLab 320x240/SD bursts
+        private const val FRAME_BUDGET_NS: Long = 25_000_000L // 25 ms headroom for full +5% Paradise target
+        private const val MYLAB_FRAME_BUDGET_NS: Long = 38_000_000L // Extra headroom for MyLab 160x128/SD bursts
         private const val WATCH_FRAME_BUDGET_NS: Long = 28_000_000L // Clean watch frame pacing on Cortex-A53
         private const val PLAFOND_ATTENTE: Int = 65_536
         private const val WFI_OPCODE: Int = 0xBF30

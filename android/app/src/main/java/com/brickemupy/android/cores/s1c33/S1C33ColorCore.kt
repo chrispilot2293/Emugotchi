@@ -297,6 +297,9 @@ class S1C33ColorCore private constructor(
         periph.syncClock(year, month, day, dow, hour24, minute, second)
     }
 
+    override fun needsCalendarResync(year: Int, month: Int, day: Int, hour24: Int, minute: Int, second: Int): Boolean =
+        periph.needsCalendarResync(year, month, day, hour24, minute, second)
+
     override fun setNfcTouch(on: Boolean) {
         if (state.dev.nfcPn512) {
             val peer = state.linkPeer
@@ -399,6 +402,30 @@ class S1C33ColorCore private constructor(
             state.nfcVPeer = S1C33NfcPeer(data)
             periph.nfcFieldEdge()
             return
+        }
+        // .jpeg / .jpg Touch Card container -> extract embedded TC01 / TAMAGO / NDEF cleanly
+        if (data.size >= 0x80 && (data[0].toInt() and 0xFF) == 0xFF && (data[1].toInt() and 0xFF) == 0xD8) {
+            val extracted = S1C33Tn4u.extractTouchCardPayload(data)
+            if (extracted != null) {
+                when (extracted.kind) {
+                    S1C33Tn4u.TouchCardPayloadKind.TC01 -> {
+                        state.nfcVPeer = null
+                        state.pn512.probeSet(false)
+                        state.tn4u.stageTouchCard(extracted.payload)
+                    }
+                    S1C33Tn4u.TouchCardPayloadKind.NDEF -> {
+                        state.nfcVPeer = null
+                        state.pn512.probeSet(false)
+                        state.tn4u.stageNdefPeer(extracted.payload)
+                    }
+                    S1C33Tn4u.TouchCardPayloadKind.TAMAGO -> {
+                        state.tn4u.clearAll()
+                        state.nfcVPeer = S1C33NfcPeer(extracted.payload)
+                        periph.nfcFieldEdge()
+                    }
+                }
+                return
+            }
         }
         // Live peer-to-peer NFC RF frame from another S1C33ColorCore:
         // Match upstream tamaemu/src/pn512.c: deliver directly via rfDeliver so onFieldEdge ALWAYS

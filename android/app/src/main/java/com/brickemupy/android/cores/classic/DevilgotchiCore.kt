@@ -85,7 +85,7 @@ class DevilgotchiCore(
     }
 
     override val clockHz: Long = CPU_HZ
-    override val isClockSyncSupported: Boolean = false
+    override val isClockSyncSupported: Boolean = true
 
     // ---- Reader state (tnx9_reader.hpp) ----
     private var codeOffset = 0
@@ -664,7 +664,33 @@ class DevilgotchiCore(
         minute: Int,
         second: Int,
         force: Boolean
-    ): Pair<Boolean, String> = Pair(false, "Devilgotchi uses in-game clock setup")
+    ): Pair<Boolean, String> {
+        if (ram.size <= 0x81) return Pair(false, "Devilgotchi RAM unavailable")
+        // Exact TamaNest main/classic_game.c:1117-1121 & 1161-1168 Devilgotchi (TNX) 4-bit BCD nibble addresses:
+        // $80 = hour tens, $81 = hour ones, $39 = min tens, $37 = min ones, $38 = sec tens, $35 = sec ones
+        if (!force) {
+            if (cycles < 40_000L) return Pair(false, "Waiting for Devilgotchi boot")
+            val curH10 = ram[0x80].toInt() and 0x0F
+            val curH1 = ram[0x81].toInt() and 0x0F
+            val curM10 = ram[0x39].toInt() and 0x0F
+            val curM1 = ram[0x37].toInt() and 0x0F
+            if (curH10 > 2 || curH1 > 9 || curM10 > 5 || curM1 > 9) {
+                return Pair(false, "Waiting for Devilgotchi clock initialization")
+            }
+        }
+        val hr = ((hour24 % 24) + 24) % 24
+        val mn = ((minute % 60) + 60) % 60
+        val sc = ((second % 60) + 60) % 60
+        ram[0x80] = (hr / 10).toByte()
+        ram[0x81] = (hr % 10).toByte()
+        ram[0x39] = (mn / 10).toByte()
+        ram[0x37] = (mn % 10).toByte()
+        ram[0x38] = (sc / 10).toByte()
+        ram[0x35] = (sc % 10).toByte()
+        val h12 = if (hr % 12 == 0) 12 else hr % 12
+        val ampm = if (hr >= 12) "PM" else "AM"
+        return Pair(true, "Synced Devilgotchi clock to $h12:${"%02d".format(mn)} $ampm")
+    }
 
     override fun exportStateBytes(): ByteArray {
         val baos = ByteArrayOutputStream(5120)

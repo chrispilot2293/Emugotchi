@@ -300,9 +300,18 @@ class T7ColorCore private constructor(
         }
     }
 
-    override val panelWidth: Int = 144
-    override val panelHeight: Int = 128
+    override val panelWidth: Int = T7SvgOverlay.CANVAS_W
+    override val panelHeight: Int = T7SvgOverlay.CANVAS_H
     override val coreTag: String = if (isFriends) "tamacube-friends" else "tamacube-tamago"
+
+    // Deferred post-boot RTC sync (so cold-boot RAM clear never wipes Android date & time)
+    private var pendingClockSync: Boolean = false
+    private var pendClockMonth: Int = 1
+    private var pendClockDay: Int = 1
+    private var pendClockHour: Int = 0
+    private var pendClockMinute: Int = 0
+    private var pendClockSecond: Int = 0
+    private var pendClockSetMs: Long = 0L
 
     // ROM layout (exact TamaCube tg_set_model, with fallback for alt Friends dumps with fixed bank at 0x4000)
     private val fixedBase: Int
@@ -1485,7 +1494,7 @@ class T7ColorCore private constructor(
         }
     }
 
-    // ---- Rendering (48x31 4-shade LCD + 10 icons into 144x128 ARGB8888) ----
+    // ---- Rendering (48x31 4-shade LCD + SVG 10 icons + Friends scalloped heart backdrop into 288x288 ARGB8888) ----
 
     private fun renderFrame(outPixels: IntArray) {
         if (outPixels.size < panelWidth * panelHeight) return
@@ -1495,47 +1504,104 @@ class T7ColorCore private constructor(
         val ghost = pal[1]
         outPixels.fill(bg, 0, panelWidth * panelHeight)
 
-        // 48x31 dot matrix at 3x3 integer scale -> 144x93 centered at y=18
-        val matTop = 18
+        // 1. Layer Tamagotchi Friends pastel scalloped-heart icon backdrop beneath the top & bottom icon strips
+        if (isFriends) {
+            val bgOverlay = T7SvgOverlay.friendsBgArgb
+            if (bgOverlay != null && bgOverlay.size >= panelWidth * panelHeight) {
+                // Top scalloped strip (y = 0..64) and bottom scalloped strip (y = 223..287) — center stays 100% open
+                val topEnd = 65 * panelWidth
+                for (p in 0 until topEnd) {
+                    val fg = bgOverlay[p]
+                    if ((fg ushr 24) != 0) outPixels[p] = T7SvgOverlay.blendOver(outPixels[p], fg)
+                }
+                val botStart = 223 * panelWidth
+                val totalPx = panelWidth * panelHeight
+                for (p in botStart until totalPx) {
+                    val fg = bgOverlay[p]
+                    if ((fg ushr 24) != 0) outPixels[p] = T7SvgOverlay.blendOver(outPixels[p], fg)
+                }
+            }
+        }
+
+        // 2. 48x31 dot matrix at 6x5 integer scale -> 288x155 centered at y=66 (cleanly inside open window y=62..226)
+        val matTop = 66
         for (y in 0 until 31) {
             val rowOff = LCD_ROW[y]
-            val pyBase = matTop + y * 3
+            val pyBase = matTop + y * 5
             var x = 0
             var r = rowOff
             while (x < 48) {
                 val d = dram[r++].toInt() and 0xFF
                 for (k in 0 until 4) {
                     val shade = (d ushr (6 - k * 2)) and 3
+                    if (shade == 0) continue
                     val col = pal[shade]
-                    val pxBase = (x + k) * 3
-                    for (dy in 0 until 3) {
+                    val pxBase = (x + k) * 6
+                    for (dy in 0 until 5) {
                         val o = (pyBase + dy) * panelWidth + pxBase
                         outPixels[o] = col
                         outPixels[o + 1] = col
                         outPixels[o + 2] = col
+                        outPixels[o + 3] = col
+                        outPixels[o + 4] = col
+                        outPixels[o + 5] = col
                     }
                 }
                 x += 4
             }
         }
 
-        // 10 icons (TamaCube tg_icons exact DRAM mapping: byte 4 bit 0..1 downward)
+        // 3. 10 icons (TamaCube tg_icons exact DRAM mapping: byte 4 bit 0..1 downward)
+        val svgIcons = if (isFriends) T7SvgOverlay.friendsIconAlphas else T7SvgOverlay.tamaGoIconAlphas
         var ia = 4
         var ib = 0
         for (i in 0 until 10) {
             val shade = ((dram[ia].toInt() and 0xFF) ushr ib) and 3
             ib -= 2
             if (ib < 0) { ib = 6; ia++ }
-            val col = if (shade != 0) ink else ghost
             val slot = i % 5
-            val ix = 8 + slot * 29
-            val iy = if (i < 5) 3 else 113
-            val glyph = ICON_GLYPHS[i]
-            for (gy in 0 until 12) {
-                val line = glyph[gy]
-                val o = (iy + gy) * panelWidth + ix
-                for (gx in 0 until 12) {
-                    if (line[gx] == '#') outPixels[o + gx] = col
+            if (svgIcons != null && i < svgIcons.size) {
+                val alphaMap = svgIcons[i]
+                val cell = T7SvgOverlay.ICON_CELL
+                val ix = (slot * panelWidth) / 5
+                val iy = if (i < 5) 4 else (panelHeight - cell - 2)
+                // Active icons render crisp LCD ink scaled by 2-bit LCD shade; inactive icons render authentic subtle glass ghost
+                val drawColor = if (shade != 0) pal[shade] else ink
+                val opacityScale = if (shade != 0) 255 else (if (isFriends) 36 else 44)
+                for (gy in 0 until cell) {
+                    val dstY = iy + gy
+                    if (dstY < 0 || dstY >= panelHeight) continue
+                    val srcRow = gy * cell
+                    val dstRow = dstY * panelWidth + ix
+                    for (gx in 0 until cell) {
+                        val dstX = ix + gx
+                        if (dstX < 0 || dstX >= panelWidth) continue
+                        val aRaw = alphaMap[srcRow + gx].toInt() and 0xFF
+                        if (aRaw == 0) continue
+                        val a = if (opacityScale == 255) aRaw else (aRaw * opacityScale + 127) / 255
+                        if (a > 0) {
+                            outPixels[dstRow + gx] = T7SvgOverlay.blendInk(outPixels[dstRow + gx], drawColor, a)
+                        }
+                    }
+                }
+            } else {
+                // Pure JVM unit-test fallback (3x scaled 12x12 built-in glyphs)
+                val col = if (shade != 0) ink else ghost
+                val ix = 10 + slot * 58
+                val iy = if (i < 5) 12 else 240
+                val glyph = ICON_GLYPHS[i]
+                for (gy in 0 until 12) {
+                    val line = glyph[gy]
+                    for (gx in 0 until 12) {
+                        if (line[gx] == '#') {
+                            for (sy in 0 until 3) {
+                                val o = (iy + gy * 3 + sy) * panelWidth + ix + gx * 3
+                                outPixels[o] = col
+                                outPixels[o + 1] = col
+                                outPixels[o + 2] = col
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1570,6 +1636,10 @@ class T7ColorCore private constructor(
 
     // ---- KotlinColorCore Implementation ----
 
+    override val supportsLockstepSlices: Boolean = true
+    override val needsFineLockstepSlices: Boolean
+        get() = linkOn && linkPeer != null
+
     override fun reset() {
         ram.fill(0)
         dram.fill(0)
@@ -1603,6 +1673,37 @@ class T7ColorCore private constructor(
         pc = romAt(fixedBase + 0x3FFC) or (romAt(fixedBase + 0x3FFD) shl 8)
     }
 
+    private var sliceBtnUpdated: Boolean = false
+
+    override fun beginSlicedFrame() {
+        sliceBtnUpdated = false
+    }
+
+    override fun stepTimeSlice(
+        sliceSecs: Double,
+        btnMask: Int,
+        rtcMult: Int,
+        stayAwake: Boolean
+    ) {
+        if (!sliceBtnUpdated) {
+            updateButtons(btnMask)
+            sliceBtnUpdated = true
+        }
+        val mult = rtcMult.coerceIn(1, 4)
+        val sliceCycles = (TG_CLOCK_HZ.toDouble() * sliceSecs * mult.toDouble()).toLong().coerceAtLeast(256L)
+        if (keyActCycles > 0L) {
+            keyActCycles = (keyActCycles - sliceCycles).coerceAtLeast(0L)
+        }
+        runCycles(sliceCycles)
+    }
+
+    override fun finishSlicedFrame(wallRelSec: Double, outPixels: IntArray): ByteArray {
+        tryApplyPendingClockSync()
+        renderFrame(outPixels)
+        pendingPcm = renderAudioPcm(OUT_AUDIO_RATE / 60)
+        return ByteArray(0)
+    }
+
     override fun stepFrame(
         btnMask: Int,
         rtcMult: Int,
@@ -1617,6 +1718,7 @@ class T7ColorCore private constructor(
             keyActCycles = (keyActCycles - frameCycles).coerceAtLeast(0L)
         }
         runCycles(frameCycles)
+        tryApplyPendingClockSync()
         renderFrame(outPixels)
         pendingPcm = renderAudioPcm(OUT_AUDIO_RATE / 60)
         return ByteArray(0)
@@ -1628,12 +1730,57 @@ class T7ColorCore private constructor(
         return out to OUT_AUDIO_RATE
     }
 
+    private fun writeClockRam(month: Int, day: Int, hour24: Int, minute: Int, second: Int) {
+        // Exact TamaNest main/classic_game.c:1091-1112 T7 calendar & time RAM layout:
+        // $0304 = month (1..12), $0305 = day (1..31), $0306 = hour (0..23), $0307 = minute (0..59),
+        // $0136 (Friends) / $0396 (Tama-Go) = second (0..59)
+        ram[0x0304] = month.coerceIn(1, 12).toByte()
+        ram[0x0305] = day.coerceIn(1, 31).toByte()
+        ram[0x0306] = (((hour24 % 24) + 24) % 24).toByte()
+        ram[0x0307] = (((minute % 60) + 60) % 60).toByte()
+        val secAddr = if (isFriends) 0x0136 else 0x0396
+        ram[secAddr] = (((second % 60) + 60) % 60).toByte()
+    }
+
+    private fun isClockRamInitialized(): Boolean {
+        val mo = ram[0x0304].toInt() and 0xFF
+        val dy = ram[0x0305].toInt() and 0xFF
+        val hr = ram[0x0306].toInt() and 0xFF
+        val mn = ram[0x0307].toInt() and 0xFF
+        // $0306 == 0xFF means fresh boot clock-setup prompt before user/firmware initialized time
+        return hr != 0xFF && mo in 1..12 && dy in 1..31 && hr in 0..23 && mn in 0..59
+    }
+
+    private fun tryApplyPendingClockSync() {
+        if (!pendingClockSync) return
+        // Wait until cold-boot RAM clear finishes and firmware initializes calendar RAM
+        if (cycles < TG_CLOCK_HZ / 4L) return
+        if (!isClockRamInitialized()) return
+        val elapsedSec = ((System.currentTimeMillis() - pendClockSetMs).coerceAtLeast(0L) / 1000L).toInt()
+        val totalSec = pendClockHour * 3600 + pendClockMinute * 60 + pendClockSecond + elapsedSec
+        val hr = (totalSec / 3600) % 24
+        val mn = (totalSec / 60) % 60
+        val sc = totalSec % 60
+        writeClockRam(pendClockMonth, pendClockDay, hr, mn, sc)
+        pendingClockSync = false
+    }
+
     override fun syncClock(year: Int, month: Int, day: Int, dow: Int, hour24: Int, minute: Int, second: Int) {
-        val base = if (isFriends) 0x0136 else 0x0396
-        if (base + 2 < ram.size) {
-            ram[base] = (second % 60).toByte()
-            ram[base + 1] = (minute % 60).toByte()
-            ram[base + 2] = (hour24 % 24).toByte()
+        pendClockMonth = month.coerceIn(1, 12)
+        pendClockDay = day.coerceIn(1, 31)
+        pendClockHour = ((hour24 % 24) + 24) % 24
+        pendClockMinute = ((minute % 60) + 60) % 60
+        pendClockSecond = ((second % 60) + 60) % 60
+        pendClockSetMs = System.currentTimeMillis()
+        if (cycles >= TG_CLOCK_HZ / 4L && isClockRamInitialized()) {
+            writeClockRam(pendClockMonth, pendClockDay, pendClockHour, pendClockMinute, pendClockSecond)
+            pendingClockSync = false
+        } else {
+            // Also write immediately if already booted or for direct unit tests, while keeping deferred post-boot sync armed
+            if (cycles > 0L) {
+                writeClockRam(pendClockMonth, pendClockDay, pendClockHour, pendClockMinute, pendClockSecond)
+            }
+            pendingClockSync = true
         }
     }
 

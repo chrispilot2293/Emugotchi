@@ -872,17 +872,127 @@ class S1C33Periph(private val s: S1C33State) {
         itcScan()
     }
 
-    // ---- Hardware BCD RTC ----
+    // ---- Hardware BCD RTC (+C, iD, iD L, P's, 4U/4U+, M!x) ----
+
+    private var hasPendingClockSync: Boolean = false
+    private var pendYear: Int = 2026
+    private var pendMonth: Int = 1
+    private var pendDay: Int = 1
+    private var pendDow: Int = 0
+    private var pendHour24: Int = 0
+    private var pendMinute: Int = 0
+    private var pendSecond: Int = 0
+    private var pendWallMs: Long = 0L
+
+    private fun fromBcd(v: Int): Int = ((v ushr 4) and 0x0F) * 10 + (v and 0x0F)
+
+    private fun isRtcStoppedOrHeld(): Boolean =
+        ((iob(0x301908) and 2) != 0) || ((iob(0x30190C) and 1) != 0)
+
+    private fun writeRtcRegisters(
+        year: Int,
+        month: Int,
+        day: Int,
+        dow: Int,
+        hour24: Int,
+        minute: Int,
+        second: Int,
+        fireIrqOnChange: Boolean
+    ) {
+        if (0x301928 < ioBase || (0x301928 - ioBase) >= s.ioram.size) return
+        val secBcd = toBcd(((second % 60) + 60) % 60)
+        val minBcd = toBcd(((minute % 60) + 60) % 60)
+        val hr24 = ((hour24 % 24) + 24) % 24
+        val ctl0 = iob(0x301908)
+        // Ensure 24-hour mode bit (bit 4) is set when RTC control was still uninitialized at boot
+        if (ctl0 == 0) {
+            setIob(0x301908, 0x10)
+        }
+        val hrBcd = toBcd(hr24)
+        val dayBcd = toBcd(day.coerceIn(1, 31))
+        val monBcd = toBcd(month.coerceIn(1, 12))
+        val yrBcd = toBcd(((year % 100) + 100) % 100)
+        val dowVal = ((dow % 7) + 7) % 7
+
+        val dateOrMinChanged = iob(0x30191C) != dayBcd ||
+            iob(0x301920) != monBcd ||
+            iob(0x301924) != yrBcd ||
+            iob(0x301918) != hrBcd ||
+            iob(0x301914) != minBcd
+
+        setIob(0x301910, secBcd)
+        setIob(0x301914, minBcd)
+        setIob(0x301918, hrBcd)
+        setIob(0x30191C, dayBcd)
+        setIob(0x301920, monBcd)
+        setIob(0x301924, yrBcd)
+        setIob(0x301928, dowVal)
+        s.rtcSecFrac = 0.0
+        s.rtcIrqFrac = 0.0
+
+        // Notify running S1C33 firmware via RTC IRQ so date/calendar RAM caches refresh immediately
+        if (fireIrqOnChange && dateOrMinChanged && s.cycles > 0L && (iob(0x301904) and 1) != 0) {
+            setIob(0x301900, iob(0x301900) or 1)
+            if (!s.dev.isMix) {
+                setIob(0x300287, iob(0x300287) or 4)
+            }
+            itcScan()
+        }
+    }
 
     fun syncClock(year: Int, month: Int, day: Int, dow: Int, hour24: Int, minute: Int, second: Int) {
         if (0x301928 < ioBase || (0x301928 - ioBase) >= s.ioram.size) return
-        setIob(0x301910, toBcd(((second % 60) + 60) % 60))
-        setIob(0x301914, toBcd(((minute % 60) + 60) % 60))
-        setIob(0x301918, toBcd(((hour24 % 24) + 24) % 24))
-        setIob(0x30191C, toBcd(day.coerceIn(1, 31)))
-        setIob(0x301920, toBcd(month.coerceIn(1, 12)))
-        setIob(0x301924, toBcd(((year % 100) + 100) % 100))
-        setIob(0x301928, ((dow % 7) + 7) % 7)
+        pendYear = year
+        pendMonth = month.coerceIn(1, 12)
+        pendDay = day.coerceIn(1, 31)
+        pendDow = ((dow % 7) + 7) % 7
+        pendHour24 = ((hour24 % 24) + 24) % 24
+        pendMinute = ((minute % 60) + 60) % 60
+        pendSecond = ((second % 60) + 60) % 60
+        pendWallMs = System.currentTimeMillis()
+
+        if (isRtcStoppedOrHeld()) {
+            // Firmware is currently writing/initializing RTC: defer until it clears stop/hold
+            hasPendingClockSync = true
+            return
+        }
+        writeRtcRegisters(pendYear, pendMonth, pendDay, pendDow, pendHour24, pendMinute, pendSecond, fireIrqOnChange = true)
+        // On cold boot (cycles == 0), also keep deferred catch-up armed in case boot init resets date to 01/01
+        hasPendingClockSync = (s.cycles < 500_000L)
+    }
+
+    /**
+     * TamaCube `calendarOffBoardTime()` equivalent: checks whether the S1C33 hardware calendar
+     * date (year/month/day) mismatches Android's date OR time drifted > 90 s while RTC is running.
+     */
+    fun needsCalendarResync(year: Int, month: Int, day: Int, hour24: Int, minute: Int, second: Int): Boolean {
+        if (0x301928 < ioBase || (0x301928 - ioBase) >= s.ioram.size) return false
+        if (isRtcStoppedOrHeld()) return false
+        val gSec = fromBcd(iob(0x301910))
+        val gMin = fromBcd(iob(0x301914))
+        val gHr = fromBcd(iob(0x301918) and 0x3F)
+        val gDay = fromBcd(iob(0x30191C))
+        val gMon = fromBcd(iob(0x301920))
+        val gYr = fromBcd(iob(0x301924))
+        if (gMon !in 1..12 || gDay !in 1..31 || gHr !in 0..23 || gMin !in 0..59 || gSec !in 0..59) return true
+        if (gMon != month.coerceIn(1, 12) || gDay != day.coerceIn(1, 31) || gYr != (((year % 100) + 100) % 100)) {
+            return true
+        }
+        val hostTod = hour24 * 3600 + minute * 60 + second
+        val gameTod = gHr * 3600 + gMin * 60 + gSec
+        return kotlin.math.abs(hostTod - gameTod) > 90
+    }
+
+    private fun tryFlushPendingClockSync() {
+        if (!hasPendingClockSync) return
+        if (s.cycles < 500_000L || isRtcStoppedOrHeld()) return
+        val elapsedSec = ((System.currentTimeMillis() - pendWallMs).coerceAtLeast(0L) / 1000L).toInt()
+        val total = pendHour24 * 3600 + pendMinute * 60 + pendSecond + elapsedSec
+        val hr = (total / 3600) % 24
+        val mn = (total / 60) % 60
+        val sc = total % 60
+        writeRtcRegisters(pendYear, pendMonth, pendDay, pendDow, hr, mn, sc, fireIrqOnChange = true)
+        hasPendingClockSync = false
     }
 
     private fun bcdInc(vIn: Int, wrapAfter: Int): Int {
@@ -891,36 +1001,39 @@ class S1C33Periph(private val s: S1C33State) {
         return if (v > wrapAfter) 0xFF else v
     }
 
-    private fun rtcCountSecond() {
+    /** Returns rollover depth: 0 = second, 1 = minute, 2 = hour, 3 = day/month/year. */
+    private fun rtcCountSecond(): Int {
         s.rtcSecondsCounted++
         var v = bcdInc(iob(0x301910), 0x59)
         setIob(0x301910, if (v == 0xFF) 0 else v)
-        if (v != 0xFF) return
+        if (v != 0xFF) return 0
 
         v = bcdInc(iob(0x301914), 0x59)
         setIob(0x301914, if (v == 0xFF) 0 else v)
-        if (v != 0xFF) return
+        if (v != 0xFF) return 1
 
-        v = bcdInc(iob(0x301918), 0x23)
+        v = bcdInc(iob(0x301918) and 0x3F, 0x23)
         setIob(0x301918, if (v == 0xFF) 0 else v)
-        if (v != 0xFF) return
+        if (v != 0xFF) return 2
 
         setIob(0x301928, (iob(0x301928) + 1) % 7)
         val mon = iob(0x301920)
         val mi = ((mon ushr 4) and 1) * 10 + (mon and 0xF)
         var dim = if (mi in 1..12) MONTH_DAYS[mi] else 0x31
-        if (mi == 2 && ((iob(0x301924) and 0xF) % 4 == 0)) dim = 0x29
+        val yrVal = fromBcd(iob(0x301924))
+        if (mi == 2 && (yrVal % 4 == 0)) dim = 0x29
 
         v = bcdInc(iob(0x30191C), dim)
         setIob(0x30191C, if (v == 0xFF) 1 else v)
-        if (v != 0xFF) return
+        if (v != 0xFF) return 3
 
         v = bcdInc(iob(0x301920), 0x12)
         setIob(0x301920, if (v == 0xFF) 1 else v)
-        if (v != 0xFF) return
+        if (v != 0xFF) return 3
 
         v = bcdInc(iob(0x301924), 0x99)
         setIob(0x301924, if (v == 0xFF) 0 else v)
+        return 3
     }
 
     private fun rtcTick(cycles: Int) {
@@ -929,19 +1042,38 @@ class S1C33Periph(private val s: S1C33State) {
         s.emuSecs += secs
         s.emuTimeUs += secs * 1e6
         if (s.rtcMult > 1) secs *= s.rtcMult.toDouble()
-        if ((iob(0x301908) and 2) == 0 && (iob(0x30190C) and 1) == 0) {
+        if (hasPendingClockSync) {
+            tryFlushPendingClockSync()
+        }
+        val sel = (iob(0x301904) ushr 2) and 3
+        var maxCarry = -1
+        if (!isRtcStoppedOrHeld()) {
             s.rtcSecFrac += secs
             while (s.rtcSecFrac >= 1.0) {
                 s.rtcSecFrac -= 1.0
-                rtcCountSecond()
+                val c = rtcCountSecond()
+                if (c > maxCarry) maxCarry = c
             }
         }
-        val p = RTC_IRQ_PERIOD[(iob(0x301904) ushr 2) and 3]
-        s.rtcIrqFrac += secs
-        if (s.rtcIrqFrac >= p) {
-            s.rtcIrqFrac -= p
+        // Align 1 s / 1 min / 1 h cyclic interrupts directly to calendar rollovers (matching TamaNest tc_periph.c)
+        // so S1C33 firmware checking the date on hourly/minute interrupts always sees exact rollover boundaries!
+        val fireIrq = if (sel == 0 || isRtcStoppedOrHeld()) {
+            val p = RTC_IRQ_PERIOD[sel]
+            s.rtcIrqFrac += secs
+            if (s.rtcIrqFrac >= p) {
+                s.rtcIrqFrac -= p
+                if (s.rtcIrqFrac >= p) s.rtcIrqFrac = 0.0
+                true
+            } else {
+                false
+            }
+        } else {
+            s.rtcIrqFrac = 0.0
+            maxCarry >= (sel - 1)
+        }
+        if (fireIrq) {
             setIob(0x301900, iob(0x301900) or 1)
-            if ((iob(0x301904) and 1) != 0) {
+            if ((iob(0x301904) and 1) != 0 && !s.dev.isMix) {
                 setIob(0x300287, iob(0x300287) or 4)
             }
         }

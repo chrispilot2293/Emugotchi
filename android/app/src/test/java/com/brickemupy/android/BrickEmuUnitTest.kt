@@ -537,14 +537,13 @@ class BrickEmuUnitTest {
                 rawConfigJson = raw
             )
         }
-        // Non-linking devices (P1, P2, Angel, Morino, Umino, Tama-Go, Pix, Brick Games) must hide Link icon
+        // Non-linking devices (P1, P2, Angel, Morino, Umino, Pix, Brick Games) must hide Link icon
         assertTrue(!makeEntry("E0C6200", """{"peripherals":{"direct_input":{}}}""").supportsLinking)
         assertTrue(!makeEntry("HT943").supportsLinking)
         assertTrue(!makeEntry("GPL191X").supportsLinking)
         assertTrue(!makeEntry("SONIX_PIX").supportsLinking)
-        assertTrue(!makeEntry("T7_6502", """{"tamaemu_device":"tamago"}""").supportsLinking)
 
-        // Link-capable devices (Connection V3 / Uratama, Color S1C33, M!x/ON/Meets IR, 4U NFC, Friends BUMP, Smart Sound, Paradise UART, Digimon CON_DGM)
+        // Link-capable devices (Connection V3 / Uratama, Color S1C33, M!x/ON/Meets IR, 4U NFC, Tama-Go IR, Friends BUMP, Smart Sound, Paradise UART, Digimon CON_DGM)
         assertTrue(makeEntry("SPLB32").supportsLinking)
         assertTrue(makeEntry("S1C33").supportsLinking)
         assertTrue(makeEntry("GPBT03").supportsLinking)
@@ -552,6 +551,7 @@ class BrickEmuUnitTest {
         assertEquals("IR_MIX_MEETS", makeEntry("S1C33", """{"tamaemu_device":"mix"}""").linkProtocolKey)
         assertEquals("NFC_4U", makeEntry("S1C33", """{"tamaemu_device":"4u"}""").linkProtocolKey)
         assertEquals("NFC_4U", makeEntry("S1C33", """{"tamaemu_device":"4uplus"}""").linkProtocolKey)
+        assertEquals("IR_TAMAGO", makeEntry("T7_6502", """{"tamaemu_device":"tamago"}""").linkProtocolKey)
         assertEquals("NFC_FRIENDS", makeEntry("T7_6502", """{"tamaemu_device":"friends"}""").linkProtocolKey)
         assertEquals("SOUND_SMART", makeEntry("UNSP_SMART").linkProtocolKey)
         assertTrue(makeEntry("SONIX_CM3").supportsLinking)
@@ -1522,6 +1522,202 @@ class BrickEmuUnitTest {
         val sample40 = ByteArray(40) { it.toByte() }
         val hex = com.brickemupy.android.irda.IrdaPulseCodec.toHex(sample40)
         assertFalse("Expected 40-byte frame not to truncate at default 64-byte preview", hex.contains("…"))
+    }
+
+    @Test
+    fun v364_releaseVerification() {
+        // 1. CircularColorLcdRenderer: Elliptical Grid wrap maps center to (0,0) and ALL edges & corners to exact radius 1.0
+        val r = com.brickemupy.android.renderer.CircularColorLcdRenderer
+        val (cx0, cy0) = r.mapSquareToUnitCircle(0f, 0f)
+        assertEquals(0f, cx0, 1e-5f)
+        assertEquals(0f, cy0, 1e-5f)
+
+        val borderSamples = listOf(
+            -1f to -1f, 1f to -1f, -1f to 1f, 1f to 1f,
+            -1f to 0f, 1f to 0f, 0f to -1f, 0f to 1f,
+            1f to 0.5f, -0.35f to 1f
+        )
+        for ((u, v) in borderSamples) {
+            val (mx, my) = r.mapSquareToUnitCircle(u, v)
+            val radius = kotlin.math.hypot(mx.toDouble(), my.toDouble())
+            assertEquals("Border ($u,$v) must map onto exact circle radius 1.0", 1.0, radius, 1e-4)
+        }
+        val mesh = r.buildCircularWrapMesh(450f, 450f, meshDivs = 24)
+        assertEquals((24 + 1) * (24 + 1) * 2, mesh.size)
+        // Mode cycle order: cropped -> wrap -> fit -> cropped
+        assertEquals(r.MODE_WRAP, r.nextMode(r.MODE_CROPPED))
+        assertEquals(r.MODE_FIT, r.nextMode(r.MODE_WRAP))
+        assertEquals(r.MODE_CROPPED, r.nextMode(r.MODE_FIT))
+
+        // 2. GPBT03 (ON/Meets) UART RX FIFO holds >512B frames cleanly without dropping bytes & supports irFast
+        val sys = com.brickemupy.android.cores.nijiiro.Gpbt03Sys(ByteArray(1024))
+        val bigFrame = ByteArray(1024) { (it and 0xFF).toByte() }
+        sys.enqueueIrRxBytes(bigFrame)
+        val statusWord = sys.read32(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE + 0x10)
+        assertEquals("RX empty bit 0x10 must be clear when 1024B queued", 0, statusWord and 0x10)
+        for (i in 0 until 1024) {
+            val got = sys.read8(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE)
+            assertEquals("Byte $i mismatch in 4096B GPBT03 RX FIFO", i and 0xFF, got)
+        }
+        val emptyStatus = sys.read32(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE + 0x10)
+        assertEquals("RX empty bit 0x10 must set after draining FIFO", 0x10, emptyStatus and 0x10)
+
+        // 3. MCS7780 SIR RX frame starting with `0F 02` (527B = 0x020F) must be preserved intact without length-prefix stripping
+        val payload527 = ByteArray(527) { i ->
+            when (i) {
+                0 -> 0x0F.toByte()
+                1 -> 0x02.toByte()
+                else -> ((i * 7) and 0xFF).toByte()
+            }
+        }
+        val framed527 = com.brickemupy.android.irda.IrdaPulseCodec.restoreMcsSirFraming(payload527)
+        assertEquals(527 + 6, framed527.size)
+        assertEquals(0x0F.toByte(), framed527[5])
+        assertEquals(0x02.toByte(), framed527[6])
+
+        // 4. Tamagotchi 4U / 4U+ .jpeg Touch Card extraction (EOI 0xFF 0xD9 + TAMAGO record with BE32 len at 0x48 & BE16 checksum)
+        val jpegHeader = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x00, 0x02, 0xFF.toByte(), 0xD9.toByte())
+        val declaredLen = 0x80
+        val tamagoRec = ByteArray(declaredLen) { ((it * 3) and 0xFF).toByte() }
+        "TAMAGO".toByteArray(Charsets.US_ASCII).copyInto(tamagoRec, 0)
+        "t4u_".toByteArray(Charsets.US_ASCII).copyInto(tamagoRec, 0x34)
+        tamagoRec[0x48] = ((declaredLen ushr 24) and 0xFF).toByte()
+        tamagoRec[0x49] = ((declaredLen ushr 16) and 0xFF).toByte()
+        tamagoRec[0x4A] = ((declaredLen ushr 8) and 0xFF).toByte()
+        tamagoRec[0x4B] = (declaredLen and 0xFF).toByte()
+        var csum = 0
+        for (i in 0 until declaredLen - 2) csum = (csum + (tamagoRec[i].toInt() and 0xFF)) and 0xFFFF
+        tamagoRec[declaredLen - 2] = ((csum ushr 8) and 0xFF).toByte()
+        tamagoRec[declaredLen - 1] = (csum and 0xFF).toByte()
+        val syntheticJpegTouchCard = jpegHeader + ByteArray(4) { 0x00 } + tamagoRec
+        val extracted = com.brickemupy.android.cores.s1c33.S1C33Tn4u.extractTouchCardPayload(syntheticJpegTouchCard)
+        assertTrue("Expected .jpeg Touch Card TAMAGO payload to extract cleanly", extracted != null)
+        assertEquals(com.brickemupy.android.cores.s1c33.S1C33Tn4u.TouchCardPayloadKind.TAMAGO, extracted!!.kind)
+        assertEquals(tamagoRec.toList(), extracted.payload.toList())
+
+        // 5. Tama-Go <-> Tama-Go IR link compatibility & Gotchi Figure + 288x288 SVG canvas + T7 RTC Date/Time sync
+        val tamaGoCfg = com.brickemupy.android.model.BrickGameEntry(
+            id = "tamago_en",
+            fileName = "tamago.brick",
+            displayName = "TamaTown Tama-Go",
+            core = "T7_6502",
+            clockHz = 4_000_000L,
+            category = com.brickemupy.android.model.GameCategory.TAMAGOTCHI,
+            credits = "",
+            facePathRaw = "",
+            romPathRaw = "tamago.bin",
+            soundRomPathRaw = null,
+            hasBundledRom = false,
+            hasExternalRom = true,
+            isImported = false,
+            colorDeviceKeyOverride = "tamago"
+        )
+        val friendsCfg = com.brickemupy.android.model.BrickGameEntry(
+            id = "friends_en",
+            fileName = "friends.brick",
+            displayName = "Tamagotchi Friends",
+            core = "T7_6502",
+            clockHz = 4_000_000L,
+            category = com.brickemupy.android.model.GameCategory.TAMAGOTCHI,
+            credits = "",
+            facePathRaw = "",
+            romPathRaw = "friends.bin",
+            soundRomPathRaw = null,
+            hasBundledRom = false,
+            hasExternalRom = true,
+            isImported = false,
+            colorDeviceKeyOverride = "friends"
+        )
+        assertTrue(tamaGoCfg.isTamaGoTama)
+        assertEquals("IR_TAMAGO", tamaGoCfg.linkProtocolKey)
+        assertTrue("Tama-Go <-> Tama-Go must be linkable", tamaGoCfg.canLinkWith(tamaGoCfg))
+        assertFalse("Tama-Go <-> Friends must not be linkable", tamaGoCfg.canLinkWith(friendsCfg))
+
+        val t7Rom = ByteArray(0x4000)
+        t7Rom[0x0000] = 0x4C.toByte(); t7Rom[0x0001] = 0x00; t7Rom[0x0002] = 0xC0.toByte()
+        t7Rom[0x3FFC] = 0x00; t7Rom[0x3FFD] = 0xC0.toByte()
+        val t7 = com.brickemupy.android.cores.t7.T7ColorCore.createFromBytes("tamago", t7Rom)!!
+        assertEquals(288, t7.panelWidth)
+        assertEquals(288, t7.panelHeight)
+        assertTrue(t7.supportsLockstepSlices)
+        assertFalse(t7.hasVdpAttached())
+        assertTrue(t7.attachVdp(ByteArray(0x8000) { 0x5A }))
+        assertTrue(t7.hasVdpAttached())
+        assertTrue(t7.attachVdp(null))
+        assertFalse(t7.hasVdpAttached())
+        // Step one frame past initial boot, then sync date & time to verified T7 RAM addresses
+        val t7Fb = IntArray(t7.panelWidth * t7.panelHeight)
+        t7.stepFrame(0, 1, false, 0.0, t7Fb)
+        t7.syncClock(year = 2026, month = 12, day = 29, dow = 2, hour24 = 21, minute = 45, second = 37)
+        assertEquals(12, t7.read(0x0304))
+        assertEquals(29, t7.read(0x0305))
+        assertEquals(21, t7.read(0x0306))
+        assertEquals(45, t7.read(0x0307))
+        assertEquals(37, t7.read(0x0396))
+        val friendsRom = ByteArray(0x8000)
+        friendsRom[0x4000] = 0x4C.toByte(); friendsRom[0x4001] = 0x00; friendsRom[0x4002] = 0xC0.toByte()
+        friendsRom[0x7FFC] = 0x00; friendsRom[0x7FFD] = 0xC0.toByte()
+        val t7Friends = com.brickemupy.android.cores.t7.T7ColorCore.createFromBytes("friends", friendsRom)!!
+        t7Friends.stepFrame(0, 1, false, 0.0, t7Fb)
+        t7Friends.syncClock(year = 2026, month = 12, day = 29, dow = 2, hour24 = 21, minute = 45, second = 37)
+        assertEquals(37, t7Friends.read(0x0136))
+
+        // 6. Paradise RGB565->ARGB8888 LUT & v3.6.4 +5% Paradise / +20% MyLab cycle pacing
+        assertEquals(0xFF000000.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0x0000])
+        assertEquals(0xFFFFFFFF.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0xFFFF])
+        assertEquals(0xFFFF0000.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0xF800])
+        assertEquals(0xFF00FF00.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0x07E0])
+        assertEquals(0xFF0000FF.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0x001F])
+        assertEquals(1_680_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
+        assertEquals(1_920_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
+
+        // 7. S1C33 (+C / iD / iD L / 4U / M!x) Date & Time Sync + BCD leap-year + needsCalendarResync
+        val idState = com.brickemupy.android.cores.s1c33.S1C33State(
+            com.brickemupy.android.cores.s1c33.S1C33Devices.find("id")!!
+        )
+        val idPeriph = com.brickemupy.android.cores.s1c33.S1C33Periph(idState)
+        // Enable RTC (bit 0) and sync to Dec 29, 2026 21:45:37
+        idState.ioram[0x1908] = 0x11
+        idPeriph.syncClock(year = 2026, month = 12, day = 29, dow = 2, hour24 = 21, minute = 45, second = 37)
+        assertEquals(0x26, idState.ioram[0x1924].toInt() and 0xFF) // year BCD 26
+        assertEquals(0x12, idState.ioram[0x1920].toInt() and 0xFF) // month BCD 12
+        assertEquals(0x29, idState.ioram[0x191C].toInt() and 0xFF) // day BCD 29
+        assertEquals(0x21, idState.ioram[0x1918].toInt() and 0xFF) // hour BCD 21
+        assertEquals(0x45, idState.ioram[0x1914].toInt() and 0xFF) // min BCD 45
+        assertEquals(0x37, idState.ioram[0x1910].toInt() and 0xFF) // sec BCD 37
+        assertFalse(idPeriph.needsCalendarResync(2026, 12, 29, 21, 45, 37))
+        assertTrue(idPeriph.needsCalendarResync(2026, 12, 30, 21, 45, 37))
+
+        // 8. Devilgotchi & Mini 2017 (GPL191X) clock sync enabled
+        val devRom = ByteArray(16384)
+        val devil = com.brickemupy.android.cores.classic.DevilgotchiCore(devRom)
+        assertTrue("Devilgotchi clock sync must be enabled", devil.isClockSyncSupported)
+        val (devOk, _) = devil.syncClockNow(month = 12, day = 29, hour24 = 21, minute = 45, second = 37, force = true)
+        assertTrue("Devilgotchi force clock sync must succeed", devOk)
+
+        val miniRom = ByteArray(0x10000)
+        val mini = com.brickemupy.android.cores.classic.GPL191XCore(
+            rom = miniRom,
+            clockHz = 1_000_000L,
+            pullupExt = IntArray(4),
+            directInputs = emptyMap(),
+            matrixInputs = emptyMap()
+        )
+        assertTrue("Mini 2017 (GPL191X) clock sync must be enabled", mini.isClockSyncSupported)
+        val (miniOk, _) = mini.syncClockNow(month = 12, day = 29, hour24 = 21, minute = 45, second = 37, force = true)
+        assertTrue("Mini 2017 force clock sync must succeed", miniOk)
+
+        // 9. Tama-Go & Tamagotchi Friends SVG icon/background assets exist and Friends BG uses AndroidSVG-safe xlink:href
+        val repoAssetsShells = java.io.File("../assets/shells")
+        if (repoAssetsShells.isDirectory) {
+            assertTrue(java.io.File(repoAssetsShells, "Tamagotchi_TamaGo_Icons_1to1.svg").isFile)
+            assertTrue(java.io.File(repoAssetsShells, "Tamagotchi_Friends_Icons_1to1.svg").isFile)
+            val friendsBgFile = java.io.File(repoAssetsShells, "Tamagotchi_Friends_Icon_Background.svg")
+            assertTrue(friendsBgFile.isFile)
+            val bgText = friendsBgFile.readText()
+            assertTrue("Friends icon background must declare xmlns:xlink for AndroidSVG 1.4", bgText.contains("xmlns:xlink"))
+            assertTrue("Friends icon background must use xlink:href for <use> hearts", bgText.contains("xlink:href=\"#heartShape\""))
+        }
     }
 }
 

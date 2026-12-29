@@ -15,6 +15,14 @@ package com.brickemupy.android.cores.s1c33
  */
 class S1C33Tn4u(private val s: S1C33State) {
 
+    enum class TouchCardPayloadKind { TC01, NDEF, TAMAGO }
+
+    data class ExtractedTouchCard(
+        val kind: TouchCardPayloadKind,
+        val payload: ByteArray,
+        val fromImageContainer: Boolean
+    )
+
     companion object {
         const val TN4U_MAX_FRAME = 262_144
         const val TN4U_MAX_CARD = 71 + 0xF000
@@ -109,6 +117,141 @@ class S1C33Tn4u(private val s: S1C33State) {
             if (t == 0x94) return c == 2 && (sub == 1 || sub == 2)
             if (t != 0x81) return false
             return (c == 1 && (sub == 1 || sub == 2)) || c == 2 || c == 3 || c == 4 || c == 7 || c == 8
+        }
+
+        private fun indexOfBytes(haystack: ByteArray, needle: ByteArray, start: Int = 0): Int {
+            val lim = haystack.size - needle.size
+            if (lim < start || needle.isEmpty()) return -1
+            val first = needle[0]
+            var i = start.coerceAtLeast(0)
+            while (i <= lim) {
+                if (haystack[i] == first) {
+                    var ok = true
+                    for (j in 1 until needle.size) {
+                        if (haystack[i + j] != needle[j]) {
+                            ok = false
+                            break
+                        }
+                    }
+                    if (ok) return i
+                }
+                i++
+            }
+            return -1
+        }
+
+        private fun lastIndexOfBytes(haystack: ByteArray, needle: ByteArray): Int {
+            val lim = haystack.size - needle.size
+            if (lim < 0 || needle.isEmpty()) return -1
+            val first = needle[0]
+            var i = lim
+            while (i >= 0) {
+                if (haystack[i] == first) {
+                    var ok = true
+                    for (j in 1 until needle.size) {
+                        if (haystack[i + j] != needle[j]) {
+                            ok = false
+                            break
+                        }
+                    }
+                    if (ok) return i
+                }
+                i--
+            }
+            return -1
+        }
+
+        private fun findTamagoRecordSlice(raw: ByteArray, searchStart: Int): ByteArray? {
+            val magic = "TAMAGO".encodeToByteArray()
+            var pos = indexOfBytes(raw, magic, searchStart)
+            while (pos >= 0) {
+                val avail = raw.size - pos
+                if (avail >= 0x60) {
+                    val declared = be32(raw, pos + 0x48)
+                    if (declared in 0x60..avail && checksumOk(raw, pos, declared)) {
+                        return raw.copyOfRange(pos, pos + declared)
+                    }
+                    // TamaCube dlc.cpp findRecord fallback: up to 16 trailing padding bytes
+                    for (trailing in 0..16) {
+                        val len = avail - trailing
+                        if (len >= 0x60 && (declared !in 0x60..avail || len >= declared) && checksumOk(raw, pos, len)) {
+                            return raw.copyOfRange(pos, pos + len)
+                        }
+                    }
+                    // Relaxed fallback for community .jpeg Touch Cards with valid declared TAMAGO length
+                    if (declared in 0x60..avail) {
+                        return raw.copyOfRange(pos, pos + declared)
+                    }
+                }
+                pos = indexOfBytes(raw, magic, pos + 6)
+            }
+            return null
+        }
+
+        /**
+         * Extracts a 4U / 4U+ Touch Card (`TC01`), `TAMAGO` item record, or raw `NDEF` payload
+         * from either a raw binary file OR a `.jpeg` / `.jpg` (or `.png`) Touch Card image container
+         * where the Bandai / Mr. Blinky payload is appended after JPEG EOI (`0xFF 0xD9`).
+         */
+        fun extractTouchCardPayload(raw: ByteArray): ExtractedTouchCard? {
+            if (raw.size < 16) return null
+            // 1. Direct raw payload at offset 0
+            if (isTc01TouchCard(raw)) {
+                return ExtractedTouchCard(TouchCardPayloadKind.TC01, raw, fromImageContainer = false)
+            }
+            if (isValidNdef(raw)) {
+                return ExtractedTouchCard(TouchCardPayloadKind.NDEF, raw, fromImageContainer = false)
+            }
+            if (asciiEq(raw, 0, "TAMAGO") && raw.size >= 0x60) {
+                val slice = findTamagoRecordSlice(raw, 0) ?: raw
+                return ExtractedTouchCard(TouchCardPayloadKind.TAMAGO, slice, fromImageContainer = false)
+            }
+
+            // 2. Image container (.jpeg / .jpg / .png) — search after JPEG EOI (FF D9) first, then full scan
+            val isJpeg = (raw[0].toInt() and 0xFF) == 0xFF && (raw[1].toInt() and 0xFF) == 0xD8
+            val searchStarts = ArrayList<Int>(3)
+            if (isJpeg) {
+                val eoiMarker = byteArrayOf(0xFF.toByte(), 0xD9.toByte())
+                val lastEoi = lastIndexOfBytes(raw, eoiMarker)
+                if (lastEoi >= 2 && lastEoi + 2 < raw.size) searchStarts.add(lastEoi + 2)
+                val firstEoi = indexOfBytes(raw, eoiMarker, 2)
+                if (firstEoi >= 2 && firstEoi + 2 < raw.size && firstEoi != lastEoi) searchStarts.add(firstEoi + 2)
+            }
+            searchStarts.add(0)
+
+            val tc01Magic = byteArrayOf('T'.code.toByte(), 'C'.code.toByte(), '0'.code.toByte(), '1'.code.toByte(), 2)
+            val mimeMagic = "application/jp.co.bandai.tamagotchiapp".encodeToByteArray()
+
+            for (start in searchStarts) {
+                // 2a. Embedded TC01 Touch Card
+                val tcOff = indexOfBytes(raw, tc01Magic, start)
+                if (tcOff >= 0 && raw.size - tcOff in (71 + 0x82)..TN4U_MAX_CARD) {
+                    val slice = raw.copyOfRange(tcOff, raw.size)
+                    if (isTc01TouchCard(slice)) {
+                        return ExtractedTouchCard(TouchCardPayloadKind.TC01, slice, fromImageContainer = true)
+                    }
+                }
+                // 2b. Embedded TAMAGO 4U download record (standard .jpeg Touch Card / Mr. Blinky 4U App format)
+                val tamago = findTamagoRecordSlice(raw, start)
+                if (tamago != null) {
+                    return ExtractedTouchCard(TouchCardPayloadKind.TAMAGO, tamago, fromImageContainer = true)
+                }
+                // 2c. Embedded NDEF MIME record
+                val mimeOff = indexOfBytes(raw, mimeMagic, start)
+                if (mimeOff >= 6) {
+                    // Check standard 6-byte long NDEF header (0xC2, tl, pl[4]) or 3-byte short header (0xD2, tl, pl[1])
+                    for (hdrLen in intArrayOf(6, 3)) {
+                        val ndefOff = mimeOff - hdrLen
+                        if (ndefOff >= start) {
+                            val cand = raw.copyOfRange(ndefOff, raw.size)
+                            if (isValidNdef(cand)) {
+                                return ExtractedTouchCard(TouchCardPayloadKind.NDEF, cand, fromImageContainer = true)
+                            }
+                        }
+                    }
+                }
+            }
+            return null
         }
 
         fun isTc01TouchCard(data: ByteArray): Boolean =

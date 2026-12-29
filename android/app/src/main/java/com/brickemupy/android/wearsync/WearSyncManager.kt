@@ -688,6 +688,8 @@ class WearSyncManager(private val context: Context) {
         const val PATH_SYNC_BUNDLE = "/brickemupy/sync/bundle"
         const val PATH_STATE_BACK = "/brickemupy/sync/state_back"
         const val PATH_REQUEST_SYNC = "/brickemupy/cmd/request_sync"
+        const val PATH_REQUEST_SYNC_ALL = "/brickemupy/cmd/request_sync_all"
+        const val PATH_BULK_SYNC_PROGRESS = "/brickemupy/sync/bulk_progress"
         const val PATH_MIRROR_START = "/brickemupy/mirror/start"
         const val PATH_MIRROR_STOP = "/brickemupy/mirror/stop"
         const val PATH_LIVE_VRAM = "/brickemupy/mirror/vram"
@@ -701,6 +703,8 @@ class WearSyncManager(private val context: Context) {
         const val PATH_MIRROR_SWITCH_GAME = "/brickemupy/mirror/switch_game"
         const val PATH_PLAYABLE_CATALOG = "/brickemupy/sync/catalog"
         const val PATH_ATTENTION_ALERT = "/brickemupy/alert/attention"
+
+        private val bulkSyncRunning = AtomicBoolean(false)
     }
 
     suspend fun queryPairedWatches(): List<PairedWatchInfo> = withContext(Dispatchers.IO) {
@@ -819,6 +823,89 @@ class WearSyncManager(private val context: Context) {
         }
     }
 
+    /**
+     * Streams all playable phone ROMs sequentially to a Wear OS watch over Wearable ChannelClient
+     * with duplicate-skip checks and live progress updates so first-launch sync transfers reliably
+     * without hitting DataClient payload limits.
+     */
+    suspend fun syncAllPlayableRomsToWatch(
+        prefs: AppPreferencesState,
+        repo: GameRepository,
+        targetNodeId: String,
+        alreadySyncedIds: Set<String> = emptySet(),
+        forceAll: Boolean = false
+    ) = withContext(Dispatchers.IO) {
+        if (!bulkSyncRunning.compareAndSet(false, true)) return@withContext
+        val msgClient = Wearable.getMessageClient(context)
+        val channelClient = Wearable.getChannelClient(context)
+        try {
+            val catalog = repo.loadCatalog(prefs)
+            val playable = catalog.filter { it.isPlayable }.distinctBy { it.id }
+            pushPlayableCatalog(playable, targetNodeId = targetNodeId)
+
+            val queue = if (forceAll) {
+                playable
+            } else {
+                playable.filter { it.id !in alreadySyncedIds }
+            }
+            val total = queue.size
+            if (total == 0) {
+                runCatching {
+                    msgClient.sendMessage(
+                        targetNodeId,
+                        PATH_BULK_SYNC_PROGRESS,
+                        "0|0|DONE".toByteArray(Charsets.UTF_8)
+                    ).await()
+                }
+                return@withContext
+            }
+
+            runCatching {
+                msgClient.sendMessage(
+                    targetNodeId,
+                    PATH_BULK_SYNC_PROGRESS,
+                    "0|$total|Syncing $total ROMs…".toByteArray(Charsets.UTF_8)
+                ).await()
+            }
+
+            var done = 0
+            for (entry in queue) {
+                val cleanLabel = entry.displayName.replace('|', ' ')
+                runCatching {
+                    val bundleZip = repo.buildWearSyncBundle(entry, prefs, repo.loadStateBytes(entry.id))
+                    val channel = channelClient.openChannel(targetNodeId, PATH_SYNC_BUNDLE).await()
+                    try {
+                        val out = channelClient.getOutputStream(channel).await()
+                        out.use { stream ->
+                            stream.write(bundleZip)
+                            stream.flush()
+                        }
+                    } finally {
+                        runCatching { channelClient.close(channel).await() }
+                    }
+                }
+                done++
+                runCatching {
+                    msgClient.sendMessage(
+                        targetNodeId,
+                        PATH_BULK_SYNC_PROGRESS,
+                        "$done|$total|$cleanLabel".toByteArray(Charsets.UTF_8)
+                    ).await()
+                }
+            }
+
+            runCatching {
+                msgClient.sendMessage(
+                    targetNodeId,
+                    PATH_BULK_SYNC_PROGRESS,
+                    "$total|$total|DONE".toByteArray(Charsets.UTF_8)
+                ).await()
+            }
+        } finally {
+            bulkSyncRunning.set(false)
+        }
+    }
+
     suspend fun triggerRemoteInstallPrompt(nodeId: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val helper = RemoteActivityHelper(context, Executors.newSingleThreadExecutor())
@@ -835,7 +922,7 @@ class WearSyncManager(private val context: Context) {
             val resId = context.resources.getIdentifier("android_wear_micro_apk", "raw", context.packageName)
             if (resId == 0) return null
             val outDir = File(context.cacheDir, "wear_apk_export").apply { mkdirs() }
-            val outFile = File(outDir, "Emugotchi-WearOS-v3.5.2-signed.apk")
+            val outFile = File(outDir, "Emugotchi-WearOS-v3.6.4-signed.apk")
             context.resources.openRawResource(resId).use { input ->
                 outFile.outputStream().use { output -> input.copyTo(output) }
             }

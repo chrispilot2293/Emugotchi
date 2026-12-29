@@ -553,6 +553,12 @@ class UsbIrdaManager(
     private var lastActiveUartBaud: Int = 9_600
     @Volatile
     private var activeProtocolKey: String? = null
+    @Volatile
+    private var mcsMixBaudLocked: Boolean = false
+    @Volatile
+    private var lastTxUptimeMs: Long = 0L
+
+    private val mcsMixAutoBaudOrder = intArrayOf(115_200, 9_600, 57_600, 38_400, 19_200)
 
     // Live IrDA Diagnostic Analyzer ring buffer (for Controls tab & exportable troubleshooting logs)
     private val diagLock = Any()
@@ -563,7 +569,7 @@ class UsbIrdaManager(
 
     // Coalescing UART TX buffer (merges consecutive 1-byte core writes into one hardware IR frame)
     private val uartLock = Any()
-    private val uartTxBuf = ByteArrayOutputStream(256)
+    private val uartTxBuf = ByteArrayOutputStream(2048)
     private var uartTxBaud = 9_600
     private var uartFlushFuture: ScheduledFuture<*>? = null
 
@@ -586,11 +592,12 @@ class UsbIrdaManager(
      */
     fun setActiveDeviceProtocol(protocolKey: String?) {
         activeProtocolKey = protocolKey
+        mcsMixBaudLocked = false
         val (label, defaultBaud) = when (protocolKey) {
             "SPLB32_V3", "SPLB32_URATAMA" -> "Connection Pulse-Width (38kHz)" to 38_400
             "S1C33_PLUS_COLOR" -> "Plus Color GPIO-IR (38kHz)" to 38_400
-            "S1C33_ID", "S1C33_IDL", "S1C33_PS" -> "iD / iD L / P's IrDA SIR (9.6k/19.2k)" to 9_600
-            "IR_MIX_MEETS" -> "M!x / ON / Meets IrDA SIR (115.2k)" to 115_200
+            "S1C33_ID", "S1C33_IDL", "S1C33_PS" -> "iD / iD L / P's IrDA SIR (9.6k/115.2k)" to 9_600
+            "IR_MIX_MEETS" -> "M!x / ON / Meets IrDA SIR (Auto)" to 115_200
             else -> "Auto (9.6k SIR + Envelope)" to 9_600
         }
         lastActiveUartBaud = defaultBaud
@@ -852,6 +859,7 @@ class UsbIrdaManager(
         rxRunning.set(false)
         txPending.set(false)
         mcsConfigPending.set(true)
+        mcsMixBaudLocked = false
         synchronized(uartLock) {
             uartFlushFuture?.cancel(false)
             uartFlushFuture = null
@@ -1179,8 +1187,8 @@ class UsbIrdaManager(
             }
             uartTxBaud = baudRate
             uartTxBuf.write(bytes)
-            // Keep complete IrDA SIR frames intact (up to 256B) and flush immediately on SIR EOF (0xC1)
-            if (endsWithSirEof || uartTxBuf.size() >= 256) {
+            // Keep complete IrDA SIR / OBEX PUT frames intact (up to 2048B) and flush immediately on SIR EOF (0xC1)
+            if (endsWithSirEof || uartTxBuf.size() >= 2048) {
                 uartFlushFuture?.cancel(false)
                 uartFlushFuture = null
                 val full = uartTxBuf.toByteArray() to uartTxBaud
@@ -1193,7 +1201,7 @@ class UsbIrdaManager(
                     immediateFlush = full
                 }
             } else if (uartFlushFuture == null) {
-                uartFlushFuture = ioScheduler.schedule({ flushUartTxBuffer() }, 6L, TimeUnit.MILLISECONDS)
+                uartFlushFuture = ioScheduler.schedule({ flushUartTxBuffer() }, 12L, TimeUnit.MILLISECONDS)
             }
         }
         immediateFlush?.let { (arr, b) -> scheduleUartSend(arr, b) }
@@ -1233,6 +1241,7 @@ class UsbIrdaManager(
     private fun transmitUartBatchNow(data: ByteArray, baudRate: Int) {
         if (data.isEmpty()) return
         txPending.set(true)
+        lastTxUptimeMs = android.os.SystemClock.uptimeMillis()
         try {
             var infoFamily: UsbIrdaFamily? = null
             var txErr: String? = null
@@ -1267,6 +1276,7 @@ class UsbIrdaManager(
                     runCatching { snapshotConn.controlTransfer(0x02, 0x01, 0, snapshotOutEp.address, null, 0, 200) }
                     sent = snapshotConn.bulkTransfer(snapshotOutEp, mcsPkt, mcsPkt.size, USB_TIMEOUT_MS)
                 }
+                lastTxUptimeMs = android.os.SystemClock.uptimeMillis()
                 if (sent < 0) txErr = "bulk OUT failed (ret=$sent)"
             } else {
                 synchronized(usbIoLock) {
@@ -1535,9 +1545,11 @@ class UsbIrdaManager(
     private fun startRxLoop(family: UsbIrdaFamily) {
         rxRunning.set(true)
         val t = Thread({
-            // MCS7780 can deliver complete IrDA SIR frames up to 4096 bytes per Bulk-IN URB (Linux mcs7780.c)
+            // MCS7780 delivers complete IrDA SIR frames up to 4096 bytes per Bulk-IN URB (Linux mcs7780.c).
+            // A 508-byte OBEX PUT frame at 115200 bps takes ~45 ms on the wire (and up to ~180 ms for 2048B),
+            // so MCS7780 MUST use a generous URB timeout (350 ms) to avoid usbfs canceling URBs mid-frame!
             val buf = ByteArray(if (family == UsbIrdaFamily.MCS7780) 4096 else 256)
-            val rxTimeoutMs = if (family == UsbIrdaFamily.MCS7780) 10 else 18
+            val rxTimeoutMs = if (family == UsbIrdaFamily.MCS7780) 350 else 18
             // IR Toy multi-packet frame reassembler (64-byte USB Full-Speed packets split long IR frames)
             val irToyAccum = ByteArrayOutputStream(512)
             var irToyLastChunkMs = 0L
@@ -1560,9 +1572,10 @@ class UsbIrdaManager(
                 }
                 var n = -1
                 var devVid = 0
-                synchronized(usbIoLock) {
-                    val yieldInside = if (family == UsbIrdaFamily.MCS7780) mcsConfigPending.get() else txPending.get()
-                    if (yieldInside) return@synchronized
+                if (family == UsbIrdaFamily.MCS7780) {
+                    // On MCS7780, EP_IN / EP_OUT / EP0 are independent USB pipes (matching Linux mcs7780.c):
+                    // do NOT hold usbIoLock across the 350 ms Bulk-IN wait so Bulk-OUT TX & EP0 baud switches
+                    // execute with 0 ms lock contention!
                     var activeConn: UsbDeviceConnection? = null
                     var activeInEp: UsbEndpoint? = null
                     synchronized(connLock) {
@@ -1570,9 +1583,28 @@ class UsbIrdaManager(
                         activeInEp = epIn
                         devVid = activeInfo?.vid ?: 0
                     }
-                    val conn = activeConn ?: return@synchronized
-                    val inEp = activeInEp ?: return@synchronized
-                    n = runCatching { conn.bulkTransfer(inEp, buf, buf.size, rxTimeoutMs) }.getOrDefault(-1)
+                    val conn = activeConn
+                    val inEp = activeInEp
+                    if (conn != null && inEp != null && !mcsConfigPending.get()) {
+                        n = runCatching { conn.bulkTransfer(inEp, buf, buf.size, rxTimeoutMs) }.getOrDefault(-1)
+                    } else {
+                        runCatching { Thread.sleep(5L) }
+                        continue
+                    }
+                } else {
+                    synchronized(usbIoLock) {
+                        if (txPending.get()) return@synchronized
+                        var activeConn: UsbDeviceConnection? = null
+                        var activeInEp: UsbEndpoint? = null
+                        synchronized(connLock) {
+                            activeConn = connection
+                            activeInEp = epIn
+                            devVid = activeInfo?.vid ?: 0
+                        }
+                        val conn = activeConn ?: return@synchronized
+                        val inEp = activeInEp ?: return@synchronized
+                        n = runCatching { conn.bulkTransfer(inEp, buf, buf.size, rxTimeoutMs) }.getOrDefault(-1)
+                    }
                 }
                 val nowMs = android.os.SystemClock.uptimeMillis()
                 if (n > 0) {
@@ -1595,13 +1627,15 @@ class UsbIrdaManager(
                             processIrToyFrame(raw)
                         }
                     } else if (family == UsbIrdaFamily.MCS7780) {
-                        // Strip optional 2-byte MCS7780 length header if present
-                        val rawPayload = if (n > 2 && ((buf[0].toInt() and 0xFF) or ((buf[1].toInt() and 0xFF) shl 8)) == n) {
-                            buf.copyOfRange(2, n)
-                        } else {
-                            buf.copyOf(n)
-                        }
+                        // Linux mcs7780.c mcs_receive_irq: MCS7780 NEVER prepends a 2-byte length header on RX
+                        // (only TX Bulk-OUT uses a 2-byte length prefix). Stripping it would corrupt valid 527B
+                        // IrLAP frames starting with `0F 02` (0x020F == 527)!
+                        val rawPayload = buf.copyOf(n)
                         if (rawPayload.isNotEmpty()) {
+                            if (activeProtocolKey == "IR_MIX_MEETS" && !mcsMixBaudLocked) {
+                                mcsMixBaudLocked = true
+                                appendDiag("CFG", "MCS7780 auto-locked RX at ${lastBaudRate}bps")
+                            }
                             // MCS7780 hardware strips BOF (0xC0) & EOF (0xC1) on SIR RX; restore them for Tamagotchi UART RX
                             val fcsOk = IrdaPulseCodec.verifySirFcs(rawPayload)
                             val framed = IrdaPulseCodec.restoreMcsSirFraming(rawPayload)
@@ -1628,6 +1662,33 @@ class UsbIrdaManager(
                         }
                     }
                     publishState(state.copy(rxCount = state.rxCount + n.toLong()))
+                } else if (family == UsbIrdaFamily.MCS7780 &&
+                    activeProtocolKey == "IR_MIX_MEETS" &&
+                    !mcsMixBaudLocked &&
+                    !mcsConfigPending.get() &&
+                    !txPending.get() &&
+                    (nowMs - lastTxUptimeMs) > 500L
+                ) {
+                    // Idle auto-baud hunt for Tamagotchi M!x / ON / Meets when listening for a physical toy:
+                    // MCS7780 drops SIR frames in silicon if its baud rate doesn't match the transmitting toy.
+                    // Each 350 ms dwell is ~2x the ~180 ms ON/Meets HELLO beacon interval.
+                    val curIdx = mcsMixAutoBaudOrder.indexOf(lastBaudRate)
+                    val nextBaud = mcsMixAutoBaudOrder[(curIdx + 1) % mcsMixAutoBaudOrder.size]
+                    mcsConfigPending.set(true)
+                    try {
+                        synchronized(usbIoLock) {
+                            val activeConn = synchronized(connLock) { connection }
+                            if (activeConn != null && rxRunning.get()) {
+                                runCatching {
+                                    val fw = switchMcs7780SpeedLocked(activeConn, nextBaud)
+                                    publishState(state.copy(firmwareInfo = fw))
+                                    appendDiag("CFG", "MCS7780 auto-scan -> ${nextBaud}bps (waiting for M!x/ON/Meets RX)")
+                                }
+                            }
+                        }
+                    } finally {
+                        mcsConfigPending.set(false)
+                    }
                 } else if (family == UsbIrdaFamily.IRTOY && irToyAccum.size() >= 2 && (nowMs - irToyLastChunkMs) >= 18L) {
                     // Flush completed IR Toy burst after brief idle gap even if FF FF sentinel hasn't fired yet
                     val assembled = irToyAccum.toByteArray()

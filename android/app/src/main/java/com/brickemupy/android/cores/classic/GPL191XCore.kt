@@ -43,7 +43,7 @@ class GPL191XCore internal constructor(
         val sclMask: Int
     )
 
-    override val isClockSyncSupported: Boolean = false
+    override val isClockSyncSupported: Boolean = true
 
     // Unified ROM + RAM + DPRAM buffer matching GPL191X.py self._mem
     private val memSize = maxOf(rom.size, DPRAM_OFFSET + DPRAM_SIZE)
@@ -1328,7 +1328,27 @@ class GPL191XCore internal constructor(
         second: Int,
         force: Boolean
     ): Pair<Boolean, String> {
-        return false to "This handheld does not have a syncable real-time clock"
+        if (mem.size <= 0x99) return false to "Mini 2017 RAM unavailable"
+        // Exact TamaNest main/classic_game.c:1053-1065 Tamagotchi Mini 2017 (GPL191X) RAM addresses:
+        // $0097 = half-seconds (0..119), $0098 = minutes (0..59), $0099 = hours (0..23)
+        if (!force) {
+            if (totalCycles < 100_000L) return false to "Waiting for Mini 2017 boot"
+            val curHalfSec = mem[0x97].toInt() and 0xFF
+            val curMin = mem[0x98].toInt() and 0xFF
+            val curHr = mem[0x99].toInt() and 0xFF
+            if (curHalfSec >= 120 || curMin >= 60 || curHr >= 24) {
+                return false to "Waiting for Mini 2017 clock initialization"
+            }
+        }
+        val hr = ((hour24 % 24) + 24) % 24
+        val mn = ((minute % 60) + 60) % 60
+        val sc = ((second % 60) + 60) % 60
+        mem[0x97] = (sc * 2).toByte()
+        mem[0x98] = mn.toByte()
+        mem[0x99] = hr.toByte()
+        val h12 = if (hr % 12 == 0) 12 else hr % 12
+        val ampm = if (hr >= 12) "PM" else "AM"
+        return true to "Synced Mini 2017 clock to $h12:${"%02d".format(mn)} $ampm"
     }
 
     // --- Binary State Export / Import ("KTGPL19") ---

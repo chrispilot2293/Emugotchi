@@ -642,6 +642,24 @@ class TamaColorSession {
             }
 
             val nowMs = SystemClock.uptimeMillis()
+            if (autoSyncClock.get() && (frameCount == 120 || (frameCount > 120 && frameCount % 1800 == 0))) {
+                synchronized(coreLock) {
+                    val core = activeCore.get()
+                    if (core != null) {
+                        val cal = Calendar.getInstance()
+                        val y = cal.get(Calendar.YEAR)
+                        val mo = cal.get(Calendar.MONTH) + 1
+                        val d = cal.get(Calendar.DAY_OF_MONTH)
+                        val h = cal.get(Calendar.HOUR_OF_DAY)
+                        val mn = cal.get(Calendar.MINUTE)
+                        val sc = cal.get(Calendar.SECOND)
+                        if (core.needsCalendarResync(y, mo, d, h, mn, sc)) {
+                            val dow = (cal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY).coerceIn(0, 6)
+                            core.syncClock(y, mo, d, dow, h, mn, sc)
+                        }
+                    }
+                }
+            }
             if (nowMs - lastFlashFlushMs >= FLASH_FLUSH_INTERVAL_MS) {
                 lastFlashFlushMs = nowMs
                 synchronized(coreLock) {

@@ -1458,6 +1458,13 @@ class NijiiroColorCore private constructor(
     private fun updateIrCallback() {
         val hasTarget = (linkPeer != null) || (externalIrBridge != null)
         machine.sys.irLinkActive = hasTarget
+        machine.sys.irFast = (externalIrBridge != null)
+        if (hasTarget) {
+            // Re-enable real UART MMIO if an older save state had previously called uartToRam()
+            machine.sys.uartIsRam = false
+            machine.sys.infraredArmed = false
+            machine.sys.infraredUsed = false
+        }
         machine.sys.onIrBaudChanged = if (externalIrBridge != null) { baud ->
             externalIrBridge?.onEmulatedIrBaudChanged(baud)
         } else null
@@ -1498,6 +1505,7 @@ class NijiiroColorCore private constructor(
             audioBuilder.clear()
             lastFlushedWrites = machine.sys.flash.writes
             wasAsleep = machine.sys.poweredOff
+            updateIrCallback()
         }
         return ok
     }

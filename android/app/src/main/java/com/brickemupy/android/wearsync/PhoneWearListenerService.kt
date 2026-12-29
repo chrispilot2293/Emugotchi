@@ -165,6 +165,29 @@ class PhoneWearListenerService : WearableListenerService() {
                     }
                 }
             }
+            WearSyncManager.PATH_REQUEST_SYNC_ALL -> {
+                val raw = messageEvent.data.toString(Charsets.UTF_8).trim()
+                val forceAll = raw == "FORCE"
+                val alreadySynced = if (forceAll || raw.isEmpty()) {
+                    emptySet()
+                } else {
+                    raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                }
+                scope.launch {
+                    runCatching {
+                        val prefs = SettingsStore(applicationContext).stateFlow.first()
+                        val repo = GameRepository(applicationContext)
+                        val syncMgr = WearSyncManager(applicationContext)
+                        syncMgr.syncAllPlayableRomsToWatch(
+                            prefs = prefs,
+                            repo = repo,
+                            targetNodeId = nodeId,
+                            alreadySyncedIds = alreadySynced,
+                            forceAll = forceAll
+                        )
+                    }
+                }
+            }
         }
     }
 
