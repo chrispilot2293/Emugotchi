@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
-    End-to-end unattended Windows build script for BrickEmuPy Android.
-    Installs missing prerequisites (Git, JDK 17+, Python 3.12, Android Command-Line Tools & SDK),
-    clones or updates the repo, generates a release keystore if absent, builds & signs the APK,
+    End-to-end unattended Windows build script for Emugotchi Android (100% pure Kotlin).
+    Installs missing prerequisites (Git, JDK 17/21, Android Command-Line Tools & SDK),
+    clones or updates the repo, generates a release keystore if absent, builds & signs the APKs,
     and writes a complete timestamped build log to trace any errors.
 #>
 [CmdletBinding()]
 param(
-    [string]$RepoUrl = "https://github.com/chrispilot2293/BrickEmuPy-Android.git",
+    [string]$RepoUrl = "https://github.com/chrispilot2293/Emugotchi.git",
     [string]$Branch = "main",
     [string]$InstallDir = "$PSScriptRoot\..",
     [string]$KeystorePassword = "brickemupy2026",
@@ -16,7 +16,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
-$LogFile = Join-Path $PSScriptRoot "brickemupy_android_build_$Timestamp.log"
+$LogFile = Join-Path $PSScriptRoot "emugotchi_android_build_$Timestamp.log"
 
 Start-Transcript -Path $LogFile -Force
 
@@ -43,63 +43,12 @@ function Ensure-WingetPackage($cmdName, $wingetId, $friendlyName) {
 }
 
 try {
-    Write-Step "BrickEmuPy Android Automated Windows Build"
+    Write-Step "Emugotchi Android Automated Windows Build (100% Pure Kotlin)"
     Write-Host "Log file: $LogFile"
 
-    # 1. Ensure Git, JDK 17/21, Python 3.12
+    # 1. Ensure Git and JDK 21 (no Python / NDK required)
     Ensure-WingetPackage "git" "Git.Git" "Git"
     Ensure-WingetPackage "java" "EclipseAdoptium.Temurin.21.JDK" "Eclipse Temurin JDK 21"
-
-    $python312 = $null
-    $pyCandidates = @(
-        "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe",
-        "C:\Python312\python.exe",
-        "C:\Program Files\Python312\python.exe"
-    )
-    foreach ($p in $pyCandidates) {
-        if (Test-Path $p) { $python312 = $p; break }
-    }
-    if (-not $python312) {
-        Write-Step "Installing Python 3.12 (required by Chaquopy 17.2.0)"
-        winget install --id Python.Python.3.12 --exact --silent --accept-package-agreements --accept-source-agreements
-        Refresh-Path
-        foreach ($p in $pyCandidates) {
-            if (Test-Path $p) { $python312 = $p; break }
-        }
-    }
-    if ($python312) {
-        Write-Host "[OK] Python 3.12 found: $python312" -ForegroundColor Green
-        $env:BRICKEMU_BUILD_PYTHON = $python312
-    } else {
-        Write-Host "[WARN] Explicit Python312 path not found; falling back to 'py -3.12'" -ForegroundColor Yellow
-        $env:BRICKEMU_BUILD_PYTHON = "py -3.12"
-    }
-
-    # Python 3.10 for Wear OS companion (:wear supports armeabi-v7a + arm64-v8a)
-    $python310 = $null
-    $py310Candidates = @(
-        "$env:LOCALAPPDATA\Programs\Python\Python310\python.exe",
-        "C:\Python310\python.exe",
-        "C:\Program Files\Python310\python.exe"
-    )
-    foreach ($p in $py310Candidates) {
-        if (Test-Path $p) { $python310 = $p; break }
-    }
-    if (-not $python310) {
-        Write-Step "Installing Python 3.10 (required by Wear OS Chaquopy 32-bit + 64-bit build)"
-        winget install --id Python.Python.3.10 --exact --silent --accept-package-agreements --accept-source-agreements
-        Refresh-Path
-        foreach ($p in $py310Candidates) {
-            if (Test-Path $p) { $python310 = $p; break }
-        }
-    }
-    if ($python310) {
-        Write-Host "[OK] Python 3.10 found: $python310" -ForegroundColor Green
-        $env:BRICKEMU_WEAR_BUILD_PYTHON = $python310
-    } else {
-        Write-Host "[WARN] Explicit Python310 path not found; falling back to 'py -3.10'" -ForegroundColor Yellow
-        $env:BRICKEMU_WEAR_BUILD_PYTHON = "py -3.10"
-    }
 
     # 2. Ensure Android SDK + cmdline-tools + platforms/android-36 + build-tools/35.0.0
     $SdkRoot = $env:ANDROID_HOME

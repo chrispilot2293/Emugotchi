@@ -100,7 +100,8 @@ class CapybaraColorCore private constructor(
         }
 
         revisionEcrite = bus.flash.revision
-        attenteTeDecalage = if (isPix) null else AttenteTe.chercher(bus.flash.data)
+        val tePinId = if (isMyLab) 0x1C else 0x1A
+        attenteTeDecalage = if (isPix) null else AttenteTe.chercher(bus.flash.data, tePinId)
         attenteTe = null
 
         cpu.reset(bus, periph)
@@ -108,6 +109,17 @@ class CapybaraColorCore private constructor(
         audio.reset(cpu.cycles)
         isRunning = loadReport.bootable
     }
+
+    @Volatile
+    private var watchLowPowerMode: Boolean = false
+    private var watchFrameCounter: Int = 0
+
+    override fun setWatchLowPowerMode(enabled: Boolean) {
+        watchLowPowerMode = enabled
+    }
+
+    override val isDisplayAwake: Boolean
+        get() = if (isPix) true else (periph.display.isEnabled && !enVeilleProfonde())
 
     override fun reset() {
         if (isPix && loadReport.xipBase != 0) {
@@ -146,16 +158,19 @@ class CapybaraColorCore private constructor(
             periph.snsys.powerDownRequested = false
         }
 
+        val lowPower = watchLowPowerMode
         if (isRunning) {
             val mult = rtcMult.coerceIn(1, 8)
             val targetCycles = CYCLES_PER_FRAME * mult.toLong()
             val startCycles = cpu.cycles
-            val deadlineNs = System.nanoTime() + FRAME_BUDGET_NS
+            val budgetNs = if (lowPower) WATCH_FRAME_BUDGET_NS else FRAME_BUDGET_NS
+            val chunkCycles = if (lowPower) WATCH_CYCLES_PER_CHUNK else CYCLES_PER_CHUNK
+            val deadlineNs = System.nanoTime() + budgetNs
             var chunks = 0
 
             while (chunks == 0 || ((cpu.cycles - startCycles) < targetCycles && System.nanoTime() < deadlineNs)) {
                 val remainingCycles = (targetCycles - (cpu.cycles - startCycles)).coerceAtLeast(1L)
-                val chunkCycleBudget = minOf(remainingCycles, CYCLES_PER_CHUNK * mult.toLong())
+                val chunkCycleBudget = minOf(remainingCycles, chunkCycles * mult.toLong())
                 val res = runChunk(chunkCycleBudget)
                 chunks++
                 forwardPeerUart()
@@ -176,11 +191,14 @@ class CapybaraColorCore private constructor(
 
         forwardPeerUart()
         audio.finishFrame(cpu.cycles, 1.0f / 60.0f)
-        val pb = bus.pixBoard
-        if (isPix && pb != null) {
-            pb.renderArgb8888(bus.sram.data, bus.extRam, outPixels)
-        } else {
-            periph.display.renderArgb8888(outPixels)
+        val shouldRender = !lowPower || ((watchFrameCounter++ and 1) == 0)
+        if (shouldRender) {
+            val pb = bus.pixBoard
+            if (isPix && pb != null) {
+                pb.renderArgb8888(bus.sram.data, bus.extRam, outPixels)
+            } else if (periph.display.dirty || watchFrameCounter <= 2) {
+                periph.display.renderArgb8888(outPixels)
+            }
         }
         return EMPTY_AUDIO_EVENTS
     }
@@ -522,20 +540,22 @@ class CapybaraColorCore private constructor(
         val mode = attente.boucle(cpu.regs.pc)
         if (mode < 0) return 0
         val decalage = attenteTeDecalage ?: return 0
+        val tePin = if (isMyLab) 12 else GpioPort.TE_PIN
+        val tePinId = if (isMyLab) 0x1C else 0x1A
         val rev = bus.flash.revision
         if (rev != attenteTeFlashRev) {
             attenteTeFlashRev = rev
-            attenteTeValid = AttenteTe.correspond(bus.flash.data, decalage)
+            attenteTeValid = AttenteTe.correspond(bus.flash.data, decalage, tePinId)
         }
         if (!attenteTeValid) return 0
         val port = periph.port1
-        if ((port.direction and (1 shl GpioPort.TE_PIN)) != 0 ||
-            !port.hasPeriodique || port.periodiquePin != GpioPort.TE_PIN
+        if ((port.direction and (1 shl tePin)) != 0 ||
+            !port.hasPeriodique || port.periodiquePin != tePin
         ) {
             return 0
         }
         val tantQueHaut = mode == 1
-        val mask = 1 shl GpioPort.TE_PIN
+        val mask = 1 shl tePin
         return cpu.laisserPasserTe(periph, minOf(PLAFOND_ATTENTE, maxCycles.coerceAtLeast(1)), mask, tantQueHaut)
     }
 
@@ -614,10 +634,12 @@ class CapybaraColorCore private constructor(
         val w0 = te?.teteTantQueHaut ?: -1
         val w1 = te?.teteTantQueBas0 ?: -1
         val w2 = te?.teteTantQueBas1 ?: -1
-        val canFastBatch = (pb == null) && (myLabCard == null)
+        val hasMyLabCard = myLabCard != null
+        val canFastBatch = (pb == null)
+        val maxInstrPerChunk = if (watchLowPowerMode) WATCH_INSTRUCTIONS_PER_CHUNK else INSTRUCTIONS_PER_CHUNK
         val chunkStartCycles = cpu.cycles
         var executed = 0
-        while (executed < INSTRUCTIONS_PER_CHUNK) {
+        while (executed < maxInstrPerChunk) {
             val elapsedCycles = cpu.cycles - chunkStartCycles
             if (elapsedCycles >= cycleBudget) break
             val remCycles = (cycleBudget - elapsedCycles).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -627,9 +649,9 @@ class CapybaraColorCore private constructor(
                 continue
             }
             val pc = cpu.regs.pc
-            // Fast-forward Paradise PRAM busy-wait countdown loops (SUBS r0,#1; NOP; BPL -4) bounded by remCycles
+            // Fast-forward Paradise / MyLab PRAM busy-wait countdown loops (SUBS r0,#1; NOP; BPL -4) bounded by remCycles
             if (pc in 1 until MemoryMap.PRAM_SIZE) {
-                val cdMaxInstr = minOf(INSTRUCTIONS_PER_CHUNK - executed, (remCycles / 4).coerceAtLeast(3))
+                val cdMaxInstr = minOf(maxInstrPerChunk - executed, (remCycles / 4).coerceAtLeast(3))
                 val cdSteps = cpu.stepCountdown(bus, periph, cdMaxInstr)
                 if (cdSteps > 0) {
                     executed += cdSteps
@@ -645,15 +667,20 @@ class CapybaraColorCore private constructor(
                     continue
                 }
             }
+            if (hasMyLabCard && stepMyLabCard()) {
+                executed++
+                continue
+            }
             if (canFastBatch && !cpu.nvic.resetRequested && !cpu.isHalted) {
-                val batchBudget = minOf(INSTRUCTIONS_PER_CHUNK - executed, remCycles.coerceAtLeast(1))
+                val batchBudget = minOf(maxInstrPerChunk - executed, remCycles.coerceAtLeast(1))
                 val batchRes = cpu.executerDAffilee(
                     bus = bus,
                     periph = periph,
                     budget = batchBudget,
                     watch0 = w0,
                     watch1 = w1,
-                    watch2 = w2
+                    watch2 = w2,
+                    myLabTraps = hasMyLabCard
                 )
                 if (batchRes > 0) {
                     executed += batchRes
@@ -662,10 +689,6 @@ class CapybaraColorCore private constructor(
                     isRunning = false
                     return batchRes
                 }
-            }
-            if (myLabCard != null && stepMyLabCard()) {
-                executed++
-                continue
             }
             if (pb != null && (cpu.cycles and 0x3FFL) < 8L) {
                 pb.tick(cpu.cycles)
@@ -857,9 +880,12 @@ class CapybaraColorCore private constructor(
 
         private const val CYCLES_PER_FRAME: Long = 1_600_000L // 96 MHz / 60 Hz
         private const val CYCLES_PER_CHUNK: Long = 160_000L // 10 audio slices per 60 Hz frame
+        private const val WATCH_CYCLES_PER_CHUNK: Long = 400_000L // 4 slices/frame on Wear OS to cut overhead
         private const val INSTRUCTIONS_PER_CHUNK: Int = 8_000
+        private const val WATCH_INSTRUCTIONS_PER_CHUNK: Int = 20_000
         private const val MAX_CHUNKS_PER_FRAME: Int = 128
         private const val FRAME_BUDGET_NS: Long = 22_000_000L // 22 ms safety cap
+        private const val WATCH_FRAME_BUDGET_NS: Long = 30_000_000L // Allow watch CPU to finish 96 MHz slice cleanly
         private const val PLAFOND_ATTENTE: Int = 65_536
         private const val WFI_OPCODE: Int = 0xBF30
 

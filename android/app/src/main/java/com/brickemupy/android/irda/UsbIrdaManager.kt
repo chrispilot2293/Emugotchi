@@ -17,17 +17,24 @@ import com.brickemupy.android.cores.ExternalIrBridge
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 /**
- * Real hardware USB IR / IrDA transceiver driver & bridge for connecting Emugotchi with
- * physical Tamagotchi toys (Connection V3, Uratama, Plus Color / Hexagontchi, iD, iD L, P's,
- * M!x, ON / Meets / Some).
+ * Real hardware USB IR / IrDA transceiver driver & bidirectional live link bridge for connecting
+ * Emugotchi with physical Tamagotchi toys (Connection V3, Uratama, Plus Color / Hexagontchi,
+ * iD, iD L, P's, M!x, ON / Meets / Some).
  *
  * Ported from `chrispilot2293/Irdroid-USB` (`IrToyDriver`, `Mcs7780Driver`, `UsbUirtAndSerialDriver`,
- * `IrdaSirFraming`, `UsbIrDeviceManager`) using pure Android SDK `android.hardware.usb` APIs
- * (Android 17 / API 37 compliant explicit PendingIntent & `RECEIVER_NOT_EXPORTED`).
+ * `IrdaSirFraming`, `UsbIrDeviceManager`) using pure Android SDK `android.hardware.usb` APIs:
+ *  - Exclusive TX/RX USB endpoint arbitration (RX polling never steals IR Toy `0x3E` handshakes!)
+ *  - Firmware rev > 224 automatic separate TX (`'n'`) / RX (`'m'`) mode switching on Irdroid-USB
+ *  - Byte-stream coalescing & envelope tail-flush timer so 1-byte / 1-pulse core TX calls fire
+ *    complete, hardware-timed IR LED bursts immediately
+ *  - MCS7780 2-byte length header framing & CIR/SIR carrier synthesis
+ *  - Bidirectional IR RX decoding (both raw GPIO-IR envelopes AND 8N1 UART-IR bytes)
  */
 enum class UsbIrdaFamily(val displayName: String) {
     IRTOY("Irdroid USB / IR Toy"),
@@ -57,10 +64,10 @@ data class UsbIrdaState(
     val statusText: String = "No USB IR transceiver attached"
 )
 
-/** Pure-Kotlin IR Toy / IrDA pulse & SIR codec utilities (unit-testable off-device). */
+/** Pure-Kotlin IR Toy / MCS7780 / IrDA pulse & SIR codec utilities (unit-testable off-device). */
 object IrdaPulseCodec {
     /** Irdroid USB / DP USB IR Toy v2 timer tick resolution (21.3333 µs). */
-    const val IRTOY_TICK_US: Double = 21.3333
+    const val IRTOY_TICK_US: Double = 21.3333333
 
     const val SIR_BOF: Byte = 0xC0.toByte()
     const val SIR_EOF: Byte = 0xC1.toByte()
@@ -101,15 +108,15 @@ object IrdaPulseCodec {
     }
 
     /**
-     * Encodes raw UART 8N1 bytes into 38 kHz modulated mark/space microsecond pulses (SIR-like 3/16
-     * or full-bit active-low IR) so Irdroid-USB IR Toy can transmit UART-IR bytes to physical Tamagotchis.
+     * Encodes raw UART 8N1 bytes into 38 kHz modulated mark/space microsecond pulses (IrDA SIR
+     * active-low 0-bits) so Irdroid-USB IR Toy can transmit UART-IR bytes to physical Tamagotchis.
      */
     fun encodeUartBytesToPulsesUs(bytes: ByteArray, baudRate: Int): IntArray {
         val baud = baudRate.coerceIn(1200, 115200)
-        val bitUs = (1_000_000.0 / baud.toDouble()).roundToInt().coerceAtLeast(8)
-        // Standard IrDA SIR pulse width is 3/16 of a bit period (active on 0-bits, idle on 1-bits)
-        val pulseUs = ((bitUs * 3) / 16).coerceAtLeast(2)
-        val restUs = (bitUs - pulseUs).coerceAtLeast(2)
+        val bitUs = (1_000_000.0 / baud.toDouble()).roundToInt().coerceAtLeast(9)
+        // Use a robust minimum mark width (>= 22 us / 1 IR Toy tick) so PIC18F2550 IR Toy LED always fires
+        val pulseUs = ((bitUs * 3) / 16).coerceAtLeast(22).coerceAtMost(bitUs - 4)
+        val restUs = (bitUs - pulseUs).coerceAtLeast(4)
         val pulses = ArrayList<Int>(bytes.size * 18)
         var pendingSpace = 0
 
@@ -141,6 +148,62 @@ object IrdaPulseCodec {
             pulses.add(pendingSpace)
         }
         return pulses.toIntArray()
+    }
+
+    /**
+     * Best-effort decoder from alternating mark/space microsecond pulse trains back to 8N1 UART-IR
+     * bytes (inverse of [encodeUartBytesToPulsesUs]) for physical Tamagotchi -> IR Toy RX.
+     */
+    fun decodePulsesUsToUartBytes(pulsesUs: IntArray, baudRate: Int): ByteArray {
+        if (pulsesUs.size < 2) return ByteArray(0)
+        val baud = baudRate.coerceIn(1200, 115200)
+        val bitUs = 1_000_000.0 / baud.toDouble()
+        val out = ByteArrayOutputStream(pulsesUs.size / 4 + 4)
+
+        // Build mark timestamps relative to start
+        val markStarts = ArrayList<Double>(pulsesUs.size / 2 + 1)
+        var t = 0.0
+        var i = 0
+        while (i < pulsesUs.size) {
+            val mark = pulsesUs[i].toDouble()
+            val space = if (i + 1 < pulsesUs.size) pulsesUs[i + 1].toDouble() else bitUs * 2.0
+            markStarts.add(t)
+            t += mark + space
+            i += 2
+        }
+        if (markStarts.isEmpty()) return ByteArray(0)
+
+        var mIdx = 0
+        while (mIdx < markStarts.size) {
+            // Start bit is at markStarts[mIdx]
+            val startT = markStarts[mIdx]
+            mIdx++
+            var byteVal = 0xFF
+            while (mIdx < markStarts.size) {
+                val delta = markStarts[mIdx] - startT
+                val slot = (delta / bitUs).roundToInt()
+                if (slot in 1..8) {
+                    byteVal = byteVal and (1 shl (slot - 1)).inv()
+                    mIdx++
+                } else if (slot >= 9) {
+                    break
+                } else {
+                    mIdx++
+                }
+            }
+            out.write(byteVal and 0xFF)
+        }
+        return out.toByteArray()
+    }
+
+    /** Wraps raw SIR bytes with MosChip MCS7780's mandatory 2-byte little-endian packet length header. */
+    fun wrapMcsPacket(sirBytes: ByteArray): ByteArray {
+        val totalLen = sirBytes.size + 2
+        val packet = ByteArray(totalLen)
+        packet[0] = (totalLen and 0xFF).toByte()
+        packet[1] = ((totalLen ushr 8) and 0xFF).toByte()
+        System.arraycopy(sirBytes, 0, packet, 2, sirBytes.size)
+        return packet
     }
 
     /** Wraps an IrDA payload with SIR BOF (`0xC0`), CE (`0x7D`) escaping, CRC-16/X.25, and EOF (`0xC1`). */
@@ -188,12 +251,16 @@ class UsbIrdaManager(
 
     companion object {
         private const val ACTION_USB_PERMISSION = "com.brickemupy.android.ACTION_USB_IRDA_PERMISSION"
-        private const val USB_TIMEOUT_MS = 1200
+        private const val USB_TIMEOUT_MS = 450
+        private const val IRTOY_BUFFER_SIZE = 62
 
         private val CMD_IRTOY_RESET = byteArrayOf(0x00, 0x00, 0x00, 0x00, 0x00)
         private val CMD_IRTOY_VERSION = byteArrayOf('v'.code.toByte())
         private val CMD_IRTOY_SAMPLE = byteArrayOf('s'.code.toByte())
+        private val CMD_IRTOY_REC_MODE = byteArrayOf('m'.code.toByte())
+        private val CMD_IRTOY_TX_MODE = byteArrayOf('n'.code.toByte())
         private val CMD_IRTOY_TRANSMIT = byteArrayOf(0x03)
+        private val CMD_IRTOY_BYTE_COUNT = byteArrayOf(0x24)
         private val CMD_IRTOY_NOTIFY = byteArrayOf(0x25)
         private val CMD_IRTOY_HANDSHAKE = byteArrayOf(0x26)
 
@@ -223,26 +290,42 @@ class UsbIrdaManager(
     }
 
     private val usbManager: UsbManager? = context.getSystemService(Context.USB_SERVICE) as? UsbManager
-    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "EmugotchiUsbIrdaTx").apply { isDaemon = true }
+    private val ioScheduler = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "EmugotchiUsbIrdaTx").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY + 1
+        }
     }
     private val rxRunning = AtomicBoolean(false)
+    private val txPending = AtomicBoolean(false)
     @Volatile
     private var rxThread: Thread? = null
 
     private val connLock = Any()
+    private val usbIoLock = Any()
     private var connection: UsbDeviceConnection? = null
     private val claimedInterfaces = CopyOnWriteArrayList<UsbInterface>()
     private var epIn: UsbEndpoint? = null
     private var epOut: UsbEndpoint? = null
     private var activeInfo: UsbIrdaDeviceInfo? = null
+    private var separateTxRxMode: Boolean = false
+    private var irToyInTxMode: Boolean = false
     private var lastBaudRate: Int = 115_200
     private var lastCarrierHz: Int = 38_000
+    @Volatile
+    private var lastActiveUartBaud: Int = 19_200
 
-    // Envelope accumulator for GPIO-IR devices (Plus Color, V3, Uratama) before flushing to IR Toy
+    // Coalescing UART TX buffer (merges consecutive 1-byte core writes into one hardware IR frame)
+    private val uartLock = Any()
+    private val uartTxBuf = ByteArrayOutputStream(64)
+    private var uartTxBaud = 19_200
+    private var uartFlushFuture: ScheduledFuture<*>? = null
+
+    // Envelope accumulator for GPIO-IR devices (Plus Color, V3, Uratama) with guaranteed tail flush
     private val envLock = Any()
     private val envPulses = ArrayList<Int>(128)
-    private var envLastFlushNs: Long = 0L
+    private var envCarrierHz = 38_000
+    private var envFlushFuture: ScheduledFuture<*>? = null
 
     private var state = UsbIrdaState()
     private var receiverRegistered = false
@@ -369,7 +452,7 @@ class UsbIrdaManager(
             hasPermission = usbManager?.hasPermission(device) == true
         )
         publishState(state.copy(isConnecting = true, statusText = "Connecting to ${info.displayName}..."))
-        ioExecutor.execute {
+        ioScheduler.execute {
             val result = openInternal(info)
             if (result.isSuccess) {
                 val fw = result.getOrNull() ?: info.family.displayName
@@ -397,21 +480,36 @@ class UsbIrdaManager(
 
     fun disconnect() {
         rxRunning.set(false)
+        txPending.set(false)
+        synchronized(uartLock) {
+            uartFlushFuture?.cancel(false)
+            uartFlushFuture = null
+            uartTxBuf.reset()
+        }
+        synchronized(envLock) {
+            envFlushFuture?.cancel(false)
+            envFlushFuture = null
+            envPulses.clear()
+        }
         rxThread?.interrupt()
         rxThread = null
-        synchronized(connLock) {
-            val conn = connection
-            if (conn != null) {
-                for (intf in claimedInterfaces) {
-                    runCatching { conn.releaseInterface(intf) }
+        synchronized(usbIoLock) {
+            synchronized(connLock) {
+                val conn = connection
+                if (conn != null) {
+                    for (intf in claimedInterfaces) {
+                        runCatching { conn.releaseInterface(intf) }
+                    }
+                    runCatching { conn.close() }
                 }
-                runCatching { conn.close() }
+                claimedInterfaces.clear()
+                connection = null
+                epIn = null
+                epOut = null
+                activeInfo = null
+                separateTxRxMode = false
+                irToyInTxMode = false
             }
-            claimedInterfaces.clear()
-            connection = null
-            epIn = null
-            epOut = null
-            activeInfo = null
         }
         publishState(
             state.copy(
@@ -421,6 +519,21 @@ class UsbIrdaManager(
                 statusText = if (state.discoveredDevices.isEmpty()) "No USB IR transceiver attached" else "Disconnected"
             )
         )
+    }
+
+    /** Fires a visible 38 kHz test burst through the USB IR LED so users can verify hardware TX on camera. */
+    fun sendTestIrPulse() {
+        if (!isConnected) return
+        // 10 crisp 1.5 ms marks / 1.5 ms spaces (~30 ms burst clearly visible through any phone camera)
+        val testPattern = IntArray(20) { 1500 }
+        txPending.set(true)
+        ioScheduler.execute {
+            try {
+                transmitEnvelopeBatchNow(testPattern, 38_000)
+            } finally {
+                txPending.set(false)
+            }
+        }
     }
 
     private fun openInternal(info: UsbIrdaDeviceInfo): Result<String> = runCatching {
@@ -456,39 +569,89 @@ class UsbIrdaManager(
             epOut = outEp
             activeInfo = info
         }
-        when (info.family) {
-            UsbIrdaFamily.IRTOY -> initIrToy(conn, inEp, outEp)
-            UsbIrdaFamily.MCS7780 -> initMcs7780(conn)
-            UsbIrdaFamily.SERIAL_IRDA -> initSerialBridge(conn, info.vid, 115_200)
+        synchronized(usbIoLock) {
+            when (info.family) {
+                UsbIrdaFamily.IRTOY -> initIrToy(conn, inEp, outEp)
+                UsbIrdaFamily.MCS7780 -> initMcs7780(conn)
+                UsbIrdaFamily.SERIAL_IRDA -> initSerialBridge(conn, info.vid, 115_200)
+            }
+        }
+    }
+
+    private fun drainInput(conn: UsbDeviceConnection, inEp: UsbEndpoint) {
+        val scratch = ByteArray(256)
+        repeat(4) {
+            if (conn.bulkTransfer(inEp, scratch, scratch.size, 25) <= 0) return
         }
     }
 
     private fun initIrToy(conn: UsbDeviceConnection, inEp: UsbEndpoint, outEp: UsbEndpoint): String {
-        // CDC ACM 115200 8N1 + DTR/RTS
+        // CDC ACM 115200 8N1 + DTR/RTS asserted (matching Irdroid-USB IrToyDriver.kt)
         val lineCoding = byteArrayOf(0x00, 0xC2.toByte(), 0x01, 0x00, 0x00, 0x00, 0x08)
         conn.controlTransfer(0x21, 0x20, 0, 0, lineCoding, lineCoding.size, USB_TIMEOUT_MS)
         conn.controlTransfer(0x21, 0x22, 0x03, 0, null, 0, USB_TIMEOUT_MS)
+
         conn.bulkTransfer(outEp, CMD_IRTOY_RESET, CMD_IRTOY_RESET.size, USB_TIMEOUT_MS)
-        Thread.sleep(25)
-        val scratch = ByteArray(64)
-        conn.bulkTransfer(inEp, scratch, scratch.size, 60)
+        Thread.sleep(50)
+        drainInput(conn, inEp)
+
         conn.bulkTransfer(outEp, CMD_IRTOY_VERSION, 1, USB_TIMEOUT_MS)
-        val vLen = conn.bulkTransfer(inEp, scratch, 16, 200)
-        val ver = if (vLen > 0) String(scratch, 0, vLen, Charsets.US_ASCII).trim() else "IRToy"
-        // Enter sampling mode ('s') + enable handshake/notify + 38 kHz carrier
-        conn.bulkTransfer(outEp, CMD_IRTOY_SAMPLE, 1, USB_TIMEOUT_MS)
-        conn.bulkTransfer(inEp, scratch, 16, 200)
-        conn.bulkTransfer(outEp, CMD_IRTOY_HANDSHAKE, 1, USB_TIMEOUT_MS)
+        Thread.sleep(40)
+        val scratch = ByteArray(64)
+        val vLen = conn.bulkTransfer(inEp, scratch, scratch.size, 200)
+        val ver = if (vLen >= 4) String(scratch, 0, vLen, Charsets.US_ASCII).trim() else "IRToy"
+        val revNum = ver.drop(1).filter { it.isDigit() }.toIntOrNull() ?: 0
+        separateTxRxMode = revNum > 224
+
+        // Enter sampling/TX mode & configure byte-count + notify + handshake + 38 kHz carrier
+        enterIrToyTxMode(conn, inEp, outEp)
+        if (separateTxRxMode) {
+            // Switch into RX listen mode when idle; TX switches briefly to 'n' on demand
+            enterIrToyRxMode(conn, inEp, outEp)
+        }
+        return if (separateTxRxMode) "$ver (TX/RX)" else "$ver (Sample)"
+    }
+
+    private fun enterIrToyTxMode(conn: UsbDeviceConnection, inEp: UsbEndpoint, outEp: UsbEndpoint) {
+        val scratch = ByteArray(64)
+        if (separateTxRxMode) {
+            conn.bulkTransfer(outEp, CMD_IRTOY_RESET, CMD_IRTOY_RESET.size, USB_TIMEOUT_MS)
+            Thread.sleep(20)
+            drainInput(conn, inEp)
+            conn.bulkTransfer(outEp, CMD_IRTOY_TX_MODE, 1, USB_TIMEOUT_MS)
+            Thread.sleep(45)
+            conn.bulkTransfer(inEp, scratch, scratch.size, 120)
+        } else {
+            conn.bulkTransfer(outEp, CMD_IRTOY_SAMPLE, 1, USB_TIMEOUT_MS)
+            Thread.sleep(50)
+            conn.bulkTransfer(inEp, scratch, scratch.size, 150)
+        }
+        conn.bulkTransfer(outEp, CMD_IRTOY_BYTE_COUNT, 1, USB_TIMEOUT_MS)
+        Thread.sleep(10)
         conn.bulkTransfer(outEp, CMD_IRTOY_NOTIFY, 1, USB_TIMEOUT_MS)
+        Thread.sleep(10)
+        conn.bulkTransfer(outEp, CMD_IRTOY_HANDSHAKE, 1, USB_TIMEOUT_MS)
+        Thread.sleep(10)
         val pr2 = IrdaPulseCodec.computeIrToyPr2(38_000)
-        val carrierCmd = byteArrayOf(0x06, pr2.toByte(), 0x00)
-        conn.bulkTransfer(outEp, carrierCmd, carrierCmd.size, USB_TIMEOUT_MS)
+        conn.bulkTransfer(outEp, byteArrayOf(0x06, pr2.toByte(), 0x00), 3, USB_TIMEOUT_MS)
         lastCarrierHz = 38_000
-        return ver
+        irToyInTxMode = true
+    }
+
+    private fun enterIrToyRxMode(conn: UsbDeviceConnection, inEp: UsbEndpoint, outEp: UsbEndpoint) {
+        if (!separateTxRxMode) return
+        val scratch = ByteArray(64)
+        conn.bulkTransfer(outEp, CMD_IRTOY_RESET, CMD_IRTOY_RESET.size, USB_TIMEOUT_MS)
+        Thread.sleep(20)
+        drainInput(conn, inEp)
+        conn.bulkTransfer(outEp, CMD_IRTOY_REC_MODE, 1, USB_TIMEOUT_MS)
+        Thread.sleep(45)
+        conn.bulkTransfer(inEp, scratch, scratch.size, 120)
+        irToyInTxMode = false
     }
 
     private fun initMcs7780(conn: UsbDeviceConnection): String {
-        // MosChip MCS7780 vendor control setup (9710:7780) for 115.2 kbps SIR mode
+        // MosChip MCS7780 vendor control setup (9710:7780) matching Irdroid-USB Mcs7780Driver.kt
         fun wrReg(reg: Int, value: Int) {
             conn.controlTransfer(0x40, 0x0F, value and 0xFFFF, reg and 0xFFFF, null, 0, USB_TIMEOUT_MS)
         }
@@ -509,14 +672,19 @@ class UsbIrdaManager(
     private fun configureSerialBaud(conn: UsbDeviceConnection, vid: Int, baudRate: Int) {
         val baud = baudRate.coerceIn(1200, 115200)
         when (vid) {
-            0x0403 -> { // FTDI
-                val div = (3_000_000 / baud).coerceIn(1, 0x3FFF)
-                conn.controlTransfer(0x40, 0x00, 0x0000, 0, null, 0, USB_TIMEOUT_MS) // Reset
-                conn.controlTransfer(0x40, 0x03, div, 0, null, 0, USB_TIMEOUT_MS)    // SetBaudRate
-                conn.controlTransfer(0x40, 0x04, 0x0008, 0, null, 0, USB_TIMEOUT_MS) // 8N1
+            0x0403 -> { // FTDI (index = 1, reset + purge + baud + 8N1 + DTR/RTS)
+                val div = (48_000_000 / 16 / baud).coerceIn(1, 0x3FFF)
+                conn.controlTransfer(0x40, 0x00, 0x0000, 1, null, 0, USB_TIMEOUT_MS) // Reset
+                conn.controlTransfer(0x40, 0x00, 0x0001, 1, null, 0, USB_TIMEOUT_MS) // Purge RX
+                conn.controlTransfer(0x40, 0x00, 0x0002, 1, null, 0, USB_TIMEOUT_MS) // Purge TX
+                conn.controlTransfer(0x40, 0x01, 0x0303, 1, null, 0, USB_TIMEOUT_MS) // DTR+RTS high
+                conn.controlTransfer(0x40, 0x02, 0x0000, 1, null, 0, USB_TIMEOUT_MS) // No flow ctl
+                conn.controlTransfer(0x40, 0x03, div, 1, null, 0, USB_TIMEOUT_MS)    // SetBaudRate
+                conn.controlTransfer(0x40, 0x04, 0x0008, 1, null, 0, USB_TIMEOUT_MS) // 8N1
             }
             0x10C4 -> { // CP210x
                 conn.controlTransfer(0x41, 0x00, 0x0001, 0, null, 0, USB_TIMEOUT_MS) // IFC_ENABLE
+                conn.controlTransfer(0x41, 0x07, 0x0303, 0, null, 0, USB_TIMEOUT_MS) // DTR+RTS
                 val b = byteArrayOf(
                     (baud and 0xFF).toByte(),
                     ((baud ushr 8) and 0xFF).toByte(),
@@ -543,76 +711,206 @@ class UsbIrdaManager(
 
     override fun onEmulatedIrUartTx(bytes: ByteArray, baudRate: Int) {
         if (bytes.isEmpty() || !isConnected) return
-        val copy = bytes.copyOf()
-        ioExecutor.execute {
-            val conn: UsbDeviceConnection
-            val outEp: UsbEndpoint
-            val inEp: UsbEndpoint
-            val info: UsbIrdaDeviceInfo
-            synchronized(connLock) {
-                conn = connection ?: return@execute
-                outEp = epOut ?: return@execute
-                inEp = epIn ?: return@execute
-                info = activeInfo ?: return@execute
+        lastActiveUartBaud = baudRate.coerceIn(1200, 115_200)
+        var immediateFlush: Pair<ByteArray, Int>? = null
+        synchronized(uartLock) {
+            if (uartTxBuf.size() > 0 && uartTxBaud != baudRate) {
+                immediateFlush = uartTxBuf.toByteArray() to uartTxBaud
+                uartTxBuf.reset()
             }
-            when (info.family) {
-                UsbIrdaFamily.IRTOY -> {
-                    val pulses = IrdaPulseCodec.encodeUartBytesToPulsesUs(copy, baudRate)
-                    transmitIrToyPulses(conn, inEp, outEp, pulses, 38_000)
+            uartTxBaud = baudRate
+            uartTxBuf.write(bytes)
+            if (uartTxBuf.size() >= 48) {
+                uartFlushFuture?.cancel(false)
+                uartFlushFuture = null
+                val full = uartTxBuf.toByteArray() to uartTxBaud
+                uartTxBuf.reset()
+                if (immediateFlush == null) {
+                    immediateFlush = full
+                } else {
+                    val prev = immediateFlush!!
+                    scheduleUartSend(prev.first, prev.second)
+                    immediateFlush = full
                 }
-                UsbIrdaFamily.MCS7780, UsbIrdaFamily.SERIAL_IRDA -> {
-                    if (info.family == UsbIrdaFamily.SERIAL_IRDA && baudRate != lastBaudRate) {
-                        configureSerialBaud(conn, info.vid, baudRate)
-                        lastBaudRate = baudRate
+            } else if (uartFlushFuture == null) {
+                uartFlushFuture = ioScheduler.schedule({ flushUartTxBuffer() }, 6L, TimeUnit.MILLISECONDS)
+            }
+        }
+        immediateFlush?.let { (arr, b) -> scheduleUartSend(arr, b) }
+    }
+
+    private fun flushUartTxBuffer() {
+        val batch: Pair<ByteArray, Int>? = synchronized(uartLock) {
+            uartFlushFuture = null
+            if (uartTxBuf.size() == 0) null
+            else {
+                val data = uartTxBuf.toByteArray()
+                uartTxBuf.reset()
+                data to uartTxBaud
+            }
+        }
+        if (batch != null) {
+            transmitUartBatchNow(batch.first, batch.second)
+        }
+    }
+
+    private fun scheduleUartSend(data: ByteArray, baudRate: Int) {
+        txPending.set(true)
+        ioScheduler.execute {
+            try {
+                transmitUartBatchNow(data, baudRate)
+            } finally {
+                txPending.set(false)
+            }
+        }
+    }
+
+    private fun transmitUartBatchNow(data: ByteArray, baudRate: Int) {
+        if (data.isEmpty()) return
+        txPending.set(true)
+        try {
+            synchronized(usbIoLock) {
+                val conn: UsbDeviceConnection
+                val outEp: UsbEndpoint
+                val inEp: UsbEndpoint
+                val info: UsbIrdaDeviceInfo
+                synchronized(connLock) {
+                    conn = connection ?: return
+                    outEp = epOut ?: return
+                    inEp = epIn ?: return
+                    info = activeInfo ?: return
+                }
+                when (info.family) {
+                    UsbIrdaFamily.IRTOY -> {
+                        val pulses = IrdaPulseCodec.encodeUartBytesToPulsesUs(data, baudRate)
+                        transmitIrToyPulsesLocked(conn, inEp, outEp, pulses, 38_000)
                     }
-                    conn.bulkTransfer(outEp, copy, copy.size, USB_TIMEOUT_MS)
+                    UsbIrdaFamily.MCS7780 -> {
+                        val mcsPkt = IrdaPulseCodec.wrapMcsPacket(data)
+                        conn.bulkTransfer(outEp, mcsPkt, mcsPkt.size, USB_TIMEOUT_MS)
+                    }
+                    UsbIrdaFamily.SERIAL_IRDA -> {
+                        if (baudRate != lastBaudRate) {
+                            configureSerialBaud(conn, info.vid, baudRate)
+                            lastBaudRate = baudRate
+                        }
+                        conn.bulkTransfer(outEp, data, data.size, USB_TIMEOUT_MS)
+                    }
                 }
             }
-            publishState(state.copy(txCount = state.txCount + copy.size.toLong()))
+            publishState(state.copy(txCount = state.txCount + data.size.toLong()))
+        } finally {
+            txPending.set(false)
         }
     }
 
     override fun onEmulatedIrEnvelopeTx(gapUs: Int, markUs: Int, carrierHz: Int) {
         if (!isConnected) return
-        var flushBatch: IntArray? = null
+        var flushBatch: Pair<IntArray, Int>? = null
         synchronized(envLock) {
+            envCarrierHz = carrierHz
             if (gapUs > 0 && envPulses.isNotEmpty()) {
-                envPulses.add(gapUs.coerceIn(20, 650_000))
+                envPulses.add(gapUs.coerceIn(22, 650_000))
             }
             if (markUs > 0) {
-                envPulses.add(markUs.coerceIn(20, 650_000))
+                envPulses.add(markUs.coerceIn(22, 650_000))
             }
-            val nowNs = System.nanoTime()
-            if (envPulses.size >= 64 || (gapUs >= 6000 && envPulses.size >= 4) || (nowNs - envLastFlushNs > 18_000_000L && envPulses.size >= 2)) {
-                flushBatch = envPulses.toIntArray()
+            if (envPulses.size >= 48 || (gapUs >= 6000 && envPulses.size >= 2)) {
+                envFlushFuture?.cancel(false)
+                envFlushFuture = null
+                flushBatch = envPulses.toIntArray() to envCarrierHz
                 envPulses.clear()
-                envLastFlushNs = nowNs
+            } else if (envFlushFuture == null && envPulses.isNotEmpty()) {
+                // Guaranteed tail flush within 8 ms so even single wake-up marks ALWAYS fire the IR LED!
+                envFlushFuture = ioScheduler.schedule({ flushEnvelopeBuffer() }, 8L, TimeUnit.MILLISECONDS)
             }
         }
-        val batch = flushBatch ?: return
-        ioExecutor.execute {
-            val conn: UsbDeviceConnection
-            val outEp: UsbEndpoint
-            val inEp: UsbEndpoint
-            val info: UsbIrdaDeviceInfo
-            synchronized(connLock) {
-                conn = connection ?: return@execute
-                outEp = epOut ?: return@execute
-                inEp = epIn ?: return@execute
-                info = activeInfo ?: return@execute
+        flushBatch?.let { (batch, hz) ->
+            txPending.set(true)
+            ioScheduler.execute {
+                try {
+                    transmitEnvelopeBatchNow(batch, hz)
+                } finally {
+                    txPending.set(false)
+                }
             }
-            if (info.family == UsbIrdaFamily.IRTOY) {
-                transmitIrToyPulses(conn, inEp, outEp, batch, carrierHz)
-            } else {
-                // Convert pulse stream for raw SIR bridges if applicable
-                val encoded = IrdaPulseCodec.encodeIrToyTimings(batch)
-                conn.bulkTransfer(outEp, encoded, encoded.size, USB_TIMEOUT_MS)
-            }
-            publishState(state.copy(txCount = state.txCount + 1L))
         }
     }
 
-    private fun transmitIrToyPulses(
+    private fun flushEnvelopeBuffer() {
+        val batch: Pair<IntArray, Int>? = synchronized(envLock) {
+            envFlushFuture = null
+            if (envPulses.isEmpty()) null
+            else {
+                val arr = envPulses.toIntArray()
+                envPulses.clear()
+                arr to envCarrierHz
+            }
+        }
+        if (batch != null) {
+            transmitEnvelopeBatchNow(batch.first, batch.second)
+        }
+    }
+
+    private fun transmitEnvelopeBatchNow(batch: IntArray, carrierHz: Int) {
+        if (batch.isEmpty()) return
+        txPending.set(true)
+        try {
+            synchronized(usbIoLock) {
+                val conn: UsbDeviceConnection
+                val outEp: UsbEndpoint
+                val inEp: UsbEndpoint
+                val info: UsbIrdaDeviceInfo
+                synchronized(connLock) {
+                    conn = connection ?: return
+                    outEp = epOut ?: return
+                    inEp = epIn ?: return
+                    info = activeInfo ?: return
+                }
+                when (info.family) {
+                    UsbIrdaFamily.IRTOY -> {
+                        transmitIrToyPulsesLocked(conn, inEp, outEp, batch, carrierHz)
+                    }
+                    UsbIrdaFamily.MCS7780 -> {
+                        // Synthesize modulated marks into 38.4 kbps SIR zero-byte bursts with MCS7780 length header
+                        val out = ByteArrayOutputStream(batch.size * 4)
+                        var idx = 0
+                        while (idx < batch.size) {
+                            val markUs = batch[idx]
+                            val nBytes = ((markUs / 260.4).roundToInt()).coerceIn(1, 128)
+                            repeat(nBytes) { out.write(0x00) }
+                            val pkt = IrdaPulseCodec.wrapMcsPacket(out.toByteArray())
+                            out.reset()
+                            conn.bulkTransfer(outEp, pkt, pkt.size, USB_TIMEOUT_MS)
+                            val spaceUs = if (idx + 1 < batch.size) batch[idx + 1] else 0
+                            if (spaceUs >= 1000) {
+                                Thread.sleep((spaceUs / 1000L).coerceAtMost(50L))
+                            }
+                            idx += 2
+                        }
+                    }
+                    UsbIrdaFamily.SERIAL_IRDA -> {
+                        val encoded = IrdaPulseCodec.encodeIrToyTimings(batch)
+                        conn.bulkTransfer(outEp, encoded, encoded.size, USB_TIMEOUT_MS)
+                    }
+                }
+            }
+            publishState(state.copy(txCount = state.txCount + 1L))
+        } finally {
+            txPending.set(false)
+        }
+    }
+
+    /**
+     * Exact Irdroid-USB / DP IR Toy v2 transmit sequence (must be called holding [usbIoLock]):
+     *  1. Switch to TX mode if firmware uses separate TX/RX (`rev > 224`)
+     *  2. Program PR2 carrier if changed
+     *  3. Send `0x03`, read initial `0x3E` (62-byte) credit handshake BEFORE chunk 0
+     *  4. Send each <= 62-byte chunk of big-endian ticks (`FF FF`-terminated), reading `0x3E` after each chunk
+     *  5. Drain `'t' hi lo` byte-count & `'C'` completion confirmation
+     *  6. Return to RX mode if `separateTxRxMode`
+     */
+    private fun transmitIrToyPulsesLocked(
         conn: UsbDeviceConnection,
         inEp: UsbEndpoint,
         outEp: UsbEndpoint,
@@ -620,23 +918,38 @@ class UsbIrdaManager(
         carrierHz: Int
     ) {
         if (patternUs.isEmpty()) return
+        if (separateTxRxMode && !irToyInTxMode) {
+            enterIrToyTxMode(conn, inEp, outEp)
+        }
         if (carrierHz != lastCarrierHz) {
             val pr2 = IrdaPulseCodec.computeIrToyPr2(carrierHz)
             val cmd = byteArrayOf(0x06, pr2.toByte(), 0x00)
             conn.bulkTransfer(outEp, cmd, cmd.size, USB_TIMEOUT_MS)
+            Thread.sleep(10)
             lastCarrierHz = carrierHz
         }
         val encoded = IrdaPulseCodec.encodeIrToyTimings(patternUs)
         conn.bulkTransfer(outEp, CMD_IRTOY_TRANSMIT, 1, USB_TIMEOUT_MS)
-        val hs = ByteArray(4)
+        val hs = ByteArray(16)
+        // Read initial 0x3E handshake credit BEFORE sending first 62-byte chunk
+        conn.bulkTransfer(inEp, hs, hs.size, 220)
+
         var off = 0
         while (off < encoded.size) {
-            val chunk = minOf(62, encoded.size - off)
-            conn.bulkTransfer(inEp, hs, 1, 80)
-            conn.bulkTransfer(outEp, encoded, off, chunk, USB_TIMEOUT_MS)
-            off += chunk
+            val chunkLen = minOf(IRTOY_BUFFER_SIZE, encoded.size - off)
+            val slice = encoded.copyOfRange(off, off + chunkLen)
+            conn.bulkTransfer(outEp, slice, slice.size, USB_TIMEOUT_MS)
+            off += chunkLen
+            // Read credit byte (0x3E) after each chunk
+            conn.bulkTransfer(inEp, hs, hs.size, 180)
         }
-        conn.bulkTransfer(inEp, hs, 4, 150)
+        // Drain transmit byte-count ('t' hi lo) and notify complete ('C')
+        conn.bulkTransfer(inEp, hs, hs.size, 180)
+        conn.bulkTransfer(inEp, hs, hs.size, 120)
+
+        if (separateTxRxMode) {
+            enterIrToyRxMode(conn, inEp, outEp)
+        }
     }
 
     private fun startRxLoop(family: UsbIrdaFamily) {
@@ -644,27 +957,51 @@ class UsbIrdaManager(
         val t = Thread({
             val buf = ByteArray(256)
             while (rxRunning.get()) {
-                var conn: UsbDeviceConnection? = null
-                var inEp: UsbEndpoint? = null
-                synchronized(connLock) {
-                    conn = connection
-                    inEp = epIn
+                if (txPending.get()) {
+                    // Yield immediately so hardware TX owns usbIoLock with zero delay
+                    runCatching { Thread.sleep(3L) }
+                    continue
                 }
-                val activeConn = conn ?: break
-                val activeInEp = inEp ?: break
-                val n = runCatching { activeConn.bulkTransfer(activeInEp, buf, buf.size, 80) }.getOrDefault(-1)
+                var n = -1
+                synchronized(usbIoLock) {
+                    if (txPending.get()) return@synchronized
+                    var activeConn: UsbDeviceConnection? = null
+                    var activeInEp: UsbEndpoint? = null
+                    synchronized(connLock) {
+                        activeConn = connection
+                        activeInEp = epIn
+                    }
+                    val conn = activeConn ?: return@synchronized
+                    val inEp = activeInEp ?: return@synchronized
+                    n = runCatching { conn.bulkTransfer(inEp, buf, buf.size, 30) }.getOrDefault(-1)
+                }
                 if (n > 0) {
                     if (family == UsbIrdaFamily.IRTOY) {
                         val pulses = IrdaPulseCodec.decodeIrToyTimings(buf, n)
-                        var idx = 0
-                        var lastGap = 0
-                        while (idx < pulses.size) {
-                            val mark = pulses[idx]
-                            val space = if (idx + 1 < pulses.size) pulses[idx + 1] else 0
-                            onHardwareIrEnvelopeRx(lastGap, mark)
-                            lastGap = space
-                            idx += 2
+                        if (pulses.isNotEmpty()) {
+                            var idx = 0
+                            var lastGap = 0
+                            while (idx < pulses.size) {
+                                val mark = pulses[idx]
+                                val space = if (idx + 1 < pulses.size) pulses[idx + 1] else 0
+                                onHardwareIrEnvelopeRx(lastGap, mark)
+                                lastGap = space
+                                idx += 2
+                            }
+                            // Also decode UART-IR bytes so iD / iD L / P's / M!x / ON / V3 receive physical replies!
+                            val uartBytes = IrdaPulseCodec.decodePulsesUsToUartBytes(pulses, lastActiveUartBaud)
+                            if (uartBytes.isNotEmpty()) {
+                                onHardwareIrUartRx(uartBytes)
+                            }
                         }
+                    } else if (family == UsbIrdaFamily.MCS7780) {
+                        // Strip optional 2-byte MCS7780 length header if present
+                        val payload = if (n > 2 && ((buf[0].toInt() and 0xFF) or ((buf[1].toInt() and 0xFF) shl 8)) == n) {
+                            buf.copyOfRange(2, n)
+                        } else {
+                            buf.copyOf(n)
+                        }
+                        if (payload.isNotEmpty()) onHardwareIrUartRx(payload)
                     } else {
                         onHardwareIrUartRx(buf.copyOf(n))
                     }

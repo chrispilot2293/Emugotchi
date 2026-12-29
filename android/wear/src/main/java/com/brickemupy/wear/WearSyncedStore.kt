@@ -38,6 +38,11 @@ data class WearGameItem(
             core.equals("GPCE4_DMC", ignoreCase = true) ||
             core.equals("GPCE4_PENC", ignoreCase = true) ||
             core.equals("MONSTER_ROM", ignoreCase = true)
+
+    val isParadiseTama: Boolean
+        get() = core.equals("SONIX_CM3", ignoreCase = true) ||
+            id.contains("paradise", ignoreCase = true) ||
+            displayName.contains("paradise", ignoreCase = true)
 }
 
 data class WearPreparedGame(
@@ -67,6 +72,11 @@ data class WearRemoteGameEntry(
             core.equals("GPCE4_DMC", ignoreCase = true) ||
             core.equals("GPCE4_PENC", ignoreCase = true) ||
             core.equals("MONSTER_ROM", ignoreCase = true)
+
+    val isParadiseTama: Boolean
+        get() = core.equals("SONIX_CM3", ignoreCase = true) ||
+            id.contains("paradise", ignoreCase = true) ||
+            displayName.contains("paradise", ignoreCase = true)
 }
 
 /**
@@ -148,6 +158,33 @@ class WearSyncedStore(private val context: Context) {
     var attentionAlertsEnabled: Boolean
         get() = prefs.getBoolean("attention_alerts_enabled", true)
         set(value) = prefs.edit().putBoolean("attention_alerts_enabled", value).apply()
+
+    /**
+     * Tamagotchi Paradise rotary dial mapping on Wear OS:
+     *  - "google"  : Pixel Watch / Crown — Crown Up = Zoom In, Crown Down = Zoom Out
+     *  - "samsung" : Galaxy Watch / Bezel — Bezel Left = Zoom In, Bezel Right = Zoom Out
+     */
+    var paradiseRotaryMode: String
+        get() {
+            val defaultMode = if (android.os.Build.MANUFACTURER.equals("samsung", ignoreCase = true)) {
+                "samsung"
+            } else {
+                "google"
+            }
+            return prefs.getString("paradise_rotary_mode", defaultMode) ?: defaultMode
+        }
+        set(value) = prefs.edit().putString("paradise_rotary_mode", value).apply()
+
+    fun paradiseRotaryDisplayName(mode: String = paradiseRotaryMode): String = when (mode) {
+        "samsung" -> "Samsung Bezel (←In / →Out)"
+        else -> "Google Crown (↑In / ↓Out)"
+    }
+
+    fun toggleParadiseRotaryMode(): String {
+        val next = if (paradiseRotaryMode == "samsung") "google" else "samsung"
+        paradiseRotaryMode = next
+        return next
+    }
 
     /**
      * Manual transport selection for Live Phone Mirror mode:

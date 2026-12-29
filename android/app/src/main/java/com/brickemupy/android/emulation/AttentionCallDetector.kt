@@ -22,6 +22,28 @@ class AttentionCallDetector(
         private const val ICON_HOLD_CONFIRM_MS = 1_500L
         private const val ICON_CLEAR_RESET_MS = 3_000L
         private const val COOLDOWN_MS = 60_000L
+
+        // Color Tamagotchi (maragotchi/tamaemu & tamacube wakeScreenOnAttentionCall) thresholds
+        private const val COLOR_BOOT_GRACE_MS = 12_000L
+        private const val COLOR_SLEEP_USER_QUIET_MS = 8_000L
+        private const val COLOR_AWAKE_USER_QUIET_MS = 15_000L
+        private const val COLOR_BURST_MIN_GAP_MS = 120L
+        private const val COLOR_BURST_WINDOW_MS = 3_200L
+        private const val COLOR_AWAKE_BURSTS_REQUIRED = 3
+
+        fun hasSignificantPcmEnergy(samples: ShortArray): Boolean {
+            if (samples.isEmpty()) return false
+            var sumAbs = 0L
+            val stride = (samples.size / 64).coerceAtLeast(1)
+            var count = 0
+            var i = 0
+            while (i < samples.size) {
+                sumAbs += kotlin.math.abs(samples[i].toInt())
+                count++
+                i += stride
+            }
+            return count > 0 && (sumAbs / count) >= 420L
+        }
     }
 
     @Volatile private var enabled: Boolean = false
@@ -36,17 +58,33 @@ class AttentionCallDetector(
     private var iconOffSinceMs: Long = 0L
     private var iconAlertFiredForCurrentLit: Boolean = false
 
+    // Color Tamagotchi attention call tracker (TamaEmu lcd.sleep_out && lcd.disp_on + multi-note jingle)
+    private var colorPrevDisplayAwake: Boolean = true
+    private var colorLastBurstMs: Long = 0L
+    private var colorBurstWindowStartMs: Long = 0L
+    private var colorBurstCount: Int = 0
+    private var colorWasActiveAudio: Boolean = false
+
     fun setEnabled(enabled: Boolean) {
         this.enabled = enabled
     }
 
-    fun resetForSession(scene: BrickSvgScene?, hasDedicatedAttentionIcon: Boolean = true) {
-        val now = SystemClock.uptimeMillis()
+    fun resetForSession(
+        scene: BrickSvgScene?,
+        hasDedicatedAttentionIcon: Boolean = true,
+        nowMs: Long = SystemClock.uptimeMillis()
+    ) {
+        val now = nowMs
         sessionStartMs = now
         lastUserInputMs = now
         iconLitSinceMs = 0L
         iconOffSinceMs = 0L
         iconAlertFiredForCurrentLit = false
+        colorPrevDisplayAwake = true
+        colorLastBurstMs = 0L
+        colorBurstWindowStartMs = 0L
+        colorBurstCount = 0
+        colorWasActiveAudio = false
 
         val layout = if (hasDedicatedAttentionIcon) scene?.circularLayout else null
         // Classic virtual pets (Tamagotchi / Digimon) have 3..6 top icons and 3..6 bottom icons,
@@ -75,8 +113,68 @@ class AttentionCallDetector(
         }
     }
 
-    fun onUserInput() {
-        lastUserInputMs = SystemClock.uptimeMillis()
+    fun onUserInput(nowMs: Long = SystemClock.uptimeMillis()) {
+        lastUserInputMs = nowMs
+        colorBurstCount = 0
+        colorBurstWindowStartMs = 0L
+    }
+
+    /**
+     * TamaEmu / TamaCube-derived Color Tamagotchi attention call detector:
+     *  - Path A (Display asleep or self-waking without user input): any unsolicited tone/PCM chime
+     *    while the pet's LCD is asleep (`!displayAwake`) or waking itself (`!prevAwake && displayAwake`)
+     *    signals a care/hunger/sick/alarm attention call.
+     *  - Path B (Keep-Display-Awake mode): requires >= 3 distinct unsolicited tone/PCM bursts
+     *    spaced >= 120 ms apart within a 3.2 s window while completely idle (>= 15 s since user input).
+     */
+    fun onColorActivity(
+        displayAwake: Boolean,
+        hasAudio: Boolean,
+        nowMs: Long = SystemClock.uptimeMillis()
+    ) {
+        if (!enabled) return
+        val now = nowMs
+        val prevAwake = colorPrevDisplayAwake
+        colorPrevDisplayAwake = displayAwake
+
+        if (now - sessionStartMs < COLOR_BOOT_GRACE_MS) {
+            colorWasActiveAudio = hasAudio
+            return
+        }
+
+        val isNewBurst = hasAudio && !colorWasActiveAudio
+        colorWasActiveAudio = hasAudio
+        if (!isNewBurst) return
+
+        val quietMs = now - lastUserInputMs
+        val cooldownReady = lastAlertMs == 0L || (now - lastAlertMs) >= COOLDOWN_MS
+        if (!cooldownReady) return
+
+        // Path A: TamaEmu/TamaCube sleep-wake attention call (screen off or self-waking + unsolicited chime)
+        if ((!displayAwake || !prevAwake) && quietMs >= COLOR_SLEEP_USER_QUIET_MS) {
+            lastAlertMs = now
+            colorBurstCount = 0
+            onAttentionCall("Calling for attention!")
+            return
+        }
+
+        // Path B: Active-screen (Keep Display Awake) multi-note unsolicited care-call jingle
+        if (quietMs >= COLOR_AWAKE_USER_QUIET_MS) {
+            if (colorBurstWindowStartMs == 0L || (now - colorBurstWindowStartMs) > COLOR_BURST_WINDOW_MS) {
+                colorBurstWindowStartMs = now
+                colorBurstCount = 1
+                colorLastBurstMs = now
+            } else if ((now - colorLastBurstMs) >= COLOR_BURST_MIN_GAP_MS) {
+                colorBurstCount++
+                colorLastBurstMs = now
+                if (colorBurstCount >= COLOR_AWAKE_BURSTS_REQUIRED) {
+                    lastAlertMs = now
+                    colorBurstCount = 0
+                    colorBurstWindowStartMs = 0L
+                    onAttentionCall("Calling for attention!")
+                }
+            }
+        }
     }
 
     fun onVram(vram: ByteArray) {

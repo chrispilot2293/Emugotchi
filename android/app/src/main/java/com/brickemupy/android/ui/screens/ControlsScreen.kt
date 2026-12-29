@@ -891,12 +891,26 @@ fun ControlsScreen(
                                 )
                             }
                         }
-                        OutlinedButton(
-                            onClick = { viewModel.disconnectUsbIrda() },
-                            shape = CircleShape,
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Disconnect USB IrDA")
+                            FilledTonalButton(
+                                onClick = { viewModel.sendTestUsbIrdaPulse() },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.SettingsRemote, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Test IR Pulse")
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.disconnectUsbIrda() },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Disconnect")
+                            }
                         }
                     } else if (ir.discoveredDevices.isNotEmpty()) {
                         ir.discoveredDevices.forEach { dev ->

@@ -1303,6 +1303,112 @@ class BrickEmuUnitTest {
         assertEquals("Emugotchi-Android-v3.5.6-signed.apk", latest.apkFileName)
         assertEquals("b".repeat(64), latest.expectedSha256)
     }
+
+    @Test
+    fun v360_releaseVerification() {
+        val repoRoot = java.io.File("..").let { if (java.io.File(it, "assets").isDirectory) it else java.io.File("../..") }
+        val repoAssets = java.io.File(repoRoot, "assets")
+        assertTrue("Expected repo assets dir at ${repoAssets.absolutePath}", repoAssets.isDirectory)
+
+        // 1. 100% pure-Kotlin core coverage: EVERY .brick file must map to a Kotlin classic or color core
+        val colorCores = setOf(
+            "S1C33", "GPBT03", "SONIX_CM3", "SONIX_PIX", "UNSP_SMART",
+            "T7_6502", "MONSTER_ROM", "GPCE4_DMC", "GPCE4_PENC"
+        )
+        val brickFiles = repoAssets.listFiles { f -> f.isFile && f.extension.equals("brick", ignoreCase = true) }
+            ?: emptyArray()
+        assertTrue("Expected at least 50 .brick descriptors", brickFiles.size >= 50)
+        for (brick in brickFiles) {
+            val core = org.json.JSONObject(brick.readText()).optString("core", "")
+            val covered = com.brickemupy.android.cores.classic.KotlinClassicCoreFactory.isSupportedCore(core) ||
+                core in colorCores
+            assertTrue("Uncovered non-Kotlin core '$core' in ${brick.name}", covered)
+        }
+
+        // 2. Verify every one of the 15 newly ported classic cores instantiates & steps cleanly in Kotlin
+        val newCoreNames = listOf(
+            "T7741", "T6770S", "MSM50XX", "LC5732", "D750X", "SPL02", "SPL03",
+            "SPLB20", "SPL81408", "EM73000", "GPL191X", "SPL61X", "STK55C324",
+            "M37520", "KS56CX2X", "KS57C2504", "KS57C21308"
+        )
+        val dummyRomFile = java.io.File.createTempFile("emugotchi_test_rom_", ".bin")
+        try {
+            dummyRomFile.writeBytes(ByteArray(32768) { 0 })
+            for (coreName in newCoreNames) {
+                val cfg = org.json.JSONObject().apply {
+                    put("id", "test_$coreName")
+                    put("core", coreName)
+                    put("clock", 32768L)
+                    put("mask_options", org.json.JSONObject().apply {
+                        put("rom_path", dummyRomFile.absolutePath)
+                    })
+                    put("peripherals", org.json.JSONObject())
+                }
+                val inst = com.brickemupy.android.cores.classic.KotlinClassicCoreFactory.create(cfg.toString())
+                org.junit.Assert.assertNotNull("Expected factory to instantiate $coreName", inst)
+                inst!!.stepCycles(256L)
+                val saved = inst.exportStateBytes()
+                assertTrue("Expected non-empty save state for $coreName", saved.isNotEmpty())
+                inst.importStateBytes(saved)
+                inst.getVram()
+                inst.drainAudioEvents(1.0)
+            }
+        } finally {
+            dummyRomFile.delete()
+        }
+
+        // 3. Zero Python, C, C++, H, Rust, or TOML source files remain in the repository
+        val forbiddenExts = setOf("py", "pyc", "c", "cpp", "h", "hpp", "rs", "toml")
+        val strayFiles = mutableListOf<String>()
+        repoRoot.walkTopDown()
+            .onEnter { dir ->
+                val n = dir.name
+                n != ".git" && n != "build" && n != ".gradle" && n != ".cxx"
+            }
+            .filter { it.isFile && it.extension.lowercase() in forbiddenExts }
+            .forEach { strayFiles += it.relativeTo(repoRoot).path }
+        assertEquals("Expected zero Python/C/Rust files in repo, found: $strayFiles", emptyList<String>(), strayFiles)
+
+        // 4. USB IrDA pulse codec UART <-> IR Toy round-trip + MCS7780 framing
+        val payload = byteArrayOf(0x55, 0xA3.toByte(), 0x00, 0xFF.toByte(), 0x42)
+        val pulses = com.brickemupy.android.irda.IrdaPulseCodec.encodeUartBytesToPulsesUs(payload, 9600)
+        assertTrue("Expected IR pulses for 5 UART bytes", pulses.size >= 10)
+        val irToyWire = com.brickemupy.android.irda.IrdaPulseCodec.encodeIrToyTimings(pulses)
+        val decodedPulses = com.brickemupy.android.irda.IrdaPulseCodec.decodeIrToyTimings(irToyWire)
+        val roundTrip = com.brickemupy.android.irda.IrdaPulseCodec.decodePulsesUsToUartBytes(decodedPulses, 9600)
+        assertEquals(payload.toList(), roundTrip.toList())
+
+        val mcsFrame = com.brickemupy.android.irda.IrdaPulseCodec.wrapMcsPacket(payload)
+        assertEquals(payload.size + 2, mcsFrame.size)
+        assertEquals(payload.size + 2, (mcsFrame[0].toInt() and 0xFF) or ((mcsFrame[1].toInt() and 0xFF) shl 8))
+
+        // 5. Color Tamagotchi AttentionCallDetector (TamaEmu sleep-wake & keep-awake jingle)
+        val alerts = mutableListOf<String>()
+        val detector = com.brickemupy.android.emulation.AttentionCallDetector { alerts += it }
+        detector.setEnabled(true)
+        detector.resetForSession(scene = null, hasDedicatedAttentionIcon = false, nowMs = 1_000L)
+        // Boot grace (within 12s): must stay silent
+        detector.onColorActivity(displayAwake = false, hasAudio = true, nowMs = 8_000L)
+        assertEquals(0, alerts.size)
+        // Clear audio, then sleep-wake unsolicited chime after 12s boot grace & 8s user quiet window
+        detector.onColorActivity(displayAwake = false, hasAudio = false, nowMs = 14_000L)
+        detector.onColorActivity(displayAwake = false, hasAudio = true, nowMs = 15_000L)
+        assertEquals(1, alerts.size)
+        // Active-screen Keep-Awake path: user input resets quiet timer, then 3 distinct chimes after 60s cooldown & >=15s idle
+        detector.onUserInput(nowMs = 80_000L)
+        detector.onColorActivity(displayAwake = true, hasAudio = false, nowMs = 100_000L)
+        detector.onColorActivity(displayAwake = true, hasAudio = true, nowMs = 100_100L)
+        detector.onColorActivity(displayAwake = true, hasAudio = false, nowMs = 100_200L)
+        detector.onColorActivity(displayAwake = true, hasAudio = true, nowMs = 100_400L)
+        detector.onColorActivity(displayAwake = true, hasAudio = false, nowMs = 100_500L)
+        assertEquals(1, alerts.size) // Only 2 bursts so far
+        detector.onColorActivity(displayAwake = true, hasAudio = true, nowMs = 100_700L)
+        assertEquals(2, alerts.size) // 3rd burst fires care-call alert!
+
+        // PCM energy check
+        assertFalse(com.brickemupy.android.emulation.AttentionCallDetector.hasSignificantPcmEnergy(ShortArray(64) { 0 }))
+        assertTrue(com.brickemupy.android.emulation.AttentionCallDetector.hasSignificantPcmEnergy(ShortArray(64) { 4000 }))
+    }
 }
 
 

@@ -6,25 +6,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
-    id("com.chaquo.python")
 }
 
 val repoRoot = rootProject.projectDir.parentFile
-val generatedPyDir = layout.buildDirectory.dir("brickemupy_py")
 val generatedAssetsDir = layout.buildDirectory.dir("brickemupy_assets")
-
-val syncBrickEmuPython by tasks.registering(Sync::class) {
-    into(generatedPyDir)
-    from(File(repoRoot, "cores")) {
-        into("cores")
-        exclude("**/__pycache__/**", "**/*.pyc")
-    }
-    from(File(repoRoot, "peripherals")) {
-        into("peripherals")
-        exclude("**/__pycache__/**", "**/*.pyc")
-    }
-    from(File(repoRoot, "interconnect.py"))
-}
 
 val syncBrickEmuAssets by tasks.registering(Sync::class) {
     into(generatedAssetsDir.map { it.dir("bricks") })
@@ -44,34 +29,6 @@ fun signingProp(propKey: String, envKey: String, defaultVal: String = ""): Strin
     return keystoreProps.getProperty(propKey)
         ?: System.getenv(envKey)
         ?: defaultVal
-}
-
-fun resolveBuildPython(): List<String> {
-    val override = providers.gradleProperty("chaquopyBuildPython").orNull
-        ?: System.getenv("BRICKEMU_BUILD_PYTHON")
-    if (!override.isNullOrBlank()) {
-        return override.split(" ").filter { it.isNotBlank() }
-    }
-    val isWindows = System.getProperty("os.name").lowercase().contains("win")
-    if (isWindows) {
-        val candidates = listOf(
-            File(System.getenv("LOCALAPPDATA") ?: "", "Programs/Python/Python312/python.exe"),
-            File("C:/Python312/python.exe"),
-            File("C:/Program Files/Python312/python.exe")
-        )
-        candidates.firstOrNull { it.exists() }?.let { return listOf(it.absolutePath) }
-        return listOf("py", "-3.12")
-    } else {
-        val candidates = listOf(
-            "/opt/pyenv/versions/3.12.16/bin/python3.12",
-            "/usr/bin/python3.12",
-            "/usr/local/bin/python3.12",
-            "/opt/pyenv/shims/python3.12",
-            "/opt/pyenv/shims/python3"
-        )
-        candidates.firstOrNull { File(it).exists() }?.let { return listOf(it) }
-        return listOf("python3.12")
-    }
 }
 
 val generatedWearResDir = layout.buildDirectory.dir("generated_wear_res")
@@ -98,8 +55,8 @@ val embedWearCompanionApk by tasks.registering {
         File(xmlDir, "android_wear_micro_apk.xml").writeText(
             """<?xml version="1.0" encoding="utf-8"?>
 <wearableApp package="com.brickemupy.android">
-    <versionCode>25</versionCode>
-    <versionName>3.5.6</versionName>
+    <versionCode>26</versionCode>
+    <versionName>3.6.0</versionName>
     <rawPathResId>android_wear_micro_apk</rawPathResId>
 </wearableApp>
 """
@@ -115,8 +72,8 @@ android {
         applicationId = "com.brickemupy.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 25
-        versionName = "3.5.6"
+        versionCode = 26
+        versionName = "3.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -202,29 +159,13 @@ android {
     }
 }
 
-chaquopy {
-    defaultConfig {
-        version = "3.12"
-        val pyCmd = resolveBuildPython()
-        buildPython(*pyCmd.toTypedArray())
-    }
-    sourceSets {
-        getByName("main") {
-            srcDir("src/main/python")
-            srcDir(generatedPyDir)
-        }
-    }
-}
-
 tasks.named("preBuild") {
-    dependsOn(syncBrickEmuPython, syncBrickEmuAssets, embedWearCompanionApk)
+    dependsOn(syncBrickEmuAssets, embedWearCompanionApk)
 }
 
 tasks.configureEach {
-    if (name.contains("Python", ignoreCase = true) || name.contains("Assets", ignoreCase = true)) {
-        if (name != "syncBrickEmuPython" && name != "syncBrickEmuAssets") {
-            dependsOn(syncBrickEmuPython, syncBrickEmuAssets)
-        }
+    if (name.contains("Assets", ignoreCase = true) && name != "syncBrickEmuAssets") {
+        dependsOn(syncBrickEmuAssets)
     }
     if (name.contains("Resources", ignoreCase = true) || name.contains("ResValues", ignoreCase = true)) {
         if (name != "embedWearCompanionApk") {

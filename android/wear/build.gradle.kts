@@ -6,29 +6,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
-    id("com.chaquo.python")
 }
 
 val repoRoot = rootProject.projectDir.parentFile
 val appDir = File(rootProject.projectDir, "app")
-val generatedPyDir = layout.buildDirectory.dir("wear_brickemupy_py")
 val generatedAssetsDir = layout.buildDirectory.dir("wear_brickemupy_assets")
-
-val syncWearPython by tasks.registering(Sync::class) {
-    into(generatedPyDir)
-    from(File(repoRoot, "cores")) {
-        into("cores")
-        exclude("**/__pycache__/**", "**/*.pyc")
-    }
-    from(File(repoRoot, "peripherals")) {
-        into("peripherals")
-        exclude("**/__pycache__/**", "**/*.pyc")
-    }
-    from(File(repoRoot, "interconnect.py"))
-    from(File(appDir, "src/main/python")) {
-        include("android_emulator.py", "clock_sync.py")
-    }
-}
 
 // Bundle two lightweight iconic starter games so the Wear OS app works standalone too;
 // all other ROMs + states sync seamlessly from the paired Android phone over Wearable ChannelClient.
@@ -55,33 +37,6 @@ fun signingProp(propKey: String, envKey: String, defaultVal: String = ""): Strin
         ?: defaultVal
 }
 
-fun resolveWearBuildPython(): List<String> {
-    val override = providers.gradleProperty("chaquopyWearBuildPython").orNull
-        ?: System.getenv("BRICKEMU_WEAR_BUILD_PYTHON")
-    if (!override.isNullOrBlank()) {
-        return override.split(" ").filter { it.isNotBlank() }
-    }
-    val isWindows = System.getProperty("os.name").lowercase().contains("win")
-    if (isWindows) {
-        val candidates = listOf(
-            File(System.getenv("LOCALAPPDATA") ?: "", "Programs/Python/Python310/python.exe"),
-            File("C:/Python310/python.exe"),
-            File("C:/Program Files/Python310/python.exe")
-        )
-        candidates.firstOrNull { it.exists() }?.let { return listOf(it.absolutePath) }
-        return listOf("py", "-3.10")
-    } else {
-        val candidates = listOf(
-            "/opt/pyenv/versions/3.10.22/bin/python3.10",
-            "/usr/bin/python3.10",
-            "/usr/local/bin/python3.10",
-            "/opt/pyenv/shims/python3.10"
-        )
-        candidates.firstOrNull { File(it).exists() }?.let { return listOf(it) }
-        return listOf("python3.10")
-    }
-}
-
 android {
     namespace = "com.brickemupy.wear"
     compileSdk = 36
@@ -91,13 +46,8 @@ android {
         applicationId = "com.brickemupy.android"
         minSdk = 28
         targetSdk = 34
-        versionCode = 25
-        versionName = "3.5.6"
-
-        ndk {
-            // Python 3.10 on Chaquopy 17.2.0 supports both 32-bit and 64-bit Wear OS watches!
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
-        }
+        versionCode = 26
+        versionName = "3.6.0"
     }
 
     signingConfigs {
@@ -173,28 +123,13 @@ android {
     }
 }
 
-chaquopy {
-    defaultConfig {
-        version = "3.10"
-        val pyCmd = resolveWearBuildPython()
-        buildPython(*pyCmd.toTypedArray())
-    }
-    sourceSets {
-        getByName("main") {
-            srcDir(generatedPyDir)
-        }
-    }
-}
-
 tasks.named("preBuild") {
-    dependsOn(syncWearPython, syncWearStarterAssets)
+    dependsOn(syncWearStarterAssets)
 }
 
 tasks.configureEach {
-    if (name.contains("Python", ignoreCase = true) || name.contains("Assets", ignoreCase = true)) {
-        if (name != "syncWearPython" && name != "syncWearStarterAssets") {
-            dependsOn(syncWearPython, syncWearStarterAssets)
-        }
+    if (name.contains("Assets", ignoreCase = true) && name != "syncWearStarterAssets") {
+        dependsOn(syncWearStarterAssets)
     }
 }
 

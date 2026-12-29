@@ -868,10 +868,11 @@ class AttenteTe(
             return 4L + offset
         }
 
-        fun correspond(flash: ByteArray, o: Int): Boolean {
+        fun correspond(flash: ByteArray, o: Int, tePinId: Int = 0x1A): Boolean {
             if (o < 0 || o + MOTIF.size * 2 > flash.size) return false
+            val movsExpected = 0x2000 or (tePinId and 0xFF)
             for (i in MOTIF.indices) {
-                val expected = MOTIF[i]
+                val expected = if (i == 2 || i == 9) movsExpected else MOTIF[i]
                 if (expected >= 0 && rd16(flash, o + i * 2) != expected) {
                     return false
                 }
@@ -883,14 +884,14 @@ class AttenteTe(
             return (a1.toLong() + c1) == (a2.toLong() + c2)
         }
 
-        fun chercher(flash: ByteArray): Int? {
+        fun chercher(flash: ByteArray, tePinId: Int = 0x1A): Int? {
             var found: Int? = null
             var o = 0
             val limit = flash.size - MOTIF.size * 2
             while (o <= limit) {
                 if ((flash[o].toInt() and 0xFF) == 0x80 &&
                     (flash[o + 1].toInt() and 0xFF) == 0xB5 &&
-                    correspond(flash, o)
+                    correspond(flash, o, tePinId)
                 ) {
                     if (found != null) return null
                     found = o

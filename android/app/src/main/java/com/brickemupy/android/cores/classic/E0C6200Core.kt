@@ -240,26 +240,30 @@ class E0C6200Core internal constructor(
         cycleCarry = 0.0
     }
 
-    // --- Sound (E0C6200sound) ---
+    // --- Sound (E0C6200sound — hardware-accurate OR-gated BZ + BZSHOT & non-muting ENVON=0) ---
 
     private fun soundClock() {
         if (sndOneShotCounter > 0) {
             sndOneShotCounter--
-            if (sndOneShotCounter <= 0) {
+            if (sndOneShotCounter <= 0 && !sndSoundOn) {
                 audioQueue.emitStop(SOUND_CHANNEL, totalCycles)
             }
         }
-        if (sndEnvelopeCounter > 0) {
+        if (sndEnvelopeOn && sndEnvelopeCounter > 0) {
             sndEnvelopeCounter--
             if (sndEnvelopeCounter <= 0) {
                 if (sndEnvelopeStep > 0) {
-                    audioQueue.emitTone(
-                        SOUND_CHANNEL,
-                        sndBuzzerFreq,
-                        (sndEnvelopeStep.toDouble() / 7.0) * SQUARENESS_FACTOR,
-                        totalCycles
-                    )
+                    if (sndSoundOn || sndOneShotCounter > 0) {
+                        audioQueue.emitTone(
+                            SOUND_CHANNEL,
+                            sndBuzzerFreq,
+                            (sndEnvelopeStep.toDouble() / 7.0) * SQUARENESS_FACTOR,
+                            totalCycles
+                        )
+                    }
                     sndEnvelopeStep--
+                } else if (sndSoundOn || sndOneShotCounter > 0) {
+                    audioQueue.emitStop(SOUND_CHANNEL, totalCycles)
                 }
                 sndEnvelopeCounter = sndEnvelopeCycle
             }
@@ -268,11 +272,12 @@ class E0C6200Core internal constructor(
 
     private fun soundSetFreq(value: Int) {
         sndBuzzerFreq = OSC1_CLOCK.toDouble() / BUZZER_FREQ_DIV[value and 7]
-        if (sndSoundOn) {
+        if (sndSoundOn || sndOneShotCounter > 0) {
+            val step = if (sndEnvelopeOn) sndEnvelopeStep else 7
             audioQueue.emitTone(
                 SOUND_CHANNEL,
                 sndBuzzerFreq,
-                (sndEnvelopeStep.toDouble() / 7.0) * SQUARENESS_FACTOR,
+                (step.toDouble() / 7.0) * SQUARENESS_FACTOR,
                 totalCycles
             )
         }
@@ -281,13 +286,26 @@ class E0C6200Core internal constructor(
     private fun soundSetEnvelopeOn() {
         sndEnvelopeOn = true
         sndEnvelopeStep = 7
+        if (sndSoundOn || sndOneShotCounter > 0) {
+            sndEnvelopeCounter = sndEnvelopeCycle
+        }
     }
 
     private fun soundSetEnvelopeOff() {
+        val wasOn = sndEnvelopeOn
         sndEnvelopeOn = false
         sndEnvelopeStep = 7
         sndEnvelopeCounter = 0
-        audioQueue.emitStop(SOUND_CHANNEL, totalCycles)
+        // Turning off amplitude envelope decay must NOT kill an active continuous buzzer or one-shot beep!
+        // Restore full volume if a tone is actively sounding.
+        if (wasOn && (sndSoundOn || sndOneShotCounter > 0)) {
+            audioQueue.emitTone(
+                SOUND_CHANNEL,
+                sndBuzzerFreq,
+                SQUARENESS_FACTOR,
+                totalCycles
+            )
+        }
     }
 
     private fun soundSetEnvelopeCycle(cycle: Int) {
@@ -296,16 +314,26 @@ class E0C6200Core internal constructor(
 
     private fun soundResetEnvelope() {
         sndEnvelopeStep = 7
+        if (sndEnvelopeOn && (sndSoundOn || sndOneShotCounter > 0)) {
+            sndEnvelopeCounter = sndEnvelopeCycle
+            audioQueue.emitTone(
+                SOUND_CHANNEL,
+                sndBuzzerFreq,
+                SQUARENESS_FACTOR,
+                totalCycles
+            )
+        }
     }
 
     private fun soundOneShot(duration: Int) {
         if (sndOneShotCounter == 0) {
             sndOneShotCounter = ONE_SHOT_PULSE_WIDTH_DIV[duration and 1]
             if (!sndSoundOn) {
+                val step = if (sndEnvelopeOn) sndEnvelopeStep else 7
                 audioQueue.emitTone(
                     SOUND_CHANNEL,
                     sndBuzzerFreq,
-                    (sndEnvelopeStep.toDouble() / 7.0) * SQUARENESS_FACTOR,
+                    (step.toDouble() / 7.0) * SQUARENESS_FACTOR,
                     totalCycles
                 )
             }
@@ -314,11 +342,11 @@ class E0C6200Core internal constructor(
 
     private fun soundSetBuzzerOn() {
         sndSoundOn = true
-        sndOneShotCounter = 0
+        val step = if (sndEnvelopeOn) sndEnvelopeStep else 7
         audioQueue.emitTone(
             SOUND_CHANNEL,
             sndBuzzerFreq,
-            (sndEnvelopeStep.toDouble() / 7.0) * SQUARENESS_FACTOR,
+            (step.toDouble() / 7.0) * SQUARENESS_FACTOR,
             totalCycles
         )
         if (sndEnvelopeOn) {
@@ -327,10 +355,13 @@ class E0C6200Core internal constructor(
     }
 
     private fun soundSetBuzzerOff() {
+        val wasOn = sndSoundOn
         sndSoundOn = false
         sndEnvelopeCounter = 0
-        sndOneShotCounter = 0
-        audioQueue.emitStop(SOUND_CHANNEL, totalCycles)
+        // Keep an active one-shot beep ringing if BZSHOT is still counting down!
+        if (wasOn && sndOneShotCounter == 0) {
+            audioQueue.emitStop(SOUND_CHANNEL, totalCycles)
+        }
     }
 
     // --- Ports & Peripherals ---
@@ -522,9 +553,6 @@ class E0C6200Core internal constructor(
             0xF75 -> {
                 ctrlBz2 = v and (IO_ENVRT or IO_ENVON)
                 soundSetEnvelopeCycle(if ((v and IO_ENVRT) != 0) 1 else 0)
-                if ((v and IO_BZSHOT) != 0) {
-                    soundOneShot(if ((ctrlBz1 and IO_SHOTPW) != 0) 1 else 0)
-                }
                 if ((v and IO_ENVON) != 0) {
                     soundSetEnvelopeOn()
                 } else {
@@ -532,6 +560,9 @@ class E0C6200Core internal constructor(
                 }
                 if ((v and IO_ENVRST) != 0) {
                     soundResetEnvelope()
+                }
+                if ((v and IO_BZSHOT) != 0) {
+                    soundOneShot(if ((ctrlBz1 and IO_SHOTPW) != 0) 1 else 0)
                 }
             }
             0xF76 -> {

@@ -4,30 +4,18 @@ import android.content.Context
 import android.os.SystemClock
 import com.brickemupy.android.cores.KotlinClassicCore
 import com.brickemupy.android.cores.classic.KotlinClassicCoreFactory
-import com.chaquo.python.PyObject
-import com.chaquo.python.Python
-import com.chaquo.python.android.AndroidPlatform
 import java.util.Calendar
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Emulation bridge that prefers 100% pure-Kotlin (ART) classic cores
- * (E0C6200, SPLB32, HT943, HT4BIT, HTG12N0) for native-speed execution,
- * zero GIL/JNI overhead, and live peer-to-peer linking, while preserving
- * Chaquopy Python fallback for remaining legacy brick-game cores.
+ * 100% pure-Kotlin (ART) emulation bridge for all classic segment and dot-matrix handheld
+ * cores (Tamagotchi vintage/Connection/Devilgotchi, Digimon classic, Pocket Pikachu,
+ * brick games, and 80s/90s LCD handhelds) with live peer-to-peer and USB IrDA linking.
  */
-class EmulatorBridge(private val context: Context) {
+class EmulatorBridge(@Suppress("UNUSED_PARAMETER") private val context: Context) {
 
     private val activeKotlinRunner = AtomicReference<KotlinClassicRunner?>(null)
-    private val activePythonSession = AtomicReference<PyObject?>(null)
-
-    private fun ensurePython(): Python {
-        if (!Python.isStarted()) {
-            Python.start(AndroidPlatform(context.applicationContext))
-        }
-        return Python.getInstance()
-    }
 
     fun getActiveKotlinCore(): KotlinClassicCore? = activeKotlinRunner.get()?.core
 
@@ -57,35 +45,27 @@ class EmulatorBridge(private val context: Context) {
     ): Boolean {
         stopSession()
 
-        // Priority 1: Pure Kotlin (ART) native core
-        val kotlinCore = runCatching { KotlinClassicCoreFactory.create(configJson) }.getOrNull()
-        if (kotlinCore != null) {
-            val runner = KotlinClassicRunner(
-                core = kotlinCore,
-                callbacks = callbacks,
-                autoSyncClock = autoSyncClock,
-                initialStateBytes = initialStateBytes,
-                targetFps = targetFps.coerceIn(15, 60)
-            )
-            activeKotlinRunner.set(runner)
-            runner.start()
-            return kotlinCore.isClockSyncSupported
+        val kotlinCore = try {
+            KotlinClassicCoreFactory.create(configJson)
+        } catch (e: Exception) {
+            callbacks.onError("Failed to initialize core: ${e.message ?: e::class.java.simpleName}")
+            return false
+        }
+        if (kotlinCore == null) {
+            callbacks.onError("Unsupported core or missing ROM file for selected device.")
+            return false
         }
 
-        // Fallback: Chaquopy Python core for legacy brick-game MCUs
-        val py = ensurePython()
-        val module = py.getModule("android_emulator")
-        val session = module.callAttr(
-            "create_session",
-            configJson,
-            callbacks,
-            autoSyncClock,
-            initialStateBytes,
-            targetFps
+        val runner = KotlinClassicRunner(
+            core = kotlinCore,
+            callbacks = callbacks,
+            autoSyncClock = autoSyncClock,
+            initialStateBytes = initialStateBytes,
+            targetFps = targetFps.coerceIn(15, 60)
         )
-        activePythonSession.set(session)
-        session.callAttr("start")
-        return runCatching { session.callAttr("is_clock_sync_supported").toBoolean() }.getOrDefault(false)
+        activeKotlinRunner.set(runner)
+        runner.start()
+        return kotlinCore.isClockSyncSupported
     }
 
     fun stopSession() {
@@ -93,45 +73,34 @@ class EmulatorBridge(private val context: Context) {
         if (oldKotlin != null) {
             runCatching { oldKotlin.stop() }
         }
-        val oldPy = activePythonSession.getAndSet(null)
-        if (oldPy != null) {
-            runCatching { oldPy.callAttr("stop") }
-        }
     }
 
     fun pause() {
         activeKotlinRunner.get()?.pause()
-        activePythonSession.get()?.let { runCatching { it.callAttr("pause") } }
     }
 
     fun resume() {
         activeKotlinRunner.get()?.resume()
-        activePythonSession.get()?.let { runCatching { it.callAttr("resume") } }
     }
 
     fun reset() {
         activeKotlinRunner.get()?.reset()
-        activePythonSession.get()?.let { runCatching { it.callAttr("reset") } }
     }
 
     fun setSpeed(multiplier: Float) {
         activeKotlinRunner.get()?.setSpeed(multiplier)
-        activePythonSession.get()?.let { runCatching { it.callAttr("set_speed", multiplier.toDouble()) } }
     }
 
     fun pressButton(name: String) {
         activeKotlinRunner.get()?.setButton(name, true)
-        activePythonSession.get()?.let { runCatching { it.callAttr("press_button", name) } }
     }
 
     fun releaseButton(name: String) {
         activeKotlinRunner.get()?.setButton(name, false)
-        activePythonSession.get()?.let { runCatching { it.callAttr("release_button", name) } }
     }
 
     fun setAutoSyncClock(enabled: Boolean) {
         activeKotlinRunner.get()?.setAutoSyncClock(enabled)
-        activePythonSession.get()?.let { runCatching { it.callAttr("set_auto_sync_clock", enabled) } }
     }
 
     fun syncClockToAndroidNow(force: Boolean = true) {
@@ -142,42 +111,21 @@ class EmulatorBridge(private val context: Context) {
         val minute = cal.get(Calendar.MINUTE)
         val second = cal.get(Calendar.SECOND)
 
-        val kt = activeKotlinRunner.get()
-        if (kt != null) {
-            kt.syncClockNow(month, day, hour24, minute, second, force)
-            return
-        }
-        val session = activePythonSession.get() ?: return
-        runCatching {
-            session.callAttr("sync_clock_now", month, day, hour24, minute, second, force)
-        }
+        activeKotlinRunner.get()?.syncClockNow(month, day, hour24, minute, second, force)
     }
 
     fun exportStateBytes(): ByteArray? {
-        val kt = activeKotlinRunner.get()
-        if (kt != null) {
-            return runCatching { kt.exportStateBytes() }.getOrNull()
-        }
-        val session = activePythonSession.get() ?: return null
-        return runCatching {
-            val res = session.callAttr("export_state_bytes")
-            res?.toJava(ByteArray::class.java)
-        }.getOrNull()
+        val kt = activeKotlinRunner.get() ?: return null
+        return runCatching { kt.exportStateBytes() }.getOrNull()
     }
 
     fun importStateBytes(stateBytes: ByteArray) {
-        val kt = activeKotlinRunner.get()
-        if (kt != null) {
-            runCatching { kt.importStateBytes(stateBytes) }
-            return
-        }
-        val session = activePythonSession.get() ?: return
-        runCatching { session.callAttr("import_state_bytes", stateBytes) }
+        val kt = activeKotlinRunner.get() ?: return
+        runCatching { kt.importStateBytes(stateBytes) }
     }
 
     /**
      * Runs a fast headless step for Home Screen Widgets, returning (vramBytes, newStateBytes).
-     * Uses the pure-Kotlin core directly when supported for instant, low-battery widget refreshes.
      */
     fun runHeadlessSnapshot(
         configJson: String,
@@ -185,43 +133,25 @@ class EmulatorBridge(private val context: Context) {
         pressButton: String = "",
         stepMs: Int = 180
     ): Pair<ByteArray, ByteArray>? {
-        val ktCore = runCatching { KotlinClassicCoreFactory.create(configJson) }.getOrNull()
-        if (ktCore != null) {
-            return runCatching {
-                if (stateBytes != null && stateBytes.isNotEmpty()) {
-                    ktCore.importStateBytes(stateBytes)
-                }
-                val totalCycles = ((ktCore.clockHz * stepMs.coerceIn(16, 2000)) / 1000L).coerceAtLeast(1L)
-                if (pressButton.isNotBlank()) {
-                    ktCore.setButton(pressButton, true)
-                    val holdCycles = (totalCycles * 6L) / 10L
-                    ktCore.stepCycles(holdCycles.coerceAtLeast(1L))
-                    ktCore.setButton(pressButton, false)
-                    val remCycles = (totalCycles - holdCycles).coerceAtLeast(1L)
-                    ktCore.stepCycles(remCycles)
-                } else {
-                    ktCore.stepCycles(totalCycles)
-                }
-                val vram = ktCore.getVram()
-                val nextState = ktCore.exportStateBytes()
-                vram to nextState
-            }.getOrNull()
-        }
-
+        val ktCore = runCatching { KotlinClassicCoreFactory.create(configJson) }.getOrNull() ?: return null
         return runCatching {
-            val py = ensurePython()
-            val module = py.getModule("android_emulator")
-            val tuple = module.callAttr(
-                "run_headless_snapshot",
-                configJson,
-                stateBytes,
-                pressButton,
-                stepMs
-            )
-            val list = tuple.asList()
-            val vram = list[0].toJava(ByteArray::class.java)
-            val state = list[1].toJava(ByteArray::class.java)
-            vram to state
+            if (stateBytes != null && stateBytes.isNotEmpty()) {
+                ktCore.importStateBytes(stateBytes)
+            }
+            val totalCycles = ((ktCore.clockHz * stepMs.coerceIn(16, 2000)) / 1000L).coerceAtLeast(1L)
+            if (pressButton.isNotBlank()) {
+                ktCore.setButton(pressButton, true)
+                val holdCycles = (totalCycles * 6L) / 10L
+                ktCore.stepCycles(holdCycles.coerceAtLeast(1L))
+                ktCore.setButton(pressButton, false)
+                val remCycles = (totalCycles - holdCycles).coerceAtLeast(1L)
+                ktCore.stepCycles(remCycles)
+            } else {
+                ktCore.stepCycles(totalCycles)
+            }
+            val vram = ktCore.getVram()
+            val nextState = ktCore.exportStateBytes()
+            vram to nextState
         }.getOrNull()
     }
 

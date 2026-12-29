@@ -108,10 +108,14 @@ class TamaColorSession {
     private var linkedPeerSession: TamaColorSession? = null
     @Volatile
     private var linkSlave: Boolean = false
+    @Volatile
+    private var watchLowPowerMode: Boolean = false
 
     fun isRunning(): Boolean = running.get() && activeCore.get() != null
 
     fun getActiveCore(): KotlinColorCore? = activeCore.get()
+
+    fun isDisplayAwake(): Boolean = activeCore.get()?.isDisplayAwake ?: true
 
     fun setLinkPeer(peer: TamaColorSession?) {
         val oldPeer = linkedPeerSession
@@ -184,7 +188,8 @@ class TamaColorSession {
         initialVdpBytes: ByteArray? = null,
         initialStayAwake: Boolean = false,
         onProgress: ((percent: Int, message: String) -> Unit)? = null,
-        biosPath: String? = null
+        biosPath: String? = null,
+        watchLowPowerMode: Boolean = false
     ): Boolean {
         stop()
 
@@ -224,6 +229,8 @@ class TamaColorSession {
         this.callbacks = cb
         this.autoSyncClock.set(autoSync)
         this.stayAwake.set(initialStayAwake)
+        this.watchLowPowerMode = watchLowPowerMode
+        core.setWatchLowPowerMode(watchLowPowerMode)
         this.buttonMask.set(0)
         this.paused.set(false)
         this.activeCore.set(core)
@@ -463,6 +470,7 @@ class TamaColorSession {
         val startNs = System.nanoTime()
         var nextFrameNs = startNs
         var lastFlashFlushMs = SystemClock.uptimeMillis()
+        var frameCount = 0
 
         while (running.get()) {
             if (paused.get() || linkSlave) {
@@ -561,8 +569,12 @@ class TamaColorSession {
             if (!ok) break
 
             val cb = callbacks
+            val pushUiFrame = !watchLowPowerMode || ((frameCount and 1) == 0)
+            frameCount++
             if (cb != null) {
-                cb.onFrame(pixels, panelW, panelH)
+                if (pushUiFrame) {
+                    cb.onFrame(pixels, panelW, panelH)
+                }
                 val batch = audioBatch
                 if (batch != null && batch.isNotEmpty()) {
                     cb.onAudioBatch(batch)

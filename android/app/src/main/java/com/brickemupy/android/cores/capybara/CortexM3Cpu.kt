@@ -183,7 +183,8 @@ class CortexM3Cpu {
         budget: Int,
         watch0: Int,
         watch1: Int,
-        watch2: Int
+        watch2: Int,
+        myLabTraps: Boolean = false
     ): Int {
         var executed = 0
         bus.accesPeripherique = false
@@ -210,6 +211,14 @@ class CortexM3Cpu {
             val pc = r.pc
             if (pc == 0 || (pc and 0xFFFF_FFF0.toInt()) == 0xFFFF_FFF0.toInt() ||
                 pc == watch0 || pc == watch1 || pc == watch2
+            ) {
+                break
+            }
+            if (myLabTraps && (
+                    pc == 0x1000_9110 || pc == 0x1000_914C || pc == 0x1000_9150 ||
+                        pc == 0x1000_9178 || pc == 0x1000_9194 ||
+                        pc == 0x1000_F348 || pc == 0x1000_F388 || pc == 0x1000_F3B0
+                    )
             ) {
                 break
             }

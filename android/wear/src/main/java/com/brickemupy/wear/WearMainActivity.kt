@@ -18,6 +18,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -46,10 +47,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -120,6 +124,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var viewRef: WeakReference<BrickHandheldView>? = null
+    private var colorLcdViewRef: WeakReference<WearColorLcdView>? = null
     private var currentItem: WearGameItem? = null
     @Volatile
     private var isLocalColorActive: Boolean = false
@@ -148,8 +153,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     private var ambientTick by mutableIntStateOf(0)
     private var ambientVramTick by mutableIntStateOf(0)
     private var micPermissionTick by mutableIntStateOf(0)
-    private var colorFrameTick by mutableIntStateOf(0)
-    private var colorBitmapState by mutableStateOf<android.graphics.Bitmap?>(null)
+    private var hasColorFrameState by mutableStateOf(false)
 
     private fun pressLocal(id: String) {
         if (isLocalColorActive) colorSession.pressButton(id) else bridge.pressButton(id)
@@ -367,9 +371,9 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         val decoded = runCatching {
             android.graphics.BitmapFactory.decodeByteArray(encodedBytes, 0, encodedBytes.size)
         }.getOrNull() ?: return
-        runOnUiThread {
-            colorBitmapState = decoded
-            colorFrameTick++
+        colorLcdViewRef?.get()?.updateBitmap(decoded)
+        if (!hasColorFrameState) {
+            runOnUiThread { hasColorFrameState = true }
         }
     }
 
@@ -596,6 +600,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         var liveAodRefresh by remember { mutableStateOf(store.liveAodRefresh) }
         var wfAodColorId by remember { mutableStateOf(store.watchFaceAodColorId) }
         var shellTapMode by remember { mutableStateOf(store.shellTapSensorMode) }
+        var paradiseRotaryMode by remember { mutableStateOf(store.paradiseRotaryMode) }
         var attentionAlerts by remember { mutableStateOf(store.attentionAlertsEnabled) }
         var muted by remember { mutableStateOf(store.audioMuted) }
         var showMenu by remember { mutableStateOf(false) }
@@ -638,8 +643,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 currentItem = item
                 store.activeGameId = item.id
                 WearSceneCache.invalidate(item.id)
-                colorBitmapState = null
-                colorFrameTick++
+                colorLcdViewRef?.get()?.clearFrame()
+                hasColorFrameState = false
                 aodStableVram = null
                 aodBlankSinceMs = 0L
                 attentionDetector.resetForSession(
@@ -655,8 +660,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         runCatching {
                             android.graphics.BitmapFactory.decodeByteArray(cachedBytes, 0, cachedBytes.size)
                         }.getOrNull()?.let { bmp ->
-                            colorBitmapState = bmp
-                            colorFrameTick++
+                            colorLcdViewRef?.get()?.updateBitmap(bmp)
+                            hasColorFrameState = true
                         }
                     }
                 } else {
@@ -829,6 +834,33 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             }
         }
 
+        fun triggerParadiseDialZoom(direction: Int) {
+            if (direction == 0) return
+            attentionDetector.onUserInput()
+            pulseHaptic(doublePulse = false)
+            flashGestureHud(if (direction > 0) "🔍 Zoom In" else "🔎 Zoom Out")
+            if (isLiveMirrorActive) {
+                sendRemoteCommand(if (direction > 0) "DIAL:UP" else "DIAL:DOWN")
+            } else if (isLocalColorActive) {
+                colorSession.triggerDialZoomStep(direction)
+            }
+        }
+
+        fun triggerParadiseDialLongPress() {
+            attentionDetector.onUserInput()
+            pulseHaptic(doublePulse = true)
+            flashGestureHud("🧪 Lab Dial Hold")
+            if (isLiveMirrorActive) {
+                sendRemoteCommand("DIAL:LONGPRESS")
+            } else if (isLocalColorActive) {
+                scope.launch {
+                    colorSession.pressButton("btnDialPress")
+                    delay(1_800L)
+                    colorSession.releaseButton("btnDialPress")
+                }
+            }
+        }
+
         val currentShellSensorBtn = remember(activePrepared) {
             activePrepared?.buttonIds?.let { ControlDefaults.resolveShellTapSensor(it) }
         }
@@ -929,8 +961,13 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     wfAodColorLabel = store.aodColorDisplayName(wfAodColorId),
                     shellTapLabel = store.shellTapModeDisplayName(shellTapMode),
                     hasShellTapSensor = currentShellSensorBtn != null,
+                    paradiseRotaryLabel = store.paradiseRotaryDisplayName(paradiseRotaryMode),
+                    isParadiseActive = activePrepared?.item?.isParadiseTama == true,
                     attentionAlerts = attentionAlerts,
                     muted = muted,
+                    onToggleParadiseRotaryMode = {
+                        paradiseRotaryMode = store.toggleParadiseRotaryMode()
+                    },
                     onToggleAttentionAlerts = {
                         val next = !attentionAlerts
                         attentionAlerts = next
@@ -1052,7 +1089,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                             }
                             activePrepared = null
                             currentItem = null
-                            colorBitmapState = null
+                            colorLcdViewRef?.get()?.clearFrame()
+                            hasColorFrameState = false
                             statusBanner = "Stopped ROM"
                         }
                     },
@@ -1070,7 +1108,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                             currentItem = localMatch
                                             store.activeGameId = localMatch.id
                                             WearSceneCache.invalidate(localMatch.id)
-                                            colorBitmapState = null
+                                            colorLcdViewRef?.get()?.clearFrame()
+                                            hasColorFrameState = false
                                             activePrepared = prep
                                             latestVram = null
                                             audioEngine.reset()
@@ -1096,6 +1135,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 val prepared = activePrepared
                 if (prepared != null && !loading) {
                     val isColorTama = prepared.item.isColorTama
+                    val isParadise = prepared.item.isParadiseTama
                     val (btnA, btnB, btnC) = remember(prepared.buttonIds) {
                         ControlDefaults.resolveAbcButtons(prepared.buttonIds)
                     }
@@ -1105,35 +1145,66 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     val rapidCenterTracker = remember { RapidCenterTapTracker() }
                     val useCircularFill = !isColorTama && fullScreenLcd && wfArcIcons && prepared.svgScene.circularLayout != null
 
+                    // Rotary focus requester for Tamagotchi Paradise Crown (Google) & Rotating Bezel (Samsung)
+                    val rotaryFocusRequester = remember { FocusRequester() }
+                    var rotaryAccum by remember { mutableStateOf(0f) }
+                    LaunchedEffect(isParadise, showMenu, isAmbientState) {
+                        if (isParadise && !showMenu && !isAmbientState) {
+                            runCatching { rotaryFocusRequester.requestFocus() }
+                        }
+                    }
+
+                    val rotaryModifier = if (isParadise) {
+                        Modifier
+                            .focusRequester(rotaryFocusRequester)
+                            .focusable()
+                            .onRotaryScrollEvent { ev ->
+                                // Google Pixel Watch Crown: rotate UP (vertical < 0) = Zoom In, rotate DOWN (vertical > 0) = Zoom Out
+                                // Samsung Galaxy Watch Bezel: rotate LEFT (CCW, vertical < 0) = Zoom In, rotate RIGHT (CW, vertical > 0) = Zoom Out
+                                val rawDelta = if (ev.verticalScrollPixels != 0f) {
+                                    ev.verticalScrollPixels
+                                } else {
+                                    ev.horizontalScrollPixels
+                                }
+                                if (rawDelta == 0f) return@onRotaryScrollEvent false
+                                rotaryAccum += rawDelta
+                                val threshold = if (paradiseRotaryMode == "samsung") 24f else 28f
+                                if (abs(rotaryAccum) >= threshold) {
+                                    val dir = if (rotaryAccum < 0f) +1 else -1
+                                    rotaryAccum = 0f
+                                    triggerParadiseDialZoom(dir)
+                                }
+                                true
+                            }
+                    } else {
+                        Modifier
+                    }
+
                     if (isColorTama) {
-                        val bmp = colorBitmapState
-                        val redrawTick = colorFrameTick
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black),
+                                .background(Color.Black)
+                                .then(rotaryModifier),
                             contentAlignment = Alignment.Center
                         ) {
-                            Canvas(
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                @Suppress("UNUSED_VARIABLE")
-                                val triggerRedraw = redrawTick
-                                if (bmp != null && !bmp.isRecycled) {
-                                    val side = minOf(size.width, size.height) * if (fullScreenLcd) 0.72f else 0.62f
-                                    val left = (size.width - side) * 0.5f
-                                    val top = (size.height - side) * 0.5f
-                                    drawIntoCanvas { c ->
-                                        c.nativeCanvas.drawBitmap(
-                                            bmp,
-                                            null,
-                                            RectF(left, top, left + side, top + side),
-                                            colorPixelPaint
-                                        )
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { ctx ->
+                                    WearColorLcdView(ctx).apply {
+                                        this.fullScreenLcd = fullScreenLcd
+                                        colorLcdViewRef = WeakReference(this)
                                     }
+                                },
+                                update = { view ->
+                                    view.fullScreenLcd = fullScreenLcd
+                                    colorLcdViewRef = WeakReference(view)
                                 }
+                            )
+                            DisposableEffect(Unit) {
+                                onDispose { colorLcdViewRef = null }
                             }
-                            if (bmp == null || bmp.isRecycled) {
+                            if (!hasColorFrameState) {
                                 Text(
                                     text = if (liveMirror) {
                                         "Connecting to phone…"
@@ -1192,15 +1263,15 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         }
                     }
 
-                    // Transparent Display Gesture Surface (always active in pure Arc Icon mode or when Swipe Controls are ON):
+                    // Transparent Display Gesture Surface (always active on Paradise, in Arc Icon mode, or when Swipe Controls are ON):
                     //   Swipe Right       -> A (move icon select forward)
                     //   Single Tap        -> B (select / confirm)
                     //   Fast Center Taps  -> Shell Tap Sensor (fend off Angel/Umino/Morino predators!)
                     //   Swipe Left        -> C (cancel / exit menu)
                     //   Two-Finger Tap    -> A + C (sound / combo)
                     //   2-Finger 2x Tap   -> A + B (pause / clock set)
-                    //   Long Press (550ms)-> Open Watch Quick Menu
-                    if (swipeControls || useCircularFill) {
+                    //   Long Press (550ms)-> Paradise: Dial Button Long Press (Tamagotchi Lab)! Other devices: Watch Quick Menu
+                    if (swipeControls || useCircularFill || isParadise) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1208,7 +1279,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                     top = if (useCircularFill) 0.dp else 24.dp,
                                     bottom = if (useCircularFill) 0.dp else 38.dp
                                 )
-                                .pointerInput(btnA, btnB, btnC, shellSensorBtn, shellTapMode, liveMirror, useCircularFill) {
+                                .pointerInput(btnA, btnB, btnC, shellSensorBtn, shellTapMode, liveMirror, useCircularFill, isParadise) {
                                     val swipeMinPx = 34.dp.toPx()
                                     val tapMaxMovePx = 22.dp.toPx()
                                     val doubleTwoFingerWindowMs = 320L
@@ -1229,8 +1300,12 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                             delay(longPressMs)
                                             if (maxPointers == 1 && maxMove <= tapMaxMovePx) {
                                                 longPressTriggered = true
-                                                pulseHaptic(doublePulse = true)
-                                                showMenu = true
+                                                if (isParadise) {
+                                                    triggerParadiseDialLongPress()
+                                                } else {
+                                                    pulseHaptic(doublePulse = true)
+                                                    showMenu = true
+                                                }
                                             }
                                         }
 
@@ -1462,7 +1537,6 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 }
                 val devKey = prepared.colorDeviceKey ?: "idl"
                 val savPath = prepared.colorSavePath ?: ""
-                var reusableBmp: android.graphics.Bitmap? = null
                 var lastCacheMs = 0L
                 val started = colorSession.start(
                     deviceKey = devKey,
@@ -1471,33 +1545,36 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     initialStateBytes = prepared.initialStateBytes,
                     autoSync = true,
                     initialStayAwake = store.keepColorDisplayAwake,
+                    watchLowPowerMode = true,
                     cb = object : TamaColorCallbacks {
                         override fun onFrame(pixelsArgb: IntArray, width: Int, height: Int) {
                             if (isLiveMirrorActive) return
                             val w = width.coerceAtLeast(1)
                             val h = height.coerceAtLeast(1)
-                            val bmp = reusableBmp?.takeIf { !it.isRecycled && it.width == w && it.height == h }
-                                ?: android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888).also {
-                                    reusableBmp = it
-                                }
-                            bmp.setPixels(pixelsArgb, 0, w, 0, 0, w, h)
-                            val now = SystemClock.uptimeMillis()
-                            if (now - lastCacheMs >= 1500L) {
-                                lastCacheMs = now
-                                val jpg = TamaColorSession.encodeFrameJpeg(pixelsArgb, quality = 65, width = w, height = h)
-                                WearLiveColorCache.put(prepared.item.id, jpg)
+                            colorLcdViewRef?.get()?.updatePixels(pixelsArgb, w, h)
+                            if (!hasColorFrameState) {
+                                runOnUiThread { hasColorFrameState = true }
                             }
-                            runOnUiThread {
-                                colorBitmapState = bmp
-                                colorFrameTick++
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastCacheMs >= 4000L) {
+                                lastCacheMs = now
+                                val snap = pixelsArgb.copyOf(w * h)
+                                ioScope.launch {
+                                    val jpg = TamaColorSession.encodeFrameJpeg(snap, quality = 60, width = w, height = h)
+                                    WearLiveColorCache.put(prepared.item.id, jpg)
+                                }
                             }
                         }
 
                         override fun onAudioBatch(packedEvents: ByteArray) {
-                            // Local Color Tamagotchis emit crisp 44.1 kHz PCM via onPcmAudio
+                            if (packedEvents.isNotEmpty()) {
+                                attentionDetector.onColorActivity(colorSession.isDisplayAwake(), hasAudio = true)
+                            }
                         }
 
                         override fun onPcmAudio(samples: ShortArray, sampleRate: Int) {
+                            val hasEnergy = com.brickemupy.android.emulation.AttentionCallDetector.hasSignificantPcmEnergy(samples)
+                            attentionDetector.onColorActivity(colorSession.isDisplayAwake(), hasAudio = hasEnergy)
                             if (!isLiveMirrorActive && !isAmbientState && !store.audioMuted) {
                                 audioEngine.submitPcmSamples(samples, sampleRate)
                             }
@@ -1648,8 +1725,11 @@ private fun WearQuickMenu(
     wfAodColorLabel: String,
     shellTapLabel: String,
     hasShellTapSensor: Boolean,
+    paradiseRotaryLabel: String,
+    isParadiseActive: Boolean,
     attentionAlerts: Boolean,
     muted: Boolean,
+    onToggleParadiseRotaryMode: () -> Unit,
     onToggleAttentionAlerts: () -> Unit,
     onToggleLiveMirror: () -> Unit,
     onCycleMirrorTransport: () -> Unit,
@@ -1719,6 +1799,25 @@ private fun WearQuickMenu(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+        item {
+            FilledTonalButton(onClick = onToggleParadiseRotaryMode, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Paradise Dial: $paradiseRotaryLabel",
+                    fontSize = 10.sp
+                )
+            }
+        }
+        if (isParadiseActive) {
+            item {
+                Text(
+                    text = "Crown/Bezel rotates Zoom Dial • Long-press screen = Lab Dial Hold",
+                    fontSize = 9.sp,
+                    color = Color(0xFF7CFFB2),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
         item {
             FilledTonalButton(onClick = onToggleAttentionAlerts, modifier = Modifier.fillMaxWidth()) {
@@ -1901,3 +2000,81 @@ private fun WearQuickMenu(
         }
     }
 }
+
+/**
+ * Lightweight zero-recomposition Android View for rendering Color Tamagotchi frames on Wear OS
+ * at native speed without triggering Jetpack Compose recompositions or per-frame Bitmap allocations.
+ */
+private class WearColorLcdView(context: Context) : android.view.View(context) {
+    private val bmpLock = Any()
+    private var bitmap: android.graphics.Bitmap? = null
+    private val paint = android.graphics.Paint().apply {
+        isFilterBitmap = false
+        isAntiAlias = false
+    }
+    private val dstRect = RectF()
+
+    @Volatile
+    var fullScreenLcd: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                postInvalidate()
+            }
+        }
+
+    fun updatePixels(pixelsArgb: IntArray, w: Int, h: Int) {
+        synchronized(bmpLock) {
+            val cur = bitmap
+            val bmp = if (cur != null && !cur.isRecycled && cur.width == w && cur.height == h) {
+                cur
+            } else {
+                android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888).also {
+                    bitmap = it
+                }
+            }
+            bmp.setPixels(pixelsArgb, 0, w, 0, 0, w, h)
+        }
+        postInvalidate()
+    }
+
+    fun updateBitmap(bmp: android.graphics.Bitmap) {
+        synchronized(bmpLock) {
+            bitmap = bmp
+        }
+        postInvalidate()
+    }
+
+    fun clearFrame() {
+        synchronized(bmpLock) {
+            bitmap = null
+        }
+        postInvalidate()
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        canvas.drawColor(android.graphics.Color.BLACK)
+        synchronized(bmpLock) {
+            val bmp = bitmap ?: return
+            if (bmp.isRecycled) return
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val side = minOf(w, h) * if (fullScreenLcd) 0.72f else 0.62f
+            val aspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
+            val drawW: Float
+            val drawH: Float
+            if (aspect >= 1f) {
+                drawW = side
+                drawH = side / aspect
+            } else {
+                drawH = side
+                drawW = side * aspect
+            }
+            val left = (w - drawW) * 0.5f
+            val top = (h - drawH) * 0.5f
+            dstRect.set(left, top, left + drawW, top + drawH)
+            canvas.drawBitmap(bmp, null, dstRect, paint)
+        }
+    }
+}
+

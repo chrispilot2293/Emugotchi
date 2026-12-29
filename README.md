@@ -4,9 +4,9 @@
 
 **Emugotchi** is a native Android and Wear OS handheld LCD & virtual pet emulator powered by **100% pure-Kotlin (ART)** emulation cores ported from [azya52/BrickEmuPy](https://github.com/azya52/BrickEmuPy), [maragotchi/tamaemu](https://github.com/maragotchi/tamaemu) (`S1C33`), [maragotchi/tamacube](https://github.com/maragotchi/tamacube) (`Pix`, `Tama-Go`, `Friends`), [WavieGotchi/TamaNest](https://github.com/WavieGotchi/TamaNest) (`M!x`, `4U/4U+ NFC/BUMP/Touch Card`, `Devilgotchi`, `Digimon Color`, `Digimon Pendulum Color`), [TryTheSauceBoss/tamagotchi-libretro](https://github.com/TryTheSauceBoss/tamagotchi-libretro) (`Smart` u'nSP 2.0, `ON/Meets` IR), [oreo-fox/nijiiro-egg](https://github.com/oreo-fox/nijiiro-egg) (`GPBT03` ARM926 — Tamagotchi ON / Meets / Some), [infinition/capybara](https://github.com/infinition/capybara) (`SONIX_CM3` Cortex-M3 — Tamagotchi Paradise & Paradise MyLab), and [chrispilot2293/Irdroid-USB](https://github.com/chrispilot2293/Irdroid-USB) (real USB IrDA hardware transceiver support). Built with a **Material 3 Expressive** interface (floating pill navigation, collapsible Play action FAB, tile-grid Library, and Android 17 foldable/tablet adaptive layouts), **155+ switchable vector device shells**, **Dual-Device Concurrent Emulation & Virtual Linking**, **Real Hardware USB IrDA Linking**, **Tamagotchi Pix Live Rear/Front Android Camera, Touch-Swipe & Shutter**, **Tamagotchi P's Virtual Deco Pierce (VDP)**, **4U/4U+ NFC, BUMP & Touch Card Support**, **In-App Auto-Updater**, **First-Run Setup Wizard with Smart ROM Pack Auto-Installer & Custom URL Changer**, **Portable Save Backup Export/Restore**, **real-time Home Screen Widgets** (including **Frameless SVG Controls** with live audio), an **integrated Wear OS companion app**, and a **live interactive WFF Watch Face**.
 
-> **ℹ️ Notes for v3.5.6:**
-> - Fixed Morino shell crash (`MorinoBrown.svg` / `MorinoWhite.svg`), Paradise MyLab boot + Paradise ↔ MyLab linking, Paradise emulation speed & audio clipping, and Wear OS Tamagotchi Monster standalone/mirror display.
-> - Removed incompatible `+Color ↔ iD L` link options (`+C` links with `+C`, `Hexagontchi`, and `iD`; `+C ↔ iD` cross-device handshake continues to be refined).
+> **ℹ️ Notes for v3.6.0:**
+> - **100% Pure Kotlin (ART) Milestone**: All 31 classic and color emulation cores (including all 15 remaining legacy handheld MCUs) are now ported to pure Kotlin, with Chaquopy and all Python, C, and Rust remnants completely removed for dramatically smaller APKs and faster cold starts on both Phone and Wear OS.
+> - **Fixed**: Paradise MyLab emulation speed, Santaclautch button beep & attention-call audio, live USB IrDA TX/RX transmission & test pulse, Wear OS standalone color optimization + Google Crown / Samsung Bezel rotary Paradise zoom controls, Color Tamagotchi attention-call notifications, and swipeable Left/Right Play FAB positioning.
 
 <p align="center">
   <img src="docs/screenshots/tamagotchi-umino.png" width="215" alt="Tamagotchi Umino on Emugotchi Android" />
@@ -15,23 +15,22 @@
   <img src="docs/screenshots/wearos-clock-sync.png" width="215" alt="Device Clock Sync and Wear OS Watch Companion settings" />
 </p>
 
-## What's New in v3.5.6
+## What's New in v3.6.0
 
-- **Tamagotchi Pix Camera & Touch Enhancements**:
-  - Added a **Rear / Front Camera** toggle pill right alongside Live Cam when multiple cameras are available.
-  - Added continuous **Left ↔ Right Swipe** across the three Pix capacitive touch buttons for clock screen access and petting.
-  - Added **Long-Press** on the top shutter button / Play-screen Shutter pill to reliably open the Pix Camera app.
-- **Tamagotchi Paradise, MyLab, Morino & Wear OS Fixes**:
-  - **Paradise Speed & Audio**: Enforced exact 96 MHz cycle budgets across TE-wait skips in `CapybaraColorCore` and added de-click audio envelope ramping in `CapybaraAudio` to fix fast emulation speed and audio clipping.
-  - **Paradise MyLab Boot & Linking**: Fixed `TamagotchiParadiseMyLab.brick` core routing (`SONIX_CM3`) and wired `"paradise-mylab"` in `TamaColorEngine`, enabling both MyLab booting and bidirectional **Paradise ↔ MyLab** linking.
-  - **Morino Shells Crash Fix**: Fixed malformed closing `</g>` XML in `MorinoBrown.svg` and `MorinoWhite.svg`.
-  - **Wear OS Monster Support**: Registered `MONSTER_ROM`, `GPCE4_DMC`, and `GPCE4_PENC` as color cores in `WearSyncedStore` so **Tamagotchi Monster** loads in standalone mode and displays properly on the Wear OS watch app.
-  - **Link Matrix Cleanup**: Removed `+Color ↔ iD L` from both link menus (`+C` links only with `+C`, `Hexagontchi`, and `iD`).
-- **UI Refinements & In-App Auto-Updater**:
-  - **Library & Pill Navigation**: Restored the clean v3.5.3 expandable tile-grid Library layout while keeping the Material 3 Expressive floating pill bottom nav bar (and vertical pill rail on foldables/tablets).
-  - **Collapsible Play Action FAB**: Replaced the bottom Play toolbar with a vertical-expanding circular FAB (collapsed by default) so it never overlaps the floating pill nav bar, and automatically hides overlay buttons when exiting Full-Screen LCD mode.
-  - **Cleaner Controls Tab**: Moved **Wear OS Watch Companion** to the top and collapsed **Touch & Overlay Input** and **Buttons & Keymap** by default.
-  - **Auto-Update**: Emugotchi now silently checks for signed release updates on every app launch and adds a **Check for Updates** button with SHA-256 verified in-app download & install.
+- **100% Pure Kotlin (ART) — Zero Python, C, or Rust Remnants**:
+  - Ported all 15 remaining classic handheld CPU & sound cores (`T7741`, `T6770S`, `MSM50XX`, `LC5732`, `D750X`, `SPL02`/`SPL03`, `SPLB20`, `SPL81408`, `EM73000`, `GPL191X`/`SPL61X`, `STK55C324`, `M37520`, `KS56CX2X`, `KS57C2504`, `KS57C21308`) to pure Kotlin under `cores/classic/`.
+  - Completely removed Chaquopy (`libpython*.so`) and all remaining Python, Qt, C, and Rust files from the repository and Gradle builds — drastically shrinking both the Android and Wear OS APKs and eliminating startup lag.
+- **USB IrDA Hardware Linking Fixed**:
+  - Overhauled `UsbIrdaManager` to match `chrispilot2293/Irdroid-USB`: added exclusive USB I/O arbitration (so RX polling never steals IR Toy `0x3E` handshakes), firmware `rev > 224` TX/RX mode switching (`'n'`/`'m'`), UART & IR-envelope burst coalescing with tail-flush timers, MCS7780 length-prefixed framing, M!x IR TX bridging, live re-binding on USB attach, and a **Test IR Pulse** button to visually verify IR LED transmission through a camera lens.
+- **Paradise MyLab Speed & Santaclautch Audio Fixes**:
+  - **Paradise MyLab Speed**: Enabled the fast Cortex-M3 16K instruction-cache batch loop for MyLab (yielding only at its 8 SD-card trap PCs) and parameterized TE-wait skipping for MyLab's GPIO pin 12 (`0x1C`) without affecting main Paradise speed.
+  - **Santaclautch Sound**: Fixed Epson `E0C6200` `0xF75` buzzer/envelope gating so `ENVON=0` and `R43=1` no longer silence active `BZSHOT` one-shot beeps and attention-call chimes.
+- **Wear OS Standalone Color Performance & Paradise Rotary Controls**:
+  - Added a low-power watch emulation profile (30 FPS dirty-checked rendering, zero-recomposition `WearColorLcdView`, background watch-face frame caching) for smoother standalone Color & Paradise emulation on Wear OS.
+  - Added **Tamagotchi Paradise Watch Controls**: **Google Pixel Watch Crown** (rotate up = zoom in, down = zoom out) and **Samsung Galaxy Watch Bezel** (rotate left = zoom in, right = zoom out) with manufacturer auto-detection + manual toggle, plus **Long-Press Screen** for Dial Button Long Press (Tamagotchi Lab) in both Standalone and Mirror modes.
+- **Color Attention-Call Detection & Swipeable Play FAB**:
+  - Ported Color Tamagotchi attention-call detection from `maragotchi/tamaemu` & `tamacube` (detecting sleep-wake chimes and active-screen care-call jingles) on both Android and Wear OS.
+  - Lifted the Play tab collapsible action FAB cleanly above the floating pill navigation bar and made it **swipeable to either the Left or Right edge** of the screen with a smooth spring animation.
 
 ---
 
@@ -39,7 +38,7 @@
 
 ### 1. Install on Android Phone or Tablet
 1. Download the latest signed APK:
-   - **[Emugotchi-Android-v3.5.6-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.6-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
+   - **[Emugotchi-Android-v3.6.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.6.0-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
    - Verification checksums: **[SHA256SUMS.txt](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/SHA256SUMS.txt)**
 2. Open the downloaded `.apk` file on your Android device.
 3. If prompted, allow **Install unknown apps** for your browser or file manager, then tap **Install**.
@@ -54,7 +53,7 @@ Because Emugotchi is distributed directly as an APK rather than through Google P
    - Tap **Pair new device** on your watch, enter (or auto-scan) the IP, Pairing Port, and 6-digit Pairing Code, then enter the main Wireless debugging Connection Port to push, install, and launch both the **Emugotchi** Wear OS app and **Emugotchi Live** Watch Face directly on your watch.
 3. By default, the watch launches in **Live Phone Mirror** mode, or you can switch to **Standalone Watch** mode in the watch menu to play synced Classic & Color ROMs offline from local watch storage.
 
-*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v3.5.6-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.6-signed.apk)** and **[Emugotchi-WatchFace-v3.5.6-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.6-signed.apk)** directly.)*
+*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v3.6.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.6.0-signed.apk)** and **[Emugotchi-WatchFace-v3.6.0-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.6.0-signed.apk)** directly.)*
 
 ### 3. Add a Live Home Screen Widget
 1. Long-press an empty space on your Android home screen and open **Widgets**.

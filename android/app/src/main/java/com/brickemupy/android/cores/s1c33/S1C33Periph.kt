@@ -725,9 +725,12 @@ class S1C33Periph(private val s: S1C33State) {
         if (a == 0x300E11) {
             if (mixIrEnabled()) {
                 val peer = s.linkPeer
-                if (peer != null) {
+                val extIr = externalIrBridge
+                if (peer != null || extIr != null) {
                     s.link.bytesTx++
-                    peer.receiveIrBytes(byteArrayOf(v.toByte()))
+                    val arr = byteArrayOf(v.toByte())
+                    peer?.receiveIrBytes(arr)
+                    extIr?.onEmulatedIrUartTx(arr, 115_200)
                 }
             }
             setIob(0x300E10, iob(0x300E10) and 1.inv())

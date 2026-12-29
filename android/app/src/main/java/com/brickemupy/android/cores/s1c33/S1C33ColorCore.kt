@@ -79,6 +79,17 @@ class S1C33ColorCore private constructor(
     override val panelHeight: Int = S1C33Consts.PANEL_H
     override val coreTag: String = "s1c33-${state.dev.name}"
 
+    @Volatile
+    private var watchLowPowerMode: Boolean = false
+    private var watchFrameCounter: Int = 0
+
+    override val isDisplayAwake: Boolean
+        get() = state.lcd.sleepOut && state.lcd.dispOn
+
+    override fun setWatchLowPowerMode(enabled: Boolean) {
+        watchLowPowerMode = enabled
+    }
+
     override fun reset() {
         cpu.reset()
         state.toneEvR = state.toneEvW
@@ -126,6 +137,7 @@ class S1C33ColorCore private constructor(
 
         val keepSleepClear = (state.stayAwake || (state.rtcMult > 1 && dev.wakePressLost)) && dev.hasSleepFlag
         val sleepOff = dev.sleepFlag - dev.a0ramBase
+        val baseQuantum = if (watchLowPowerMode) 512L else 256L
 
         while (state.emuSecs < targetEmuSecs && state.cycles < maxCyc && !state.stopped) {
             cpu.step()
@@ -133,7 +145,7 @@ class S1C33ColorCore private constructor(
                 state.a0ram[sleepOff] = 0
             }
             val elapsed = state.cycles - state.lastTick
-            val tickQuantum = if (state.irgTxBurst != 0 || state.irgRxHave != 0 || state.irgRxMarking != 0) 32L else 256L
+            val tickQuantum = if (state.irgTxBurst != 0 || state.irgRxHave != 0 || state.irgRxMarking != 0) 32L else baseQuantum
             if (elapsed >= tickQuantum) {
                 periph.tick(elapsed.toInt())
                 state.lastTick = state.cycles
@@ -149,7 +161,9 @@ class S1C33ColorCore private constructor(
 
     override fun finishSlicedFrame(wallRelSec: Double, outPixels: IntArray): ByteArray {
         val startCyc = sliceFrameStartCyc
-        state.lcd.render(state.stayAwake, outPixels)
+        if (!watchLowPowerMode || ((watchFrameCounter++ and 1) == 0)) {
+            state.lcd.render(state.stayAwake, outPixels)
+        }
 
         // 1. Render cycle-stamped T0 piezo events into crisp, distortion-free 44.1 kHz 16-bit PCM
         val mclk = state.activeMclkHz().coerceAtLeast(32768.0)

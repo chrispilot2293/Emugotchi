@@ -161,6 +161,12 @@ interface KotlinColorCore {
     /** Optional LCD pixel/background color hint for 4-shade monochrome cores (Tama-Go, Friends). */
     fun setLcdPalette(activeArgb: Int, bgArgb: Int) {}
 
+    /** True while the handheld's emulated LCD panel is awake (used by TamaEmu-style attention call detection). */
+    val isDisplayAwake: Boolean get() = true
+
+    /** Enables Wear OS standalone CPU/render optimizations (30 FPS frame push, coarser tick quanta). */
+    fun setWatchLowPowerMode(enabled: Boolean) {}
+
     /** Virtual peer-to-peer linking (TamaEmu IR / PN512 NFC BUMP, Friends BUMP, Smart Sound Link, Paradise UART). */
     fun setLinkPeer(peer: KotlinColorCore?) {}
     fun setExternalIrBridge(bridge: ExternalIrBridge?) {}

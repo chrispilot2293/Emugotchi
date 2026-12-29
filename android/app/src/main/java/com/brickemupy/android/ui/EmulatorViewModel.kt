@@ -151,10 +151,17 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
     )
 
-    private val usbIrdaManager = UsbIrdaManager(
+    private val usbIrdaManager: UsbIrdaManager = UsbIrdaManager(
         context = appContext,
         onStateChanged = { st ->
             _uiState.update { it.copy(usbIrdaState = st) }
+            if (st.connectedDevice != null) {
+                if (isColorSessionActive) {
+                    colorSession.setExternalIrBridge(usbIrdaManager)
+                } else {
+                    bridge.setExternalIrBridge(usbIrdaManager)
+                }
+            }
         },
         onHardwareIrUartRx = { bytes ->
             if (isColorSessionActive) {
@@ -304,6 +311,15 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                             delay(165L)
                             btns.forEach { releaseButtonFromWatch(it) }
                         }
+                    }
+                }
+                cmd == "DIAL:UP" -> triggerDialZoomStep(+1)
+                cmd == "DIAL:DOWN" -> triggerDialZoomStep(-1)
+                cmd == "DIAL:LONGPRESS" -> {
+                    viewModelScope.launch {
+                        pressButtonFromWatch("btnDialPress")
+                        delay(1_800L)
+                        releaseButtonFromWatch("btnDialPress")
                     }
                 }
                 cmd == "RESET" -> {
@@ -674,12 +690,17 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         override fun onAudioBatch(packedEvents: ByteArray) {
             // Color cores (S1C33, Nijiiro ON/Meets, Paradise) play crisp 44.1 kHz PCM locally via onPcmAudio;
             // compact event packets are kept for low-bandwidth Wear OS live mirror speaker routing.
+            if (packedEvents.isNotEmpty()) {
+                attentionDetector.onColorActivity(colorSession.isDisplayAwake(), hasAudio = true)
+            }
             if (PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
                 PhoneWearMirrorHub.broadcastAudio(appContext, packedEvents)
             }
         }
 
         override fun onPcmAudio(samples: ShortArray, sampleRate: Int) {
+            val hasEnergy = AttentionCallDetector.hasSignificantPcmEnergy(samples)
+            attentionDetector.onColorActivity(colorSession.isDisplayAwake(), hasAudio = hasEnergy)
             if (!PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
                 audioEngine.submitPcmSamples(samples, sampleRate)
             }
@@ -2186,6 +2207,15 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     fun disconnectUsbIrda() {
         usbIrdaManager.disconnect()
         _uiState.update { it.copy(statusMessage = "Disconnected USB IrDA transceiver") }
+    }
+
+    fun sendTestUsbIrdaPulse() {
+        if (!usbIrdaManager.isConnected) {
+            _uiState.update { it.copy(statusMessage = "Connect a USB IrDA transceiver first") }
+            return
+        }
+        usbIrdaManager.sendTestIrPulse()
+        _uiState.update { it.copy(statusMessage = "Sent 38 kHz test IR pulse — check IR LED through a camera") }
     }
 
     fun handleUsbDeviceAttachedIntent(device: UsbDevice?) {

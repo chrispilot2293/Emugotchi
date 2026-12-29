@@ -8,12 +8,16 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Factory for 100% pure-Kotlin (ART) classic segment/dot-matrix handheld cores:
- * E0C6200, SPLB32, HT943, HT4BIT, and HTG12N0.
+ * Factory for 100% pure-Kotlin (ART) classic segment/dot-matrix handheld cores covering
+ * every BrickEmuPy device with zero Python/Chaquopy dependencies.
  */
 object KotlinClassicCoreFactory {
     fun isSupportedCore(coreName: String): Boolean = when (coreName) {
-        "E0C6200", "SPLB32", "HT943", "HT4BIT", "HTG12N0", "TNX9_DEVIL" -> true
+        "E0C6200", "SPLB32", "HT943", "HT4BIT", "HTG12N0", "TNX9_DEVIL",
+        "T7741", "T6770S", "MSM50XX", "LC5732",
+        "D750X", "SPL02", "SPL03", "SPLB20", "SPL81408",
+        "EM73000", "GPL191X", "SPL61X", "STK55C324", "M37520",
+        "KS56CX2X", "KS57C2504", "KS57C21308" -> true
         else -> false
     }
 
@@ -54,6 +58,22 @@ object KotlinClassicCoreFactory {
             "HT943" -> createHT4Bit(HT943Core.Variant.HT943, clockHz, romBytes, maskOptions, peripherals)
             "HT4BIT" -> createHT4Bit(HT943Core.Variant.HT4BIT, clockHz, romBytes, maskOptions, peripherals)
             "HTG12N0" -> createHT4Bit(HT943Core.Variant.HTG12N0, clockHz, romBytes, maskOptions, peripherals)
+            "T7741" -> T7741Core.fromConfig(clockHz, romBytes, maskOptions, peripherals)
+            "T6770S" -> T6770SCore.fromConfig(clockHz, romBytes, maskOptions, peripherals)
+            "MSM50XX" -> MSM50XXCore.fromConfig(clockHz, romBytes, maskOptions, peripherals)
+            "LC5732" -> LC5732Core.fromConfig(clockHz, romBytes, maskOptions, peripherals)
+            "D750X" -> D750XCore.fromConfig(clockHz, romBytes, maskOptions, peripherals)
+            "SPL02" -> SPL0XCore.fromConfig(SPL0XCore.Variant.SPL02, clockHz, romBytes, maskOptions, peripherals)
+            "SPL03" -> SPL0XCore.fromConfig(SPL0XCore.Variant.SPL03, clockHz, romBytes, maskOptions, peripherals)
+            "SPLB20" -> SPLB20Core.fromConfig(clockHz, romBytes, maskOptions, peripherals)
+            "SPL81408" -> SPL81408Core.fromConfig(clockHz, romBytes, maskOptions, peripherals)
+            "EM73000" -> EM73000Core.fromConfig(clockHz, romBytes, maskOptions, peripherals)
+            "GPL191X", "SPL61X" -> GPL191XCore.fromConfig(clockHz, romBytes, maskOptions, peripherals)
+            "STK55C324" -> STK55C324Core.fromConfig(clockHz, romBytes, maskOptions, peripherals)
+            "M37520" -> M37520Core.fromConfig(clockHz, romBytes, maskOptions, peripherals)
+            "KS56CX2X" -> KS56CX2XCore.fromConfig(clockHz, romBytes, maskOptions, peripherals)
+            "KS57C2504" -> KS57C2504Core.fromConfig(clockHz, romBytes, maskOptions, peripherals)
+            "KS57C21308" -> KS57C21308Core.fromConfig(clockHz, romBytes, maskOptions, peripherals)
             else -> null
         }
     }
