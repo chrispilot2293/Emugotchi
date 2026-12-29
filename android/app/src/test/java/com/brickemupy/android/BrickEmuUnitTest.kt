@@ -929,15 +929,15 @@ class BrickEmuUnitTest {
         val st = com.brickemupy.android.cores.s1c33.S1C33State(com.brickemupy.android.cores.s1c33.S1C33Devices.FOUR_U_PLUS)
         val periph = com.brickemupy.android.cores.s1c33.S1C33Periph(st)
 
-        // Verify 0x300392 bit 4 reflects active-low PN512 IRQ pin (HIGH when idle, LOW when IRQ asserted)
-        // and does NOT artificially force bit 5 (0x20)
+        // Verify 0x300392 is untouched when idle (matching upstream tamaemu periph.c) and NEVER
+        // pulled low by R_COMIRQ (which caused 4U freeze loops during NFC transactions)
         st.ioram[0x392] = 0x00
-        assertEquals(0x10, periph.read8(0x300392))
+        assertEquals(0x00, periph.read8(0x300392))
         st.ioram[0x392] = 0x5A
         assertEquals(0x5A, periph.read8(0x300392))
         st.pn512.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_COMIEN] = 0x20.toByte() // RxIEn
-        st.pn512.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_COMIRQ] = 0x20.toByte() // RxIRq -> IRQ pin active-low!
-        assertEquals(0x4A, periph.read8(0x300392))
+        st.pn512.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_COMIRQ] = 0x20.toByte() // RxIRq must NOT override 0x300392
+        assertEquals(0x5A, periph.read8(0x300392))
         st.pn512.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_COMIRQ] = 0x00.toByte()
 
         // Verify PN512 caTick()/rfNetPoll() does NOT spam onFieldEdge while waiting for rxWait
@@ -1436,26 +1436,18 @@ class BrickEmuUnitTest {
         assertEquals(0xCC.toByte(), ftdiClean[62])
         assertEquals(0xDD.toByte(), ftdiClean[65])
 
-        // 2. 4U / 4U+ PN512 R_STATUS1 bit 4 (IRq) must NOT stay stuck high solely because peerRfOn is true
+        // 2. 4U / 4U+ PN512 R_STATUS1 bit 4 (IRq) stays clear (matching upstream tamaemu pn512.c)
         val s4u = com.brickemupy.android.cores.s1c33.S1C33State(
             com.brickemupy.android.cores.s1c33.S1C33Devices.find("4u")!!
         )
         val pn = s4u.pn512
         pn.reset()
-        pn.peerRfOn = true
         pn.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_DIVIRQ] = 0
         pn.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_COMIRQ] = 0
         pn.hostByte(0x80 or com.brickemupy.android.cores.s1c33.S1C33Pn512.R_STATUS1)
-        val status1NoIrq = pn.txq[(pn.txqW - 1) and (com.brickemupy.android.cores.s1c33.S1C33Consts.PN512_TXQ_N - 1)].toInt() and 0xFF
-        assertEquals("Bit 4 IRq must be 0 when ComIrq/DivIrq are clear even with RF field on", 0, status1NoIrq and 0x10)
-        assertEquals("Bit 2 RF field indicator should remain set when peerRfOn is true", 0x04, status1NoIrq and 0x04)
-
-        // When an enabled ComIrq bit IS set, bit 4 IRq MUST assert
-        pn.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_COMIEN] = com.brickemupy.android.cores.s1c33.S1C33Pn512.IRQ_RX.toByte()
-        pn.reg[com.brickemupy.android.cores.s1c33.S1C33Pn512.R_COMIRQ] = com.brickemupy.android.cores.s1c33.S1C33Pn512.IRQ_RX.toByte()
-        pn.hostByte(0x80 or com.brickemupy.android.cores.s1c33.S1C33Pn512.R_STATUS1)
-        val status1WithIrq = pn.txq[(pn.txqW - 1) and (com.brickemupy.android.cores.s1c33.S1C33Consts.PN512_TXQ_N - 1)].toInt() and 0xFF
-        assertEquals("Bit 4 IRq must assert when enabled IRQ_RX is pending", 0x10, status1WithIrq and 0x10)
+        val status1Clean = pn.txq[(pn.txqW - 1) and (com.brickemupy.android.cores.s1c33.S1C33Consts.PN512_TXQ_N - 1)].toInt() and 0xFF
+        assertEquals("Bit 4 IRq must never stay stuck high on R_STATUS1", 0, status1Clean and 0x10)
+        assertEquals("Bit 5 TRunning/ready must be set matching tamaemu", 0x20, status1Clean and 0x20)
 
         // 3. Cortex-M3 MyLab & Snapdragon Wear fast-mode grain constants
         assertEquals(256, com.brickemupy.android.cores.capybara.CortexM3Cpu.GRAIN_PERIPHERIQUES)
@@ -1481,7 +1473,7 @@ class BrickEmuUnitTest {
         assertEquals(3 shl 5, codec.mcs7780SpeedBits(38_400))
         assertEquals(5 shl 5, codec.mcs7780SpeedBits(115_200))
 
-        // 3. MCS7780 SIR RX strips BOF (0xC0) & EOF (0xC1); verifySirFcs + restoreMcsSirFraming recover full frame
+        // 3. MCS7780 SIR RX strips BOF (0xC0) & EOF (0xC1); verifySirFcs + restoreMcsSirFraming recover full frame + 4 XBOFs
         val lapPayload = byteArrayOf(0xFF.toByte(), 0x3F, 0x01, 0x7D, 0xC0.toByte(), 0xC1.toByte(), 0x42)
         val fullSir = codec.wrapSirFrame(lapPayload, xbofCount = 4)
         val bofIdx = fullSir.indexOf(0xC0.toByte())
@@ -1491,11 +1483,45 @@ class BrickEmuUnitTest {
 
         assertTrue("Expected valid CRC-16/X.25 FCS on stripped MCS7780 SIR body", codec.verifySirFcs(mcsStripped))
         val restored = codec.restoreMcsSirFraming(mcsStripped)
-        assertEquals(0xC0.toByte(), restored.first())
+        assertEquals(mcsStripped.size + 6, restored.size)
+        for (i in 0 until 4) assertEquals(0xFF.toByte(), restored[i])
+        assertEquals(0xC0.toByte(), restored[4])
         assertEquals(0xC1.toByte(), restored.last())
-        assertEquals(mcsStripped.size + 2, restored.size)
-        // Idempotent when BOF/EOF are already present
+        // Idempotent when 4x XBOF + BOF/EOF are already present
         assertEquals(restored.toList(), codec.restoreMcsSirFraming(restored).toList())
+    }
+
+    @Test
+    fun v363_releaseVerification() {
+        // 1. AudioEngine.WireCodec PCM8 encoding/decoding + silence suppression for Wear OS Paradise mirror audio
+        val silence = ShortArray(735) { 10 }
+        assertEquals(0, com.brickemupy.android.emulation.AudioEngine.WireCodec.encodePcm(silence, 44_100).size)
+
+        val tone = ShortArray(735) { i -> (kotlin.math.sin(2.0 * Math.PI * 880.0 * i / 44_100.0) * 18_000.0).toInt().toShort() }
+        val wire = com.brickemupy.android.emulation.AudioEngine.WireCodec.encodePcm(tone, 44_100, dstRate = 11_025)
+        assertTrue("Expected non-empty TAG_PCM8 payload", wire.size > 100)
+        assertEquals(3.toByte(), wire[0])
+        val decodedPcm = com.brickemupy.android.emulation.AudioEngine.WireCodec.decodePcm(wire)
+        assertTrue("Expected TAG_PCM8 to decode back to PCM", decodedPcm != null)
+        assertEquals(11_025, decodedPcm!!.second)
+        assertEquals(wire.size - 3, decodedPcm.first.size)
+        assertTrue("Expected decoded PCM to retain audible amplitude", decodedPcm.first.maxOf { kotlin.math.abs(it.toInt()) } > 8_000)
+
+        // 2. 4U / 4U+ PN512 rfDeliverEx MUST fire onFieldEdge unconditionally even when rxWait == 0 (wakes idle linked 4U)
+        val s4u = com.brickemupy.android.cores.s1c33.S1C33State(
+            com.brickemupy.android.cores.s1c33.S1C33Devices.find("4u")!!
+        )
+        var edgeCount = 0
+        s4u.pn512.onFieldEdge = { edgeCount++ }
+        s4u.pn512.rxWait = 0
+        s4u.pn512.rfDeliver(byteArrayOf(0x06, 0x00, 0xFF.toByte(), 0xFF.toByte(), 0x00, 0x00))
+        assertEquals("Idle linked 4U must receive field-edge wake even when rxWait == 0", 1, edgeCount)
+        assertEquals(1L, s4u.pn512.rfDropped)
+
+        // 3. Diagnostic toHex default expands to 64 bytes so full IrLAP XID/SNRM frames aren't truncated
+        val sample40 = ByteArray(40) { it.toByte() }
+        val hex = com.brickemupy.android.irda.IrdaPulseCodec.toHex(sample40)
+        assertFalse("Expected 40-byte frame not to truncate at default 64-byte preview", hex.contains("…"))
     }
 }
 

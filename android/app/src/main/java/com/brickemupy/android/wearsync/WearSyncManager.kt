@@ -347,12 +347,21 @@ object PhoneWearMirrorHub {
         }
     }
 
+    private val lastEventAudioMs = java.util.concurrent.atomic.AtomicLong(0L)
+    private val pcmLock = Any()
+    private val pcmOutBuf = java.io.ByteArrayOutputStream(2048)
+    private var pcmOutRate = 11_025
+    private var pendingPcmFlush: java.util.concurrent.ScheduledFuture<*>? = null
+    private val btPcmInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val btPcmInFlightSinceMs = java.util.concurrent.atomic.AtomicLong(0L)
+
     /**
      * Coalesces and compresses packed audio events before streaming over Direct Wi-Fi TCP and/or
      * Wearable MessageClient (Bluetooth / Cloud Sync Wi-Fi & Mobile Data).
      */
     fun broadcastAudio(context: Context, packedEvents: ByteArray) {
         if (!hasMirrorWatches() || packedEvents.isEmpty()) return
+        lastEventAudioMs.set(SystemClock.uptimeMillis())
         val appCtx = context.applicationContext
         lastAudioContext = appCtx
         val cloudOnly = networkClients.isEmpty() && mirrorNodes.isNotEmpty() && mirrorNodes.all { it in cloudOnlyNodes }
@@ -377,6 +386,78 @@ object PhoneWearMirrorHub {
         immediateChunk?.let { sendEncodedAudio(appCtx, it) }
     }
 
+    /**
+     * Streams compact 11.025 kHz 8-bit PCM audio from PCM-only color cores (Tamagotchi Paradise,
+     * ON/Meets, Pix, Smart, Tama-Go, Friends, Digimon Color) to mirrored Wear OS watches.
+     */
+    fun broadcastPcmAudio(context: Context, samples: ShortArray, sampleRate: Int) {
+        if (!hasMirrorWatches() || samples.isEmpty() || sampleRate <= 0) return
+        // Avoid duplicating audio for S1C33 cores that already stream compact event batches
+        if (SystemClock.uptimeMillis() - lastEventAudioMs.get() < 250L) return
+        val encoded = AudioEngine.WireCodec.encodePcm(samples, sampleRate, dstRate = 11_025)
+        if (encoded.size <= 3) return
+        val appCtx = context.applicationContext
+        lastAudioContext = appCtx
+        val sr = (encoded[1].toInt() and 0xFF) or ((encoded[2].toInt() and 0xFF) shl 8)
+        val cloudOnly = networkClients.isEmpty() && mirrorNodes.isNotEmpty() && mirrorNodes.all { it in cloudOnlyNodes }
+        val coalesceMs = if (cloudOnly) 85L else 42L
+        val immediateFlushBytes = if (networkClients.isNotEmpty()) 512 else 768
+
+        var immediatePacket: ByteArray? = null
+        synchronized(pcmLock) {
+            if (pcmOutBuf.size() > 0 && pcmOutRate != sr) {
+                immediatePacket = buildPcmWirePacket(pcmOutBuf.toByteArray(), pcmOutRate)
+                pcmOutBuf.reset()
+            }
+            pcmOutRate = sr
+            pcmOutBuf.write(encoded, 3, encoded.size - 3)
+            if (pcmOutBuf.size() >= immediateFlushBytes) {
+                pendingPcmFlush?.cancel(false)
+                pendingPcmFlush = null
+                val pkt = buildPcmWirePacket(pcmOutBuf.toByteArray(), pcmOutRate)
+                pcmOutBuf.reset()
+                if (immediatePacket == null) {
+                    immediatePacket = pkt
+                } else {
+                    val prev = immediatePacket!!
+                    audioScheduler.execute { sendWireAudioBytes(appCtx, prev, isPcm = true) }
+                    immediatePacket = pkt
+                }
+            } else if (pendingPcmFlush == null) {
+                pendingPcmFlush = audioScheduler.schedule(
+                    { flushPcmAudioBuffer() },
+                    coalesceMs,
+                    TimeUnit.MILLISECONDS
+                )
+            }
+        }
+        immediatePacket?.let { pkt ->
+            audioScheduler.execute { sendWireAudioBytes(appCtx, pkt, isPcm = true) }
+        }
+    }
+
+    private fun buildPcmWirePacket(pcm8Bytes: ByteArray, sampleRate: Int): ByteArray {
+        val out = ByteArray(3 + pcm8Bytes.size)
+        out[0] = 3.toByte()
+        out[1] = (sampleRate and 0xFF).toByte()
+        out[2] = ((sampleRate ushr 8) and 0xFF).toByte()
+        System.arraycopy(pcm8Bytes, 0, out, 3, pcm8Bytes.size)
+        return out
+    }
+
+    private fun flushPcmAudioBuffer() {
+        val packet: ByteArray
+        synchronized(pcmLock) {
+            pendingPcmFlush = null
+            if (pcmOutBuf.size() == 0) return
+            packet = buildPcmWirePacket(pcmOutBuf.toByteArray(), pcmOutRate)
+            pcmOutBuf.reset()
+        }
+        val ctx = lastAudioContext ?: return
+        if (!hasMirrorWatches()) return
+        sendWireAudioBytes(ctx, packet, isPcm = true)
+    }
+
     fun broadcastAudioReset(context: Context) {
         clearPendingAudio()
         if (networkClients.isNotEmpty()) {
@@ -396,6 +477,11 @@ object PhoneWearMirrorHub {
             pendingAudioFlush?.cancel(false)
             pendingAudioFlush = null
         }
+        synchronized(pcmLock) {
+            pcmOutBuf.reset()
+            pendingPcmFlush?.cancel(false)
+            pendingPcmFlush = null
+        }
     }
 
     private fun flushAudioBuffer() {
@@ -414,14 +500,38 @@ object PhoneWearMirrorHub {
     private fun sendEncodedAudio(appCtx: Context, rawBatch: ByteArray) {
         if (!hasMirrorWatches()) return
         val encoded = AudioEngine.WireCodec.encode(rawBatch)
+        sendWireAudioBytes(appCtx, encoded, isPcm = false)
+    }
+
+    private fun sendWireAudioBytes(appCtx: Context, encoded: ByteArray, isPcm: Boolean) {
+        if (!hasMirrorWatches() || encoded.isEmpty()) return
         if (networkClients.isNotEmpty()) {
             NetworkMirrorServer.broadcastAudio(encoded)
         }
         val nodes = mirrorNodes.toList()
         if (nodes.isNotEmpty()) {
-            val client = Wearable.getMessageClient(appCtx)
-            for (nodeId in nodes) {
-                client.sendMessage(nodeId, WearSyncManager.PATH_LIVE_AUDIO, encoded)
+            if (isPcm) {
+                val now = SystemClock.uptimeMillis()
+                if (btPcmInFlight.get() && now - btPcmInFlightSinceMs.get() > 600L) {
+                    btPcmInFlight.set(false)
+                }
+                if (!btPcmInFlight.compareAndSet(false, true)) return
+                btPcmInFlightSinceMs.set(now)
+                val client = Wearable.getMessageClient(appCtx)
+                val remaining = java.util.concurrent.atomic.AtomicInteger(nodes.size)
+                for (nodeId in nodes) {
+                    client.sendMessage(nodeId, WearSyncManager.PATH_LIVE_AUDIO, encoded)
+                        .addOnCompleteListener {
+                            if (remaining.decrementAndGet() <= 0) {
+                                btPcmInFlight.set(false)
+                            }
+                        }
+                }
+            } else {
+                val client = Wearable.getMessageClient(appCtx)
+                for (nodeId in nodes) {
+                    client.sendMessage(nodeId, WearSyncManager.PATH_LIVE_AUDIO, encoded)
+                }
             }
         }
     }

@@ -4,8 +4,10 @@
 
 **Emugotchi** is a native Android and Wear OS handheld LCD & virtual pet emulator powered by **100% pure-Kotlin (ART)** emulation cores ported from [azya52/BrickEmuPy](https://github.com/azya52/BrickEmuPy), [maragotchi/tamaemu](https://github.com/maragotchi/tamaemu) (`S1C33`), [maragotchi/tamacube](https://github.com/maragotchi/tamacube) (`Pix`, `Tama-Go`, `Friends`), [WavieGotchi/TamaNest](https://github.com/WavieGotchi/TamaNest) (`M!x`, `4U/4U+ NFC/BUMP/Touch Card`, `Devilgotchi`, `Digimon Color`, `Digimon Pendulum Color`), [TryTheSauceBoss/tamagotchi-libretro](https://github.com/TryTheSauceBoss/tamagotchi-libretro) (`Smart` u'nSP 2.0, `ON/Meets` IR), [oreo-fox/nijiiro-egg](https://github.com/oreo-fox/nijiiro-egg) (`GPBT03` ARM926 — Tamagotchi ON / Meets / Some), [infinition/capybara](https://github.com/infinition/capybara) (`SONIX_CM3` Cortex-M3 — Tamagotchi Paradise & Paradise MyLab), and [chrispilot2293/Irdroid-USB](https://github.com/chrispilot2293/Irdroid-USB) (real USB IrDA hardware transceiver support). Built with a **Material 3 Expressive** interface (floating pill navigation, collapsible Play action FAB, tile-grid Library, and Android 17 foldable/tablet adaptive layouts), **155+ switchable vector device shells**, **Dual-Device Concurrent Emulation & Virtual Linking**, **Real Hardware USB IrDA Linking**, **Tamagotchi Pix Live Rear/Front Android Camera, Touch-Swipe & Shutter**, **Tamagotchi P's Virtual Deco Pierce (VDP)**, **4U/4U+ NFC, BUMP & Touch Card Support**, **In-App Auto-Updater**, **First-Run Setup Wizard with Smart ROM Pack Auto-Installer & Custom URL Changer**, **Portable Save Backup Export/Restore**, **real-time Home Screen Widgets** (including **Frameless SVG Controls** with live audio), an **integrated Wear OS companion app**, and a **live interactive WFF Watch Face**.
 
-> **ℹ️ Notes for v3.6.2:**
-> - **MosChip MCS7780 USB-IrDA Driver & RX Fix**: Replaced the stubbed MCS7780 setup with the full Linux `mcs7780.c` / `Irdroid-USB` `Mcs7780Driver` register driver (correct `MCS_WRREQ = 0x0E` write opcode, `MCS_MODE_REG`/`MCS_XCVR_REG`/`MCS_MINRXPW_REG` addresses, Vishay TFDU optical transceiver handshake, `MCS_RXFAST`, `MCS_RESET` release, endpoint halt clear, live ROM-driven SIR baud switching across `S1C33` and `GPBT03`, 4096-byte Bulk-IN RX buffer, full-frame `0xC1` EOF flushing, and hardware-stripped `0xC0`/`0xC1` SIR framing restoration with CRC-16/X.25 FCS verification).
+> **ℹ️ Notes for v3.6.3:**
+> - **Hardware USB IrDA (MCS7780 / Tamagotchi iD ↔ iD) Protocol & Timing Fixes**: Eliminated spurious 38 kHz synthetic envelope bursts on MCS7780/SIR links, enabled fast UART pacing when an external USB IrDA dongle is attached, prepended 4 leading `0xFF` XBOF wake bytes with single-byte Stand-By wake pacing so frames aren't dropped while waking, flushed queued UART TX bytes before baud switching, and unblocked MCS7780 Bulk-OUT from 50 ms Bulk-IN polling.
+> - **Wear OS Paradise Audio, Crown Zoom & UI Polish**: Added compact live PCM audio streaming (`11.025 kHz` 8-bit silence-gated) so Tamagotchi Paradise (and ON/Meets/Pix/Smart/Tama-Go/Friends/Digimon Color) play audio on Wear OS in Live Mirror Mode; reversed & de-sensitized Paradise crown/bezel zoom to 1 single virtual dial click per detent; removed button-action and mirror connection-type toasts; and hid virtual bottom buttons by default when Swipe Controls are active on Color models + Paradise.
+> - **Tamagotchi 4U / 4U+ NFC Freeze & Peer Link Fix**: Aligned `S1C33Pn512` with upstream `maragotchi/tamaemu` (`pn512.c`) for unconditional field-edge wake-up when a linked 4U starts connecting and clean 212 kbps lockstep streaming, removed stuck `peerRfOn`/`R_DIVIRQ` BUMP mutations, and restricted `0x300392` + 2048-cycle ADC delay strictly to solo TamaNest BUMP.
 
 <p align="center">
   <img src="docs/screenshots/tamagotchi-umino.png" width="215" alt="Tamagotchi Umino on Emugotchi Android" />
@@ -14,13 +16,20 @@
   <img src="docs/screenshots/wearos-clock-sync.png" width="215" alt="Device Clock Sync and Wear OS Watch Companion settings" />
 </p>
 
-## What's New in v3.6.2
+## What's New in v3.6.3
 
-- **MosChip MCS7780 (9710:7780) Full Register Driver & Incoming RX Fixed**:
-  - Ported the authentic register initialization sequence from `chrispilot2293/Irdroid-USB` (`Mcs7780Driver.kt`) and Linux `drivers/net/irda/mcs7780.c`: fixed vendor control write opcode (`0x0E` instead of read opcode `0x0F`), corrected `MCS_MODE_REG (0x00)` / `MCS_XCVR_REG (0x02)` / `MCS_MINRXPW_REG (0x04)` register addresses, added USB endpoint halt clearing, the 3-step Vishay TFDU optical transceiver handshake, `MCS_TXCUR=7`, `MCS_RXFAST`, and `MCS_RESET` release with live register readback logged to the IrDA Signal Analyzer.
-  - Added live **ROM-driven UART baud tracking** (`onEmulatedIrBaudChanged`) in both `S1C33` (iD / iD L / P's) and `GPBT03` (ON / Meets / Some) so the MCS7780 and Serial IrDA dongles automatically switch to the exact SIR baud rate the emulated Tamagotchi is listening on even before transmitting.
-  - Upgraded MCS7780 RX to a **4096-byte Bulk-IN buffer**, automatic restoration of MCS7780 hardware-stripped IrDA SIR `BOF (0xC0)` / `EOF (0xC1)` delimiters with CRC-16/X.25 FCS validation, and intact full-frame TX flushing on `0xC1` EOF.
-- *(Includes all v3.6.1 improvements: Paradise MyLab speed boost, Library long-press Back Up/Restore/Clear save-state menu, IrDA Signal Analyzer & `.log` exporter, 4U/4U+ NFC freeze & bump handshake fix, `+Color ↔ iD L` linking, and Wear OS Snapdragon optimization, Crown/Bezel zoom fix, and categorized Wear library with thumbnails.)*
+- **USB IrDA MCS7780 & `S1C33` Hardware Connection Fixes**:
+  - Blocked synthetic 38 kHz `ENV` bursts on MCS7780 and UART-SIR models (`iD`, `iD L`, `P's`, `M!x`, `ON/Meets`) so `9600 bps` XID-Rsp frames are never corrupted or stalled by mid-frame `38400 bps` switches.
+  - Enabled fast UART TX/RX pacing (`irFast`) when an external USB IrDA dongle is attached to avoid double byte-by-byte timing latency, paced Stand-By light-detect wake to 1 byte per byte-time, and prepended 4 leading `0xFF` XBOF wake bytes in `restoreMcsSirFraming`.
+  - Flushed pending `uartTxBuf` bytes before MCS7780/Serial baud switches, separated MCS7780 Bulk-OUT from Bulk-IN polling (`10 ms` RX timeout + single halt-recovery retry), and expanded IrDA diagnostic hex previews from 24 to 64 bytes.
+- **Wear OS Paradise Audio, Crown Zoom & Clean UI**:
+  - Added compact silence-gated PCM wire streaming (`TAG_PCM8`) in `AudioEngine.WireCodec` & `PhoneWearMirrorHub` (wired into both `EmulatorViewModel` and `PhoneWearMirrorService`) so Tamagotchi Paradise and other PCM color cores now play live mirror audio on Wear OS.
+  - Reversed Paradise crown/bezel zoom direction to match Wear OS scroll axis (keeping settings labels unchanged) and mapped rotary detents to a single virtual dial click (`triggerDialSingleClick`) with tuned threshold + debounce.
+  - Removed the button-action HUD pill toast and mirror connection-type banners on Wear OS, and hid the bottom virtual button row by default when Swipe Controls are active on Color models + Paradise.
+- **Tamagotchi 4U / 4U+ NFC Freeze & Peer-to-Peer Link Fixes**:
+  - Matched upstream `maragotchi/tamaemu` (`pn512.c`): unconditional `onFieldEdge` peer wake-up on `rfDeliverEx` (so linked 4Us automatically detect when the main 4U begins connecting), authentic 212 kbps lockstep streaming, and clean `R_STATUS1` / `R_COMIRQ` handling without stuck `peerRfOn` / `R_DIVIRQ` flags on BUMP.
+  - Restricted `0x300392` IRQ pin override (strictly `R_DIVIRQ & R_DIVIEN & 0x03`, never `R_COMIRQ`) and TamaNest's 2048-cycle battery ADC delay strictly to solo 4U BUMP/Touch Card mode.
+- *(Includes all v3.6.2 & v3.6.1 improvements: authentic MCS7780 register driver & RX, Paradise MyLab speed boost, Library long-press save backup/restore/clear menu, IrDA Signal Analyzer & `.log` exporter, `+Color ↔ iD L` linking, and categorized Wear OS library with thumbnails.)*
 
 ---
 
@@ -28,7 +37,7 @@
 
 ### 1. Install on Android Phone or Tablet
 1. Download the latest signed APK:
-   - **[Emugotchi-Android-v3.6.2-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.6.2-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
+   - **[Emugotchi-Android-v3.6.3-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.6.3-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
    - Verification checksums: **[SHA256SUMS.txt](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/SHA256SUMS.txt)**
 2. Open the downloaded `.apk` file on your Android device.
 3. If prompted, allow **Install unknown apps** for your browser or file manager, then tap **Install**.
@@ -43,7 +52,7 @@ Because Emugotchi is distributed directly as an APK rather than through Google P
    - Tap **Pair new device** on your watch, enter (or auto-scan) the IP, Pairing Port, and 6-digit Pairing Code, then enter the main Wireless debugging Connection Port to push, install, and launch both the **Emugotchi** Wear OS app and **Emugotchi Live** Watch Face directly on your watch.
 3. By default, the watch launches in **Live Phone Mirror** mode, or you can switch to **Standalone Watch** mode in the watch menu to play synced Classic & Color ROMs offline from local watch storage.
 
-*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v3.6.2-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.6.2-signed.apk)** and **[Emugotchi-WatchFace-v3.6.2-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.6.2-signed.apk)** directly.)*
+*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v3.6.3-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.6.3-signed.apk)** and **[Emugotchi-WatchFace-v3.6.3-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.6.3-signed.apk)** directly.)*
 
 ### 3. Add a Live Home Screen Widget
 1. Long-press an empty space on your Android home screen and open **Widgets**.

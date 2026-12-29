@@ -207,6 +207,18 @@ class TamaColorSession {
         }
     }
 
+    /**
+     * Triggers a single virtual Paradise rotary dial click (1 tick) for fine-grained Wear OS
+     * crown/bezel rotation so one detent never jumps an entire zoom level.
+     */
+    fun triggerDialSingleClick(direction: Int) {
+        if (direction == 0) return
+        val delta = if (direction > 0) +1 else -1
+        synchronized(coreLock) {
+            activeCore.get()?.setDialEvent(delta, false)
+        }
+    }
+
     fun start(
         deviceKey: String,
         romPath: String,

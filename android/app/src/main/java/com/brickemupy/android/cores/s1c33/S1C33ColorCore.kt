@@ -301,19 +301,14 @@ class S1C33ColorCore private constructor(
         if (state.dev.nfcPn512) {
             val peer = state.linkPeer
             if (peer != null) {
-                // Linked 4U <-> 4U+ BUMP: pulse mutual RF field wake cleanly without freezing R_STATUS1
+                // Linked 4U <-> 4U+ BUMP: pulse clean external NFC field-edge wake on both units
                 if (on) {
-                    state.pn512.pulsePeerBumpWake()
+                    periph.nfcFieldEdge()
                     peer.receiveNfcPayload(byteArrayOf(0xFF.toByte(), 0x42, 0x55, 0x4D, 0x50))
-                } else {
-                    state.pn512.onPeerFieldChanged(false)
-                    peer.receiveNfcPayload(byteArrayOf(0xFE.toByte(), 0))
                 }
             } else if (on && !state.tn4u.cardArmed && !state.tn4u.peerArmed && state.nfcVPeer == null) {
-                // Trigger TamaNest native 4U/4U+ BUMP (passive RF-ON/RF-OFF field sequence in home room)
-                // AND arm Touch Spot probe if currently on Touch Spot screen
+                // Trigger TamaNest native 4U/4U+ BUMP cleanly without colliding with Touch Spot probe
                 state.tn4u.requestBump()
-                state.pn512.probeSet(true)
             } else {
                 state.pn512.probeSet(on)
             }
@@ -330,16 +325,15 @@ class S1C33ColorCore private constructor(
         state.linkPeer = peer
         if (peer == null) {
             state.link.reset()
-            state.pn512.peerRfOn = false
         } else if (state.dev.nfcPn512) {
-            // Do NOT force peerRfOn=true on idle link attach; real PN512 TxControl drives peerRfOn!
-            state.pn512.peerRfOn = false
+            state.tn4u.reset()
             state.link.reset()
         }
     }
 
     override fun setExternalIrBridge(bridge: com.brickemupy.android.cores.ExternalIrBridge?) {
         periph.externalIrBridge = bridge
+        state.irFast = (bridge != null && !state.dev.irGpio && !state.dev.nfcPn512)
     }
 
     override fun receiveIrBytes(data: ByteArray) {
@@ -356,7 +350,8 @@ class S1C33ColorCore private constructor(
         if (data.contentEquals(S1C33Tn4u.CMD_BUMP)) {
             val peer = state.linkPeer
             if (peer != null) {
-                state.pn512.pulsePeerBumpWake()
+                // Linked dual-4U BUMP: pulse external NFC field-edge IRQ on both units without touching R_DIVIRQ
+                periph.nfcFieldEdge()
                 peer.receiveNfcPayload(byteArrayOf(0xFF.toByte(), 0x42, 0x55, 0x4D, 0x50))
             } else {
                 state.tn4u.requestBump()
@@ -379,14 +374,9 @@ class S1C33ColorCore private constructor(
             state.pn512.probeSet(false)
             return
         }
-        // Peer PN512 RF carrier state notification (0xFE + 0/1)
-        if (data.size == 2 && data[0] == 0xFE.toByte()) {
-            state.pn512.onPeerFieldChanged(data[1].toInt() != 0)
-            return
-        }
-        // Virtual BUMP field-wake signal from linked peer 4U / 4U+
+        // Virtual BUMP field-edge wake signal from linked peer 4U / 4U+
         if (data.size == 5 && data[0] == 0xFF.toByte() && data[1] == 0x42.toByte() && data[2] == 0x55.toByte()) {
-            state.pn512.pulsePeerBumpWake()
+            periph.nfcFieldEdge()
             return
         }
         // TamaNest TC01 Touch Card binary -> stage ISO 14443-4 / APDU card target
@@ -411,14 +401,9 @@ class S1C33ColorCore private constructor(
             return
         }
         // Live peer-to-peer NFC RF frame from another S1C33ColorCore:
-        // Deliver immediately when PN512 is actively listening; otherwise queue cleanly for the
-        // peer's next lockstep slice without firing a spurious RF-ON edge mid-transaction.
-        val pn = state.pn512
-        if (pn.rxWait != 0 && pn.fifoN == 0 && pn.airR >= pn.airN) {
-            pn.rfDeliver(data, data.size)
-        } else {
-            state.link.enqueueNfcFrame(data, addCrc = true)
-        }
+        // Match upstream tamaemu/src/pn512.c: deliver directly via rfDeliver so onFieldEdge ALWAYS
+        // wakes an idle linked 4U automatically and active RX streams cleanly at 212 kbps in lockstep!
+        state.pn512.rfDeliver(data, data.size)
     }
 
     private fun isTamagoHeader(data: ByteArray): Boolean {

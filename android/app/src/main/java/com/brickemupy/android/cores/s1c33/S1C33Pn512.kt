@@ -280,19 +280,7 @@ class S1C33Pn512(private val s: S1C33State) {
         }
     }
 
-    /** External RF field detected from a linked 4U / 4U+ peer's PN512 TxControl carrier. */
-    var peerRfOn: Boolean = false
-
-    /** Asserts the S1C33 external NFC IRQ pin strictly when a masked PN512 ComIrq or DivIrq is active. */
-    private fun updateIrqPin() {
-        val irqAct = ((reg[R_DIVIRQ].toInt() and reg[R_DIVIEN].toInt() and 0x7F) != 0) ||
-            ((reg[R_COMIRQ].toInt() and reg[R_COMIEN].toInt() and 0x7F) != 0)
-        if (irqAct) {
-            onFieldEdge?.invoke()
-        }
-    }
-
-    /** Raises a PN512 passive RF-field edge interrupt (edge = 2 RF-ON, 1 RF-OFF) per TamaNest tn4u. */
+    /** Raises a PN512 passive RF-field edge interrupt (edge = 2 RF-ON, 1 RF-OFF) per TamaNest solo tn4u. */
     fun fieldIrq(edge: Int) {
         reg[R_DIVIRQ] = ((reg[R_DIVIRQ].toInt() and 0xFF) or edge).toByte()
         if ((reg[R_DIVIEN].toInt() and edge) != 0) {
@@ -300,31 +288,9 @@ class S1C33Pn512(private val s: S1C33State) {
         }
     }
 
-    /** Called when a linked 4U/4U+ peer turns its PN512 RF carrier ON or OFF. */
-    fun onPeerFieldChanged(on: Boolean) {
-        val changed = (peerRfOn != on)
-        peerRfOn = on
-        if (!changed) return
-        val edge = if (on) 0x02 else 0x01
-        reg[R_DIVIRQ] = ((reg[R_DIVIRQ].toInt() and 0xFF) or edge).toByte()
-        if ((reg[R_DIVIEN].toInt() and edge) != 0) {
-            onFieldEdge?.invoke()
-        }
-    }
-
-    /** Brief virtual BUMP wake pulse when user taps BUMP while two 4U/4U+ units are linked. */
-    fun pulsePeerBumpWake() {
-        peerRfOn = true
-        reg[R_DIVIRQ] = ((reg[R_DIVIRQ].toInt() and 0xFF) or 0x02).toByte()
-        if ((reg[R_DIVIEN].toInt() and 0x02) != 0) {
-            onFieldEdge?.invoke()
-        }
-    }
-
     private fun rfNetPoll() {
         if (s.nfcVPeer != null) return
         if (!s.link.hasNfcFrame()) return
-        // Allow up to 400 ms across lockstepped dual-4U frames so live NFC-DEP/FeliCa handshakes never expire mid-frame
         s.link.dropExpiredNfcFrames(maxAgeMs = 400L)
         if (!s.link.hasNfcFrame()) return
         if (rxWait == 0 || fifoN != 0 || airR < airN) return
@@ -342,7 +308,6 @@ class S1C33Pn512(private val s: S1C33State) {
         fifoN = 0
         rfOut(frame, len)
         reg[R_COMIRQ] = ((reg[R_COMIRQ].toInt() and 0xFF) or IRQ_TX).toByte()
-        updateIrqPin()
     }
 
     fun rfDeliver(frame: ByteArray, len: Int = frame.size) {
@@ -351,6 +316,9 @@ class S1C33Pn512(private val s: S1C33State) {
 
     fun rfDeliverEx(frame: ByteArray, len: Int, addCrc: Boolean) {
         if (prng == 0) powerOn()
+        // Per upstream tamaemu/src/pn512.c: RF activity toggles the S1C33 NFC IRQ pin even when
+        // the receiver drops the frame (rxWait == 0), automatically waking an idle linked 4U!
+        onFieldEdge?.invoke()
         if (rxWait == 0 || fifoN != 0 || airR < airN || len > S1C33Consts.PN512_AIR_N) {
             rfDropped++
             return
@@ -370,25 +338,13 @@ class S1C33Pn512(private val s: S1C33State) {
             val mhz = s.activeMclkHz()
             pendAt = s.cycles + (mhz * 1e-6 * 3000.0).toLong()
         }
-        if (s.irFast || s.linkPeer != null) {
-            // Deliver complete peer RF frame into FIFO immediately so lockstepped dual-4U never times out mid-byte
+        if (s.irFast) {
             while (airR < airN) fifoPush(air[airR++].toInt() and 0xFF)
         }
         if (airR >= airN) {
-            completeRxIrq()
+            reg[R_COMIRQ] = ((reg[R_COMIRQ].toInt() and 0xFF) or IRQ_RX).toByte()
+            rxDoneAt = s.cycles
         }
-    }
-
-    private fun completeRxIrq() {
-        val curCmd = reg[R_COMMAND].toInt() and 0x0F
-        var irq = IRQ_RX
-        if (curCmd == CMD_RECEIVE || curCmd == CMD_AUTOCOLL) {
-            irq = irq or IRQ_IDLE
-            reg[R_COMMAND] = ((reg[R_COMMAND].toInt() and 0x30) or CMD_IDLE).toByte()
-        }
-        reg[R_COMIRQ] = ((reg[R_COMIRQ].toInt() and 0xFF) or irq).toByte()
-        rxDoneAt = s.cycles
-        updateIrqPin()
     }
 
     // ---- Command & Register Interface ----
@@ -452,7 +408,6 @@ class S1C33Pn512(private val s: S1C33State) {
             CMD_MFAUTHENT -> {}
             CMD_SOFTRESET -> {
                 reset()
-                peerRfOn = false
                 s.tn4u.resetRadioLink()
                 s.tn4u.resetPeerLink()
                 return
@@ -492,21 +447,12 @@ class S1C33Pn512(private val s: S1C33State) {
                 }
                 reg[a] = (v and 0x1F).toByte()
             }
-            R_TXCONTROL -> {
-                val prevOn = ((reg[a].toInt() and 0x03) != 0)
-                reg[a] = v.toByte()
-                val nowOn = ((v and 0x03) != 0)
-                if (prevOn != nowOn) {
-                    s.linkPeer?.receiveNfcPayload(byteArrayOf(0xFE.toByte(), if (nowOn) 1 else 0))
-                }
-            }
             R_BITFRAME -> {
                 reg[a] = (v and 0x7F).toByte()
                 if ((v and 0x80) != 0 && (reg[R_COMMAND].toInt() and 0x0F) == CMD_TRANSCEIVE) {
                     if (((reg[R_TXCONTROL].toInt() and 0xFF) and 0x03) != 0) {
-                        // Arm rxWait BEFORE rfSend() so synchronous peer replies are never dropped!
-                        rxWait = 1
                         rfSend()
+                        rxWait = 1
                         rfNetPoll()
                     } else {
                         val mhz = s.activeMclkHz()
@@ -535,12 +481,9 @@ class S1C33Pn512(private val s: S1C33State) {
             R_FIFOLEVEL -> fifoN and 0xFF
             R_STATUS1 -> {
                 val crcZero = ((reg[R_CRCMSB].toInt() and 0xFF) == 0 && (reg[R_CRCLSB].toInt() and 0xFF) == 0)
-                val rfField = s.tn4u.fieldOn || peerRfOn
-                val irqAct = ((reg[R_DIVIRQ].toInt() and reg[R_DIVIEN].toInt() and 0x7F) != 0) ||
-                    ((reg[R_COMIRQ].toInt() and reg[R_COMIEN].toInt() and 0x7F) != 0)
-                // NXP PN512 Status1Reg: bit 4 (0x10) is strictly IRq (masked ComIrq/DivIrq);
-                // OR'ing rfField into bit 4 caused infinite ISR freeze loops whenever RF carrier stayed on!
-                0x20 or (if (crcZero) 0x40 else 0) or (if (rfField) 0x04 else 0) or (if (irqAct) 0x10 else 0) or (if (s.tn4u.fieldOn) 0x80 else 0)
+                val tnField = (s.linkPeer == null && s.tn4u.fieldOn)
+                // Match upstream tamaemu (0x20 | crcZero) for dual-4U peer link; add TamaNest field bits only in solo BUMP
+                0x20 or (if (crcZero) 0x40 else 0) or (if (tnField) 0x84 else 0)
             }
             R_STATUS2 -> {
                 if (s.tn4u.cardArmed && s.tn4u.cardPps && fifoN > 0) {
@@ -604,7 +547,8 @@ class S1C33Pn512(private val s: S1C33State) {
                 airAt += byteCyc
             }
             if (airR >= airN) {
-                completeRxIrq()
+                reg[R_COMIRQ] = ((reg[R_COMIRQ].toInt() and 0xFF) or IRQ_RX).toByte()
+                rxDoneAt = s.cycles
             }
         }
         if (pendN == 0 || s.cycles < pendAt) return

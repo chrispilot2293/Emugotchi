@@ -349,6 +349,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
     @Volatile private var isMenuShowing: Boolean = false
     @Volatile private var rotaryZoomCallback: ((Int) -> Unit)? = null
     private var activityRotaryAccum: Float = 0f
+    private var lastRotaryStepMs: Long = 0L
 
     // Single-slot conflating off-thread JPEG decoder so incoming mirror frames never block the UI/Binder thread
     private val pendingMirrorColorBytes = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
@@ -364,13 +365,19 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         ) {
             val delta = event.getAxisValue(MotionEvent.AXIS_SCROLL)
             if (delta != 0f) {
-                activityRotaryAccum += delta
-                val threshold = if (::store.isInitialized && store.paradiseRotaryMode == "samsung") 0.30f else 0.35f
-                if (abs(activityRotaryAccum) >= threshold) {
-                    // Android Wear OS AXIS_SCROLL: +1 = Pixel Crown UP / Samsung Bezel CCW (Left) -> Zoom In (+1)
-                    // -1 = Pixel Crown DOWN / Samsung Bezel CW (Right) -> Zoom Out (-1)
-                    val dir = if (activityRotaryAccum > 0f) +1 else -1
+                val nowMs = SystemClock.uptimeMillis()
+                // Reset accumulator if user reversed rotation direction or paused between twists
+                if ((activityRotaryAccum > 0f && delta < 0f) || (activityRotaryAccum < 0f && delta > 0f) || (nowMs - lastRotaryStepMs > 450L)) {
                     activityRotaryAccum = 0f
+                }
+                activityRotaryAccum += delta
+                val threshold = if (::store.isInitialized && store.paradiseRotaryMode == "samsung") 0.75f else 0.85f
+                if (abs(activityRotaryAccum) >= threshold && (nowMs - lastRotaryStepMs) >= 120L) {
+                    // On Wear OS, upward crown rotation reports negative AXIS_SCROLL (scroll down = positive);
+                    // reverse sign so Crown Up / Bezel Left zooms IN (+1) and Crown Down / Bezel Right zooms OUT (-1).
+                    val dir = if (activityRotaryAccum < 0f) +1 else -1
+                    activityRotaryAccum = 0f
+                    lastRotaryStepMs = nowMs
                     rotaryZoomCallback?.invoke(dir)
                 }
                 return true
@@ -453,6 +460,11 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
     private fun handleIncomingLiveAudio(data: ByteArray) {
         if (!isLiveMirrorActive || isAmbientState || store.audioMuted || data.isEmpty()) return
+        val pcmPair = AudioEngine.WireCodec.decodePcm(data)
+        if (pcmPair != null) {
+            audioEngine.submitPcmSamples(pcmPair.first, pcmPair.second)
+            return
+        }
         val decoded = AudioEngine.WireCodec.decode(data)
         if (decoded.isNotEmpty()) {
             audioEngine.submitBatch(decoded)
@@ -657,18 +669,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         var muted by remember { mutableStateOf(store.audioMuted) }
         var showMenu by remember { mutableStateOf(false) }
         var statusBanner by remember { mutableStateOf<String?>(null) }
-        var gestureHud by remember { mutableStateOf<String?>(null) }
-        var gestureHudJob by remember { mutableStateOf<Job?>(null) }
         var loading by remember { mutableStateOf(true) }
-
-        fun flashGestureHud(label: String) {
-            gestureHudJob?.cancel()
-            gestureHud = label
-            gestureHudJob = scope.launch {
-                delay(480L)
-                gestureHud = null
-            }
-        }
 
         fun loadWearGame(item: WearGameItem, useLiveMirror: Boolean) {
             scope.launch {
@@ -735,24 +736,20 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     }
                     isLiveMirrorActive = true
                     val ok = startPhoneMirrorSession()
-                    if (ok) {
-                        when (transportModeState) {
-                            WatchTransportMode.WIFI_DIRECT -> statusBanner = "Connected via Wi-Fi Direct"
-                            WatchTransportMode.CLOUD_SYNC -> statusBanner = "Connected via Wi-Fi / Mobile Cloud"
-                            else -> {}
+                    if (!ok) {
+                        if (!item.isColorTama || prepared.hasLocalRom) {
+                            // Phone unreachable -> fall back seamlessly to Standalone Local Watch Mode!
+                            isLiveMirrorActive = false
+                            liveMirror = false
+                            store.liveMirrorMode = false
+                            statusBanner = "Phone offline — Standalone (no state sync)"
+                            startLocalEmulation(prepared) { msg -> statusBanner = msg }
+                        } else {
+                            isLiveMirrorActive = false
+                            liveMirror = false
+                            store.liveMirrorMode = false
+                            statusBanner = "Sync ${item.displayName} from Phone once to play standalone"
                         }
-                    } else if (!item.isColorTama || prepared.hasLocalRom) {
-                        // Phone unreachable -> fall back seamlessly to Standalone Local Watch Mode!
-                        isLiveMirrorActive = false
-                        liveMirror = false
-                        store.liveMirrorMode = false
-                        statusBanner = "Phone offline — Standalone (no state sync)"
-                        startLocalEmulation(prepared) { msg -> statusBanner = msg }
-                    } else {
-                        isLiveMirrorActive = false
-                        liveMirror = false
-                        store.liveMirrorMode = false
-                        statusBanner = "Sync ${item.displayName} from Phone once to play standalone"
                     }
                 } else {
                     // Standalone local mode: state syncing with phone is completely disabled!
@@ -807,7 +804,6 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 }
                 val target = list.firstOrNull { it.id == syncedId }
                 if (target != null && (currentItem?.id != target.id || !isLiveMirrorActive)) {
-                    statusBanner = "Live Mirror: ${target.displayName}"
                     loadWearGame(target, useLiveMirror = true)
                 }
             }
@@ -840,11 +836,10 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             }
         }
 
-        fun pulseActiveButton(id: String?, hudLabel: String) {
+        fun pulseActiveButton(id: String?, @Suppress("UNUSED_PARAMETER") hudLabel: String) {
             if (id == null) return
             attentionDetector.onUserInput()
             pulseHaptic(doublePulse = false)
-            flashGestureHud(hudLabel)
             if (isLiveMirrorActive) {
                 sendRemoteCommand("PULSE:$id")
             } else {
@@ -856,11 +851,10 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             }
         }
 
-        fun comboActiveButtons(id1: String?, id2: String?, hudLabel: String) {
+        fun comboActiveButtons(id1: String?, id2: String?, @Suppress("UNUSED_PARAMETER") hudLabel: String) {
             val btns = listOfNotNull(id1, id2).distinct()
             if (btns.isEmpty()) return
             pulseHaptic(doublePulse = true)
-            flashGestureHud(hudLabel)
             if (isLiveMirrorActive) {
                 sendRemoteCommand("COMBO:${btns.joinToString(",")}")
             } else {
@@ -872,9 +866,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             }
         }
 
-        fun triggerShellTapBurst(sensorBtn: String, hudLabel: String) {
+        fun triggerShellTapBurst(sensorBtn: String, @Suppress("UNUSED_PARAMETER") hudLabel: String) {
             pulseHaptic(doublePulse = true)
-            flashGestureHud("⚡ $hudLabel")
             if (isLiveMirrorActive) {
                 sendRemoteCommand("BURST:$sensorBtn")
             } else {
@@ -893,18 +886,16 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             if (direction == 0) return
             attentionDetector.onUserInput()
             pulseHaptic(doublePulse = false)
-            flashGestureHud(if (direction > 0) "🔍 Zoom In" else "🔎 Zoom Out")
             if (isLiveMirrorActive) {
-                sendRemoteCommand(if (direction > 0) "DIAL:UP" else "DIAL:DOWN")
+                sendRemoteCommand(if (direction > 0) "DIAL:STEP_UP" else "DIAL:STEP_DOWN")
             } else if (isLocalColorActive) {
-                colorSession.triggerDialZoomStep(direction)
+                colorSession.triggerDialSingleClick(direction)
             }
         }
 
         fun triggerParadiseDialLongPress() {
             attentionDetector.onUserInput()
             pulseHaptic(doublePulse = true)
-            flashGestureHud("🧪 Lab Dial Hold")
             if (isLiveMirrorActive) {
                 sendRemoteCommand("DIAL:LONGPRESS")
             } else if (isLocalColorActive) {
@@ -1063,17 +1054,9 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         mirrorTransport = next
                         if (liveMirror && isLiveMirrorActive) {
                             scope.launch {
-                                statusBanner = "Connecting via ${store.mirrorTransportDisplayName(next)}…"
                                 val ok = startPhoneMirrorSession()
-                                statusBanner = if (ok) {
-                                    when (transportModeState) {
-                                        WatchTransportMode.BLUETOOTH -> "Mirror: Bluetooth"
-                                        WatchTransportMode.WIFI_DIRECT -> "Mirror: Wi-Fi Direct"
-                                        WatchTransportMode.CLOUD_SYNC -> "Mirror: Wi-Fi / Mobile Cloud"
-                                        else -> "Mirror connected"
-                                    }
-                                } else {
-                                    "${store.mirrorTransportDisplayName(next)} unavailable"
+                                if (!ok) {
+                                    statusBanner = "${store.mirrorTransportDisplayName(next)} unavailable"
                                 }
                             }
                         }
@@ -1318,13 +1301,14 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     //   Two-Finger Tap    -> A + C (sound / combo)
                     //   2-Finger 2x Tap   -> A + B (pause / clock set)
                     //   Long Press (550ms)-> Paradise: Dial Button Long Press (Tamagotchi Lab)! Other devices: Watch Quick Menu
+                    val hideBottomQuickBtns = useCircularFill || (swipeControls && isColorTama)
                     if (swipeControls || useCircularFill || isParadise) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(
                                     top = if (useCircularFill) 0.dp else 24.dp,
-                                    bottom = if (useCircularFill) 0.dp else 38.dp
+                                    bottom = if (hideBottomQuickBtns) 0.dp else 38.dp
                                 )
                                 .pointerInput(btnA, btnB, btnC, shellSensorBtn, shellTapMode, liveMirror, useCircularFill, isParadise) {
                                     val swipeMinPx = 34.dp.toPx()
@@ -1431,7 +1415,9 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     }
 
                     // Top Menu Pill & Bottom Overlay Buttons are HIDDEN when Arc Edge Icons are enabled
-                    // so the LCD & curved edge icons fill 100% of the round display (long-press opens Menu!)
+                    // so the LCD & curved edge icons fill 100% of the round display (long-press opens Menu!).
+                    // Bottom virtual buttons are also hidden by default when Swipe Controls are active on
+                    // Color models + Paradise so the full screen stays unobstructed.
                     if (!useCircularFill) {
                         Box(
                             modifier = Modifier
@@ -1467,66 +1453,50 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                             }
                         }
 
-                        // Tactile Bottom Controls Row for Watch Play
-                        val quickBtns = remember(prepared.buttonIds) {
-                            selectWatchButtons(prepared.buttonIds)
-                        }
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            quickBtns.forEach { btnId ->
-                                var pressed by remember(btnId) { mutableStateOf(false) }
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(width = 40.dp, height = 30.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (pressed) Color(0xFF4ED8C0) else Color(0xCC263330)
-                                        )
-                                        .pointerInput(btnId, liveMirror) {
-                                            awaitEachGesture {
-                                                awaitFirstDown(requireUnconsumed = false)
-                                                pressed = true
-                                                pressActiveButton(btnId)
-                                                waitForUpOrCancellation()
-                                                pressed = false
-                                                releaseActiveButton(btnId)
+                        if (!hideBottomQuickBtns) {
+                            // Tactile Bottom Controls Row for Watch Play
+                            val quickBtns = remember(prepared.buttonIds) {
+                                selectWatchButtons(prepared.buttonIds)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                quickBtns.forEach { btnId ->
+                                    var pressed by remember(btnId) { mutableStateOf(false) }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(width = 40.dp, height = 30.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (pressed) Color(0xFF4ED8C0) else Color(0xCC263330)
+                                            )
+                                            .pointerInput(btnId, liveMirror) {
+                                                awaitEachGesture {
+                                                    awaitFirstDown(requireUnconsumed = false)
+                                                    pressed = true
+                                                    pressActiveButton(btnId)
+                                                    waitForUpOrCancellation()
+                                                    pressed = false
+                                                    releaseActiveButton(btnId)
+                                                }
                                             }
-                                        }
-                                ) {
-                                    Text(
-                                        text = ControlDefaults.friendlyLabel(btnId).take(4),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (pressed) Color.Black else Color.White,
-                                        maxLines = 1
-                                    )
+                                    ) {
+                                        Text(
+                                            text = ControlDefaults.friendlyLabel(btnId).take(4),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (pressed) Color.Black else Color.White,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    }
-
-                    // Brief Gesture Feedback HUD Pill
-                    gestureHud?.let { hud ->
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xAA0D201B))
-                                .padding(horizontal = 10.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = hud,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF7CFFB2)
-                            )
                         }
                     }
                 } else {

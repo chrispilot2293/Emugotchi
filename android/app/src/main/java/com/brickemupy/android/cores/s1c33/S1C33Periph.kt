@@ -295,7 +295,7 @@ class S1C33Periph(private val s: S1C33State) {
                 // If an iD/iDL sends a high-rate UART burst train in TMGC+C mode, mirror its optical
                 // envelope into irgTxBurst using normalized real-time microseconds so a linked
                 // Plus Color (20.0 MHz) demodulator sees exact pulse/gap durations.
-                if (s.dev.supportsGpioIr && !s.dev.irGpio) {
+                if (peer != null && s.dev.supportsGpioIr && !s.dev.irGpio) {
                     val tUs = nowUs()
                     if (s.irgTxBurst == 0) {
                         s.irgTxBurst = 1
@@ -352,9 +352,13 @@ class S1C33Periph(private val s: S1C33State) {
 
     private fun irRxPoll() {
         if ((irRxGatedOnSession() && irSessionState() == 0) || iob(irTrig) == 0) {
-            while (s.link.rxPending()) {
+            // Drain at most ONE wake byte per real byte-time so leading 0xFF XBOFs trigger
+            // Stand-By light-detect IRQ (0x300287 bit 3) without discarding the 0xC0..0xC1 frame!
+            if (s.cycles < s.irRxNextAt) return
+            if (s.link.rxPending()) {
                 s.link.rxByte()
                 s.irRxDroppedIdle++
+                s.irRxNextAt = s.cycles + irByteCycles()
                 if (irSessionState() != 1) {
                     setIob(0x300287, iob(0x300287) or 0x08)
                     itcScan()
@@ -411,13 +415,18 @@ class S1C33Periph(private val s: S1C33State) {
             }
             return
         }
-        // Battery ADC conversion: healthy reading 0x0350
+        // Battery ADC conversion: healthy reading 0x0350 (with TamaNest 2048-cycle delay during solo 4U BUMP)
         if (a == 0x300544 && (v and 0x06) != 0) {
             setIob(a, v)
             setIob(0x300540, 0x50); setIob(0x300541, 0x03)
             setIob(0x300548, 0x50); setIob(0x300549, 0x03)
-            setIob(0x300287, iob(0x300287) or 2)
-            itcScan()
+            if (s.dev.nfcPn512 && s.linkPeer == null && s.tn4u.bumpActive) {
+                tn4uAdcDue = s.cycles + 2048L
+            } else {
+                tn4uAdcDue = 0L
+                setIob(0x300287, iob(0x300287) or 2)
+                itcScan()
+            }
             return
         }
         // GPIO-IR (Plus Color / Hexagontchi 20.0 MHz, plus backward-compatible TMGC+C mode on iD / iD L 18.432 MHz)
@@ -553,11 +562,14 @@ class S1C33Periph(private val s: S1C33State) {
             }
             return st and 0xFF
         }
-        if (s.dev.nfcPn512 && a == 0x300392) {
+        // Match upstream TamaNest (tc_periph.c) for solo 4U BUMP/card ONLY (strictly DivIrq & DivIen & 3);
+        // during dual-4U peer link, match upstream tamaemu (periph.c) and do not override 0x300392.
+        if (s.dev.nfcPn512 && a == 0x300392 && s.linkPeer == null &&
+            (s.tn4u.bumpActive || s.tn4u.fieldOn || s.tn4u.cardArmed || s.tn4u.peerArmed)
+        ) {
             val v = iob(a)
             val pn = s.pn512
-            val irqActive = ((pn.reg[S1C33Pn512.R_DIVIRQ].toInt() and pn.reg[S1C33Pn512.R_DIVIEN].toInt() and 0x03) != 0) ||
-                ((pn.reg[S1C33Pn512.R_COMIRQ].toInt() and pn.reg[S1C33Pn512.R_COMIEN].toInt() and 0x7F) != 0)
+            val irqActive = (pn.reg[S1C33Pn512.R_DIVIRQ].toInt() and pn.reg[S1C33Pn512.R_DIVIEN].toInt() and 0x03) != 0
             return ((v and 0x10.inv()) or (if (irqActive) 0 else 0x10)) and 0xFF
         }
         return iob(a)
@@ -968,7 +980,9 @@ class S1C33Periph(private val s: S1C33State) {
             s.link.bytesTx += 4L
             peer.receiveGpioIrBytes(pkt)
         }
-        externalIrBridge?.onEmulatedIrEnvelopeTx(gapUs, markUs, 38_000)
+        if (s.dev.irGpio) {
+            externalIrBridge?.onEmulatedIrEnvelopeTx(gapUs, markUs, 38_000)
+        }
     }
 
     private fun irgTick() {
@@ -1026,6 +1040,8 @@ class S1C33Periph(private val s: S1C33State) {
 
     // ---- Master Peripheral Tick ----
 
+    private var tn4uAdcDue: Long = 0L
+
     fun tick(cycles: Int) {
         if (cycles <= 0) return
         inTick = true
@@ -1034,6 +1050,10 @@ class S1C33Periph(private val s: S1C33State) {
             if (s.dev.isMix) {
                 mixTick(cycles)
                 return
+            }
+            if (tn4uAdcDue != 0L && s.cycles >= tn4uAdcDue) {
+                tn4uAdcDue = 0L
+                setIob(0x300287, iob(0x300287) or 2)
             }
             if (s.irTxReadyAt != 0L && s.cycles >= s.irTxReadyAt) {
                 s.irTxReadyAt = 0L

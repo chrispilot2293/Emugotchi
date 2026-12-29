@@ -197,7 +197,8 @@ class S1C33Tn4u(private val s: S1C33State) {
     private var profileProbed: Boolean = false
     var fieldOn: Boolean = false
         private set
-    private var bumpActive: Boolean = false
+    var bumpActive: Boolean = false
+        private set
     private var bumpReqUntilCyc: Long = 0L
     private var bumpRetryUntilCyc: Long = 0L
     private var bumpStartCyc: Long = 0L
@@ -764,7 +765,7 @@ class S1C33Tn4u(private val s: S1C33State) {
             val allowed = !bumpActive && !fieldOn && !cardArmed && !peerArmed &&
                 s.lcd.dispOn && s.lcd.sleepOut && !s.stopped &&
                 s.flashBusy == 0 && !s.flashAutoselect &&
-                (isFieldReady() || (roomOk && (s.iob(0x3002A6) and 0x10) != 0))
+                isFieldReady()
             if (allowed) {
                 bumpReqUntilCyc = 0L
                 bumpActive = true

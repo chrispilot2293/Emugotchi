@@ -315,6 +315,14 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 }
                 cmd == "DIAL:UP" -> triggerDialZoomStep(+1)
                 cmd == "DIAL:DOWN" -> triggerDialZoomStep(-1)
+                cmd == "DIAL:STEP_UP" -> {
+                    PhoneWearMirrorHub.setAudioRoutedToWatch(true)
+                    colorSession.triggerDialSingleClick(+1)
+                }
+                cmd == "DIAL:STEP_DOWN" -> {
+                    PhoneWearMirrorHub.setAudioRoutedToWatch(true)
+                    colorSession.triggerDialSingleClick(-1)
+                }
                 cmd == "DIAL:LONGPRESS" -> {
                     viewModelScope.launch {
                         pressButtonFromWatch("btnDialPress")
@@ -699,7 +707,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         override fun onPcmAudio(samples: ShortArray, sampleRate: Int) {
             val hasEnergy = AttentionCallDetector.hasSignificantPcmEnergy(samples)
             attentionDetector.onColorActivity(colorSession.isDisplayAwake(), hasAudio = hasEnergy)
-            if (!PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
+            if (PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
+                PhoneWearMirrorHub.broadcastPcmAudio(appContext, samples, sampleRate)
+            } else {
                 audioEngine.submitPcmSamples(samples, sampleRate)
             }
         }

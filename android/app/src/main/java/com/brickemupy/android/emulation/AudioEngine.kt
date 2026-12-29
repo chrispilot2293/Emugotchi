@@ -462,8 +462,56 @@ class AudioEngine {
     object WireCodec {
         private const val TAG_RAW: Byte = 0
         private const val TAG_DEFLATE: Byte = 1
+        private const val TAG_PCM8: Byte = 3
         private const val FLAG_SQUARE = 4
         private const val COMPRESS_THRESHOLD_BYTES = 240
+
+        /**
+         * Downsamples 16-bit mono PCM (Paradise / ON / Meets / Pix / Smart / Tama-Go / Friends / Digimon Color)
+         * to compact signed 8-bit PCM at [dstRate] Hz (silence-gated to 0 bytes when idle) for smooth
+         * Wear OS live mirroring over Wi-Fi Direct TCP or Bluetooth/Cloud Wearable MessageClient.
+         */
+        fun encodePcm(samples: ShortArray, srcRate: Int, dstRate: Int = 11_025): ByteArray {
+            if (samples.isEmpty() || srcRate <= 0 || dstRate <= 0) return ByteArray(0)
+            var peak = 0
+            for (s in samples) {
+                val a = kotlin.math.abs(s.toInt())
+                if (a > peak) peak = a
+            }
+            if (peak < 96) return ByteArray(0)
+            val targetRate = dstRate.coerceIn(4_000, srcRate)
+            val outLen = ((samples.size.toLong() * targetRate) / srcRate).toInt().coerceAtLeast(1)
+            val out = ByteArray(3 + outLen)
+            out[0] = TAG_PCM8
+            out[1] = (targetRate and 0xFF).toByte()
+            out[2] = ((targetRate ushr 8) and 0xFF).toByte()
+            val step = samples.size.toDouble() / outLen.toDouble()
+            for (i in 0 until outLen) {
+                val start = (i * step).toInt().coerceIn(0, samples.size - 1)
+                val end = (((i + 1) * step).toInt()).coerceIn(start + 1, samples.size)
+                var sum = 0
+                for (j in start until end) sum += samples[j].toInt()
+                val avg = sum / (end - start)
+                out[3 + i] = ((avg shr 8).coerceIn(-128, 127)).toByte()
+            }
+            return out
+        }
+
+        /**
+         * Decodes a [TAG_PCM8] payload into 16-bit mono PCM + sample rate, or returns null
+         * when [wirePayload] is an event-based audio packet ([TAG_RAW] / [TAG_DEFLATE]).
+         */
+        fun decodePcm(wirePayload: ByteArray): Pair<ShortArray, Int>? {
+            if (wirePayload.size <= 3 || wirePayload[0] != TAG_PCM8) return null
+            val sr = (wirePayload[1].toInt() and 0xFF) or ((wirePayload[2].toInt() and 0xFF) shl 8)
+            if (sr < 1_000 || sr > 48_000) return null
+            val count = wirePayload.size - 3
+            val pcm = ShortArray(count)
+            for (i in 0 until count) {
+                pcm[i] = (wirePayload[3 + i].toInt() shl 8).toShort()
+            }
+            return pcm to sr
+        }
 
         /**
          * Collapses high-rate SPLB32 / pin-toggling piezo square-wave runs (up to 4,096 events/sec!)

@@ -156,6 +156,19 @@ class PhoneWearMirrorService : Service() {
                         }
                     }
                 }
+                cmd == "DIAL:UP" -> if (activeIsColor) colorSession.triggerDialZoomStep(+1)
+                cmd == "DIAL:DOWN" -> if (activeIsColor) colorSession.triggerDialZoomStep(-1)
+                cmd == "DIAL:STEP_UP" -> if (activeIsColor) colorSession.triggerDialSingleClick(+1)
+                cmd == "DIAL:STEP_DOWN" -> if (activeIsColor) colorSession.triggerDialSingleClick(-1)
+                cmd == "DIAL:LONGPRESS" -> {
+                    if (activeIsColor) {
+                        scope.launch {
+                            colorSession.pressButton("btnDialPress")
+                            delay(1_800L)
+                            colorSession.releaseButton("btnDialPress")
+                        }
+                    }
+                }
                 cmd == "RESET" -> {
                     if (activeIsColor) colorSession.reset() else bridge.reset()
                     PhoneWearMirrorHub.broadcastAudioReset(applicationContext)
@@ -255,6 +268,9 @@ class PhoneWearMirrorService : Service() {
                             }
                             override fun onAudioBatch(packedEvents: ByteArray) {
                                 PhoneWearMirrorHub.broadcastAudio(applicationContext, packedEvents)
+                            }
+                            override fun onPcmAudio(samples: ShortArray, sampleRate: Int) {
+                                PhoneWearMirrorHub.broadcastPcmAudio(applicationContext, samples, sampleRate)
                             }
                             override fun onAudioReset() {
                                 PhoneWearMirrorHub.broadcastAudioReset(applicationContext)

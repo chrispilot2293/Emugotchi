@@ -338,12 +338,29 @@ object IrdaPulseCodec {
      */
     fun restoreMcsSirFraming(payload: ByteArray): ByteArray {
         if (payload.isEmpty()) return payload
-        val first = payload[0].toInt() and 0xFF
         val last = payload[payload.size - 1].toInt() and 0xFF
-        if (first == 0xC0 && last == 0xC1) return payload
-        val out = ByteArray(payload.size + 2)
-        out[0] = SIR_BOF
-        System.arraycopy(payload, 0, out, 1, payload.size)
+        var firstNonFf = 0
+        while (firstNonFf < payload.size && (payload[firstNonFf].toInt() and 0xFF) == 0xFF) {
+            firstNonFf++
+        }
+        val alreadyFramed = firstNonFf < payload.size &&
+            (payload[firstNonFf].toInt() and 0xFF) == 0xC0 &&
+            last == 0xC1
+        if (alreadyFramed) {
+            if (firstNonFf >= 4) return payload
+            val pad = 4 - firstNonFf
+            val out = ByteArray(pad + payload.size)
+            for (i in 0 until pad) out[i] = 0xFF.toByte()
+            System.arraycopy(payload, 0, out, pad, payload.size)
+            return out
+        }
+        // Prepend 4 leading 0xFF XBOF wake bytes so an emulated Tamagotchi in Stand-By wakes
+        // cleanly on the first XBOF while keeping 0xC0..0xC1 completely intact for UART RX.
+        val xbofCount = 4
+        val out = ByteArray(xbofCount + payload.size + 2)
+        for (i in 0 until xbofCount) out[i] = 0xFF.toByte()
+        out[xbofCount] = SIR_BOF
+        System.arraycopy(payload, 0, out, xbofCount + 1, payload.size)
         out[out.size - 1] = SIR_EOF
         return out
     }
@@ -412,7 +429,7 @@ object IrdaPulseCodec {
         return "$kind | us=[$firstPairs${if (pulsesUs.size > 12) ",…" else ""}]"
     }
 
-    fun toHex(bytes: ByteArray, maxBytes: Int = 24): String {
+    fun toHex(bytes: ByteArray, maxBytes: Int = 64): String {
         if (bytes.isEmpty()) return "[]"
         val n = minOf(bytes.size, maxBytes)
         val sb = StringBuilder(n * 3 + 4)
@@ -517,6 +534,7 @@ class UsbIrdaManager(
     }
     private val rxRunning = AtomicBoolean(false)
     private val txPending = AtomicBoolean(false)
+    private val mcsConfigPending = AtomicBoolean(false)
     @Volatile
     private var rxThread: Thread? = null
 
@@ -599,8 +617,11 @@ class UsbIrdaManager(
         }
         if (effectiveBaud == lastBaudRate) return
         txPending.set(true)
+        mcsConfigPending.set(true)
         ioScheduler.execute {
             try {
+                // Flush any queued frame (e.g. UA at 9600 bps) BEFORE changing hardware speed!
+                flushUartTxBuffer()
                 synchronized(usbIoLock) {
                     val activeConn = synchronized(connLock) { connection } ?: return@synchronized
                     val activeInf = synchronized(connLock) { activeInfo } ?: return@synchronized
@@ -624,6 +645,7 @@ class UsbIrdaManager(
                     }
                 }
             } finally {
+                mcsConfigPending.set(false)
                 txPending.set(false)
             }
         }
@@ -829,6 +851,7 @@ class UsbIrdaManager(
     fun disconnect() {
         rxRunning.set(false)
         txPending.set(false)
+        mcsConfigPending.set(true)
         synchronized(uartLock) {
             uartFlushFuture?.cancel(false)
             uartFlushFuture = null
@@ -841,23 +864,27 @@ class UsbIrdaManager(
         }
         rxThread?.interrupt()
         rxThread = null
-        synchronized(usbIoLock) {
-            synchronized(connLock) {
-                val conn = connection
-                if (conn != null) {
-                    for (intf in claimedInterfaces) {
-                        runCatching { conn.releaseInterface(intf) }
+        try {
+            synchronized(usbIoLock) {
+                synchronized(connLock) {
+                    val conn = connection
+                    if (conn != null) {
+                        for (intf in claimedInterfaces) {
+                            runCatching { conn.releaseInterface(intf) }
+                        }
+                        runCatching { conn.close() }
                     }
-                    runCatching { conn.close() }
+                    claimedInterfaces.clear()
+                    connection = null
+                    epIn = null
+                    epOut = null
+                    activeInfo = null
+                    separateTxRxMode = false
+                    irToyInTxMode = false
                 }
-                claimedInterfaces.clear()
-                connection = null
-                epIn = null
-                epOut = null
-                activeInfo = null
-                separateTxRxMode = false
-                irToyInTxMode = false
             }
+        } finally {
+            mcsConfigPending.set(false)
         }
         publishState(
             state.copy(
@@ -1210,43 +1237,67 @@ class UsbIrdaManager(
             var infoFamily: UsbIrdaFamily? = null
             var txErr: String? = null
             var updatedFw: String? = null
-            synchronized(usbIoLock) {
-                val conn: UsbDeviceConnection
-                val outEp: UsbEndpoint
-                val inEp: UsbEndpoint
-                val info: UsbIrdaDeviceInfo
-                synchronized(connLock) {
-                    conn = connection ?: return
-                    outEp = epOut ?: return
-                    inEp = epIn ?: return
-                    info = activeInfo ?: return
+            val snapshotConn: UsbDeviceConnection
+            val snapshotOutEp: UsbEndpoint
+            val snapshotInEp: UsbEndpoint
+            val snapshotInfo: UsbIrdaDeviceInfo
+            synchronized(connLock) {
+                snapshotConn = connection ?: return
+                snapshotOutEp = epOut ?: return
+                snapshotInEp = epIn ?: return
+                snapshotInfo = activeInfo ?: return
+            }
+            infoFamily = snapshotInfo.family
+            if (snapshotInfo.family == UsbIrdaFamily.MCS7780) {
+                val snapped = IrdaPulseCodec.snapMcs7780Baud(baudRate)
+                if (snapped != lastBaudRate) {
+                    mcsConfigPending.set(true)
+                    try {
+                        synchronized(usbIoLock) {
+                            updatedFw = runCatching { switchMcs7780SpeedLocked(snapshotConn, snapped) }.getOrNull()
+                        }
+                    } finally {
+                        mcsConfigPending.set(false)
+                    }
                 }
-                infoFamily = info.family
-                when (info.family) {
-                    UsbIrdaFamily.IRTOY -> {
-                        val pulses = if (isConnectionPulseWidthProtocol()) {
-                            IrdaPulseCodec.encodeConnectionPulseWidthBytes(data)
-                        } else {
-                            IrdaPulseCodec.encodeUartBytesToPulsesUs(data, baudRate)
-                        }
-                        transmitIrToyPulsesLocked(conn, inEp, outEp, pulses, 38_000)
+                val mcsPkt = IrdaPulseCodec.wrapMcsPacket(data)
+                var sent = snapshotConn.bulkTransfer(snapshotOutEp, mcsPkt, mcsPkt.size, USB_TIMEOUT_MS)
+                if (sent < 0) {
+                    // Recover once from a stalled Bulk-OUT endpoint
+                    runCatching { snapshotConn.controlTransfer(0x02, 0x01, 0, snapshotOutEp.address, null, 0, 200) }
+                    sent = snapshotConn.bulkTransfer(snapshotOutEp, mcsPkt, mcsPkt.size, USB_TIMEOUT_MS)
+                }
+                if (sent < 0) txErr = "bulk OUT failed (ret=$sent)"
+            } else {
+                synchronized(usbIoLock) {
+                    val conn: UsbDeviceConnection
+                    val outEp: UsbEndpoint
+                    val inEp: UsbEndpoint
+                    val info: UsbIrdaDeviceInfo
+                    synchronized(connLock) {
+                        conn = connection ?: return
+                        outEp = epOut ?: return
+                        inEp = epIn ?: return
+                        info = activeInfo ?: return
                     }
-                    UsbIrdaFamily.MCS7780 -> {
-                        val snapped = IrdaPulseCodec.snapMcs7780Baud(baudRate)
-                        if (snapped != lastBaudRate) {
-                            updatedFw = runCatching { switchMcs7780SpeedLocked(conn, snapped) }.getOrNull()
+                    when (info.family) {
+                        UsbIrdaFamily.IRTOY -> {
+                            val pulses = if (isConnectionPulseWidthProtocol()) {
+                                IrdaPulseCodec.encodeConnectionPulseWidthBytes(data)
+                            } else {
+                                IrdaPulseCodec.encodeUartBytesToPulsesUs(data, baudRate)
+                            }
+                            transmitIrToyPulsesLocked(conn, inEp, outEp, pulses, 38_000)
                         }
-                        val mcsPkt = IrdaPulseCodec.wrapMcsPacket(data)
-                        val sent = conn.bulkTransfer(outEp, mcsPkt, mcsPkt.size, USB_TIMEOUT_MS)
-                        if (sent < 0) txErr = "bulk OUT failed (ret=$sent)"
-                    }
-                    UsbIrdaFamily.SERIAL_IRDA -> {
-                        if (baudRate != lastBaudRate) {
-                            configureSerialBaud(conn, info.vid, baudRate)
-                            lastBaudRate = baudRate
+                        UsbIrdaFamily.SERIAL_IRDA -> {
+                            if (baudRate != lastBaudRate) {
+                                configureSerialBaud(conn, info.vid, baudRate)
+                                lastBaudRate = baudRate
+                            }
+                            val sent = conn.bulkTransfer(outEp, data, data.size, USB_TIMEOUT_MS)
+                            if (sent < 0) txErr = "bulk OUT failed (ret=$sent)"
                         }
-                        val sent = conn.bulkTransfer(outEp, data, data.size, USB_TIMEOUT_MS)
-                        if (sent < 0) txErr = "bulk OUT failed (ret=$sent)"
+                        UsbIrdaFamily.MCS7780 -> Unit
                     }
                 }
             }
@@ -1270,6 +1321,11 @@ class UsbIrdaManager(
 
     override fun onEmulatedIrEnvelopeTx(gapUs: Int, markUs: Int, carrierHz: Int) {
         if (!isConnected) return
+        // MCS7780 is a hardware SIR UART transceiver, and iD/iDL/P's/M!x/ON/Meets use SIR UART;
+        // never emit synthetic 38 kHz envelope 0x00 bursts that switch baud to 38400 and corrupt SIR frames!
+        if (activeInfo?.family == UsbIrdaFamily.MCS7780) return
+        val proto = activeProtocolKey
+        if (proto == "S1C33_ID" || proto == "S1C33_IDL" || proto == "S1C33_PS" || proto == "IR_MIX_MEETS") return
         var flushBatch: Pair<IntArray, Int>? = null
         synchronized(envLock) {
             envCarrierHz = carrierHz
@@ -1481,13 +1537,18 @@ class UsbIrdaManager(
         val t = Thread({
             // MCS7780 can deliver complete IrDA SIR frames up to 4096 bytes per Bulk-IN URB (Linux mcs7780.c)
             val buf = ByteArray(if (family == UsbIrdaFamily.MCS7780) 4096 else 256)
-            val rxTimeoutMs = if (family == UsbIrdaFamily.MCS7780) 50 else 18
+            val rxTimeoutMs = if (family == UsbIrdaFamily.MCS7780) 10 else 18
             // IR Toy multi-packet frame reassembler (64-byte USB Full-Speed packets split long IR frames)
             val irToyAccum = ByteArrayOutputStream(512)
             var irToyLastChunkMs = 0L
 
             while (rxRunning.get()) {
-                if (txPending.get()) {
+                val shouldYield = if (family == UsbIrdaFamily.MCS7780) {
+                    mcsConfigPending.get()
+                } else {
+                    txPending.get()
+                }
+                if (shouldYield) {
                     // Flush any partial IR Toy RX frame before yielding to TX
                     if (family == UsbIrdaFamily.IRTOY && irToyAccum.size() >= 2) {
                         val assembled = irToyAccum.toByteArray()
@@ -1500,7 +1561,8 @@ class UsbIrdaManager(
                 var n = -1
                 var devVid = 0
                 synchronized(usbIoLock) {
-                    if (txPending.get()) return@synchronized
+                    val yieldInside = if (family == UsbIrdaFamily.MCS7780) mcsConfigPending.get() else txPending.get()
+                    if (yieldInside) return@synchronized
                     var activeConn: UsbDeviceConnection? = null
                     var activeInEp: UsbEndpoint? = null
                     synchronized(connLock) {
