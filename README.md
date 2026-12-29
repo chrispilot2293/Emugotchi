@@ -2,35 +2,26 @@
 
 Pre-built, release-signed Android, Wear OS, and WFF Watch Face APKs for **Emugotchi** (`com.brickemupy.android` & `com.brickemupy.watchface`). All APKs are signed with the same release keystore so newer releases install cleanly right over previous versions without losing saves.
 
-## Latest Release — v3.6.1 (`versionCode 27`)
+## Latest Release — v3.6.2 (`versionCode 28`)
 
-- **[Emugotchi-Android-v3.6.1-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.6.1-signed.apk)** *(Phone & Tablet — 60 MB, includes embedded Wear OS Companion & Watch Face for Direct Wireless ADB install)*
-- **[Emugotchi-WearOS-v3.6.1-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.6.1-signed.apk)** *(Standalone Wear OS Companion App — 11 MB, 100% pure Kotlin)*
-- **[Emugotchi-WatchFace-v3.6.1-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.6.1-signed.apk)** *(Live Interactive Wear OS WFF Watch Face — 18 KB)*
+- **[Emugotchi-Android-v3.6.2-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.6.2-signed.apk)** *(Phone & Tablet — 60 MB, includes embedded Wear OS Companion & Watch Face for Direct Wireless ADB install)*
+- **[Emugotchi-WearOS-v3.6.2-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.6.2-signed.apk)** *(Standalone Wear OS Companion App — 11 MB, 100% pure Kotlin)*
+- **[Emugotchi-WatchFace-v3.6.2-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.6.2-signed.apk)** *(Live Interactive Wear OS WFF Watch Face — 18 KB)*
 - **[SHA256SUMS.txt](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/SHA256SUMS.txt)** — SHA-256 verification checksums.
 
-### Highlights in v3.6.1
+### Highlights in v3.6.2
 
-- **Paradise MyLab Speed Boost**:
-  - Dedicated MyLab Cortex-M3 fast-path (`myLabFastMode`, 512-instruction peripheral polling grain, fast `0x1000xxxx` SD-trap guard, and larger frame/chunk budgets) that speeds up MyLab without changing main Paradise speed.
-- **Library Long-Press Save-State Menu**:
-  - Long-press any device edition, custom session, or classic handheld card in the **Library** tab to **Back Up Saved State** (`.zip`), **Restore Saved State**, or **Clear Saved State** (with confirmation).
-- **USB IrDA Incoming RX Fix & Signal Analyzer**:
-  - Fixed incoming USB IrDA detection when a physical Tamagotchi initiates transmission first: initializes protocol baud rate & Connection 38 kHz pulse-width mode on ROM load, reassembles multi-packet IR Toy 64-byte USB transfers, strips FTDI 2-byte modem status headers, and avoids swallowing immediate toy replies after TX `'C'` ACKs.
-  - Added an **IrDA Signal Analyzer** card in **Controls → USB IrDA Hardware Linking** showing the active protocol, live TX/RX logs, capture toggle, clear, and one-tap `.log` export/share.
-- **4U / 4U+ NFC Connection & Freeze Fix**:
-  - Fixed the PN512 `R_STATUS1` bit-4 `IRq` register bug (no longer OR'd with `rfField`, stopping infinite ISR freeze loops), synchronized peer NFC bump wakeups with FIFO delivery, and fixed peer `IRQ_RX` delivery timing.
-- **Re-Enabled +Color ↔ iD L Linking**:
-  - Restored bidirectional **Tamagotchi Plus Color ↔ Tamagotchi iD L** compatibility in both link menus.
-- **Wear OS Snapdragon Optimization, Crown Zoom Fix & Categorized Library**:
-  - Rebuilt the Wear OS Color/Capybara execution profile (`watchFastMode` 4× peripheral grain, 2× cycle scaling, elevated render thread priority) and upgraded Live Mirror Mode with an asynchronous conflating 128×128 JPEG encoder + Bluetooth backpressure on phone and an off-thread conflating JPEG decoder on watch.
-  - Fixed **Paradise Crown / Bezel Zoom** in both Mirror and Standalone modes via Activity-level `dispatchGenericMotionEvent` and active mirrored Paradise tracking.
-  - Organized the **Wear OS Library** into collapsible categories (**Tamagotchi Color**, **Tamagotchi Classic**, **Digimon**, **Brick Games & Other**) with cached SVG device shell thumbnails.
+- **MosChip MCS7780 (9710:7780) Full Register Driver & Incoming RX Fixed**:
+  - Replaced the stubbed MCS7780 init with the authentic Linux `mcs7780.c` / `Irdroid-USB` `Mcs7780Driver` register sequence: fixed `MCS_WRREQ = 0x0E` write opcode (was erroneously sending `0x0F` read), fixed `MCS_MODE_REG (0x00)` / `MCS_XCVR_REG (0x02)` / `MCS_MINRXPW_REG (0x04)` register addresses, added USB endpoint halt clearing, Vishay TFDU 3-step optical transceiver handshake, `MCS_TXCUR=7`, `MCS_RXFAST`, and `MCS_RESET` release with live register readback logged to the IrDA Signal Analyzer.
+  - Added live **ROM-driven UART baud tracking** (`onEmulatedIrBaudChanged`) in both `S1C33` (iD / iD L / P's) and `GPBT03` (ON / Meets / Some) so the MCS7780 and Serial IrDA adapters dynamically match the exact SIR baud rate the emulated Tamagotchi is listening on before any TX occurs.
+  - Upgraded MCS7780 RX to a **4096-byte Bulk-IN buffer**, automatic restoration of MCS7780 hardware-stripped `BOF (0xC0)` / `EOF (0xC1)` SIR delimiters with CRC-16/X.25 FCS validation, and intact full-frame TX flushing on `0xC1` EOF.
+- *(Includes all v3.6.1 updates: Paradise MyLab speed boost, Library long-press Back Up/Restore/Clear save-state menu, IrDA Signal Analyzer & `.log` exporter, 4U/4U+ NFC freeze & bump handshake fix, `+Color ↔ iD L` linking, and Wear OS Snapdragon optimization, Crown/Bezel zoom fix, and categorized Wear library with thumbnails.)*
 
 ---
 
 ## Previous Releases
 
+- **v3.6.1**: [Android](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.6.1-signed.apk) · [Wear OS](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.6.1-signed.apk) · [Watch Face](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.6.1-signed.apk)
 - **v3.6.0**: [Android](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.6.0-signed.apk) · [Wear OS](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.6.0-signed.apk) · [Watch Face](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.6.0-signed.apk)
 - **v3.5.6**: [Android](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.6-signed.apk) · [Wear OS](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.6-signed.apk) · [Watch Face](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.6-signed.apk)
 - **v3.5.5**: [Android](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.5.5-signed.apk) · [Wear OS](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.5.5-signed.apk) · [Watch Face](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.5.5-signed.apk)
