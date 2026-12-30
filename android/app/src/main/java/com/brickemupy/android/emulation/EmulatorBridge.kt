@@ -28,12 +28,20 @@ class EmulatorBridge(@Suppress("UNUSED_PARAMETER") private val context: Context)
         }
     }
 
+    fun setRemoteLinkPeer(peer: KotlinClassicCore?) {
+        activeKotlinRunner.get()?.core?.setLinkPeer(peer)
+    }
+
     fun setExternalIrBridge(bridge: com.brickemupy.android.cores.ExternalIrBridge?) {
         activeKotlinRunner.get()?.core?.setExternalIrBridge(bridge)
     }
 
     fun deliverExternalIrBytes(data: ByteArray) {
         activeKotlinRunner.get()?.core?.onPeerIrBytes(data)
+    }
+
+    fun deliverRemotePinState(pinLevel: Int) {
+        activeKotlinRunner.get()?.core?.onPeerPinState(pinLevel)
     }
 
     fun startSession(

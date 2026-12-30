@@ -222,7 +222,7 @@ class CortexM3Cpu {
         val cLong = cacheLong
         val watchScale = watchFastMode
         val myLabFast = myLabFastMode && !watchScale
-        val wfiCap = if (watchScale) 65_536 else 16_384
+        val wfiCap = if (watchScale || myLabFast) 65_536 else 16_384
 
         while (executed < budget) {
             val pc = r.pc
@@ -231,13 +231,16 @@ class CortexM3Cpu {
             ) {
                 break
             }
-            if (myLabTraps && (pc and 0xFFFF_0000.toInt()) == 0x1000_0000 && (
-                    pc == 0x1000_9110 || pc == 0x1000_914C || pc == 0x1000_9150 ||
-                        pc == 0x1000_9178 || pc == 0x1000_9194 ||
-                        pc == 0x1000_F348 || pc == 0x1000_F388 || pc == 0x1000_F3B0
-                    )
-            ) {
-                break
+            if (myLabTraps) {
+                val pHi = pc and 0xFFFF_FF00.toInt()
+                if ((pHi == 0x1000_9100 && (
+                        pc == 0x1000_9110 || pc == 0x1000_914C || pc == 0x1000_9150 ||
+                            pc == 0x1000_9178 || pc == 0x1000_9194
+                        )) ||
+                    (pHi == 0x1000_F300 && (pc == 0x1000_F348 || pc == 0x1000_F388 || pc == 0x1000_F3B0))
+                ) {
+                    break
+                }
             }
             if (nv.svcPending || (nv.enAttente && !r.isHandlerMode && r.primask == 0)) {
                 break
@@ -314,7 +317,7 @@ class CortexM3Cpu {
             if (res >= 0) {
                 val effCycles = when {
                     watchScale -> res shl 1
-                    myLabFast && (pc ushr 28) == 1 -> res + 1 // QSPI Flash-XIP wait state keeps MyLab smooth at 60 FPS
+                    myLabFast -> if ((pc ushr 28) == 1) (res + 2) else (res shl 1)
                     else -> res
                 }
                 finishExecution(effCycles, periph)
@@ -725,7 +728,7 @@ class CortexM3Cpu {
 
     companion object {
         const val GRAIN_PERIPHERIQUES: Int = 256
-        const val MYLAB_GRAIN_PERIPHERIQUES: Int = 1024
+        const val MYLAB_GRAIN_PERIPHERIQUES: Int = 2048
         const val WATCH_GRAIN_PERIPHERIQUES: Int = 1024
         const val CACHE_SIZE: Int = 1 shl 14
         const val CACHE_MASK: Int = CACHE_SIZE - 1

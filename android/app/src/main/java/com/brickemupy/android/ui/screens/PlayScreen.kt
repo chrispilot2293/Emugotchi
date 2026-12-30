@@ -507,16 +507,21 @@ fun PlayScreen(
                                     )
                                 }
                             }
-                            // Dual-Device Virtual Link (IR / NFC / UART / 2-Pin) — only shown for link-capable devices
+                            // Device Link (Dual-Screen, Nearby Wi-Fi/BT, or Online Room) — only shown for link-capable devices
                             if (uiState.activeGame?.supportsLinking == true && !uiState.isStopped) {
+                                val anyLinkActive = uiState.linkedPeerGame != null || uiState.remoteLinkState.isActive
                                 IconButton(
                                     onClick = { showLinkSheet = true },
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
-                                        imageVector = if (uiState.linkedPeerGame != null) Icons.Rounded.LinkOff else Icons.Rounded.Link,
-                                        contentDescription = "Link second emulated device",
-                                        tint = if (uiState.linkedPeerGame != null) colorScheme.tertiary else colorScheme.onSurfaceVariant,
+                                        imageVector = if (anyLinkActive) Icons.Rounded.Link else Icons.Rounded.Link,
+                                        contentDescription = "Link emulated device (Dual-Screen / Nearby / Online)",
+                                        tint = when {
+                                            uiState.remoteLinkState.isConnected -> colorScheme.primary
+                                            anyLinkActive -> colorScheme.tertiary
+                                            else -> colorScheme.onSurfaceVariant
+                                        },
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1165,6 +1170,63 @@ fun PlayScreen(
                 }
             }
         }
+
+        // Compact live indicator pill when App-to-App Multiplayer (Wi-Fi / Bluetooth / Online) is active
+        if (uiState.remoteLinkState.isActive && !uiCollapsed) {
+            val remote = uiState.remoteLinkState
+            val activeGame = uiState.activeGame
+            val isNfcBump = activeGame != null && (activeGame.is4uTama || (activeGame.isMonochromeT7 && !activeGame.isTamaGoTama))
+            Surface(
+                onClick = { showLinkSheet = true },
+                shape = RoundedCornerShape(50),
+                color = if (remote.isConnected) colorScheme.primaryContainer.copy(alpha = 0.94f)
+                else colorScheme.secondaryContainer.copy(alpha = 0.94f),
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 64.dp, start = 14.dp, end = 14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Link,
+                        contentDescription = null,
+                        tint = if (remote.isConnected) colorScheme.onPrimaryContainer else colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    val label = if (remote.isConnected) {
+                        val ping = if (remote.rttMs >= 0) " • ${remote.rttMs}ms" else ""
+                        val peerLabel = remote.peerModelName.ifBlank { remote.peerDeviceName.ifBlank { remote.transportKind.label } }
+                        "$peerLabel$ping (TX:${remote.txPackets} RX:${remote.rxPackets})"
+                    } else {
+                        "${remote.transportKind.label}: ${remote.hostAddressHint.ifBlank { "Waiting…" }}"
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (remote.isConnected) colorScheme.onPrimaryContainer else colorScheme.onSecondaryContainer,
+                        maxLines = 1
+                    )
+                    if (remote.isConnected && isNfcBump) {
+                        Surface(
+                            onClick = { viewModel.triggerRemoteMultiplayerBump() },
+                            shape = RoundedCornerShape(50),
+                            color = colorScheme.primary
+                        ) {
+                            Text(
+                                text = "Bump",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Quick Live LCD Pixel Color Bottom Sheet right over the running game!
@@ -1504,100 +1566,13 @@ fun PlayScreen(
         }
     }
 
-    // Dual-Device Emulation & Virtual Link Sheet (IR / NFC / UART / 2-Pin)
+    // Unified Device Link Sheet (Dual-Screen, Nearby Wi-Fi/Bluetooth Trial, Online Room Trial)
     if (showLinkSheet) {
-        val linkSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val active = uiState.activeGame
-        val compatiblePeers = remember(uiState.catalog, active) {
-            if (active == null || !active.supportsLinking) emptyList()
-            else uiState.catalog.filter { candidate ->
-                candidate.isPlayable && active.canLinkWith(candidate)
-            }
-        }
-        ModalBottomSheet(
-            onDismissRequest = { showLinkSheet = false },
-            sheetState = linkSheetState
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp)
-            ) {
-                Text("Dual-Device Virtual Link", style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = if (uiState.linkedPeerGame != null) {
-                        "Linked with ${uiState.linkedPeerGame.displayName} — both devices are running live with virtual IR / NFC / UART linking!"
-                    } else {
-                        "Run a second emulated handheld concurrently to connect & interact via virtual IR, NFC, UART, or 2-Pin link."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(12.dp))
-                if (uiState.linkedPeerGame != null) {
-                    Button(
-                        onClick = {
-                            viewModel.stopLinkedPeerDevice()
-                            showLinkSheet = false
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Disconnect ${uiState.linkedPeerGame.displayName}")
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    HorizontalDivider()
-                    Spacer(Modifier.height(10.dp))
-                }
-                if (compatiblePeers.isEmpty()) {
-                    Text(
-                        text = "No compatible playable handhelds found for ${active?.core ?: "this core"}. Attach ROMs in the Library tab first.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colorScheme.tertiary
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(260.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(compatiblePeers, key = { "peer_" + it.id + "_" + it.fileName }) { peer ->
-                            Surface(
-                                onClick = {
-                                    viewModel.startLinkedPeerDevice(peer)
-                                    showLinkSheet = false
-                                },
-                                shape = MaterialTheme.shapes.large,
-                                color = colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(peer.displayName, style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            text = "${peer.core} • Virtual Link",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colorScheme.primary
-                                        )
-                                    }
-                                    Icon(Icons.Rounded.Link, contentDescription = null, tint = colorScheme.primary)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        UnifiedLinkBottomSheet(
+            uiState = uiState,
+            viewModel = viewModel,
+            onDismiss = { showLinkSheet = false }
+        )
     }
 
     // Real Hardware USB IrDA Transceiver Sheet (Irdroid-USB / USB IR Toy / MCS7780 / Serial IrDA)

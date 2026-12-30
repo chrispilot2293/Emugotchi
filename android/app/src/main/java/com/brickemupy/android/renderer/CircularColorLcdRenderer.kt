@@ -56,9 +56,12 @@ object CircularColorLcdRenderer {
     private const val WRAP_CENTER_SCALE = 0.78f
     private const val MONSTER_PINK_FALLBACK = 0xFFFEC4C3.toInt()
 
-    // Reusable scratch buffers for stripping Friends & Monster icon borders (zero per-frame GC)
+    // Reusable scratch buffers for stripping Friends & Monster icon borders (zero per-frame GC).
+    // IMPORTANT: Keep separate top & bottom Bitmaps because hardware-accelerated Android Canvas
+    // defers rasterization until after onDraw() returns — mutating one Bitmap for row 1 overwrites row 0!
     private val stripScratchLock = Any()
-    private var cleanStripBmp: Bitmap? = null
+    private var cleanStripTopBmp: Bitmap? = null
+    private var cleanStripBotBmp: Bitmap? = null
     private var cleanStripPx: IntArray = IntArray(0)
 
     // Reusable paints & matrix for GPU Edge Fill backdrop
@@ -275,6 +278,20 @@ object CircularColorLcdRenderer {
         }
     }
 
+    private fun obtainCleanStripBitmap(rowIndex: Int, w: Int, h: Int): Bitmap {
+        var out = if (rowIndex == 0) cleanStripTopBmp else cleanStripBotBmp
+        if (out == null || out.isRecycled || out.width != w || out.height != h) {
+            out?.recycle()
+            out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            if (rowIndex == 0) {
+                cleanStripTopBmp = out
+            } else {
+                cleanStripBotBmp = out
+            }
+        }
+        return out
+    }
+
     /**
      * Strips the pastel scalloped-heart background from a Tamagotchi Friends icon strip so clean
      * monochrome dark icon pixels render directly over [bgColor] (works in both Standalone & Mirror!).
@@ -283,7 +300,8 @@ object CircularColorLcdRenderer {
         source: Bitmap,
         srcY0: Int,
         srcY1: Int,
-        bgColor: Int
+        bgColor: Int,
+        rowIndex: Int
     ): Bitmap {
         val w = source.width.coerceAtLeast(1)
         val h = (srcY1 - srcY0).coerceAtLeast(1)
@@ -319,25 +337,22 @@ object CircularColorLcdRenderer {
             }
         }
 
-        var out = cleanStripBmp
-        if (out == null || out.isRecycled || out.width != w || out.height != h) {
-            out?.recycle()
-            out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            cleanStripBmp = out
-        }
+        val out = obtainCleanStripBitmap(rowIndex, w, h)
         out.setPixels(px, 0, w, 0, 0, w, h)
         return out
     }
 
     /**
-     * Cleans a Tamagotchi Monster icon strip so the 3D box bevel borders and black corner triangles
-     * are completely stripped away, leaving crisp black Monster icons directly on [bgColor] (`#FEC4C3`).
+     * Cleans a Tamagotchi Monster icon strip so ONLY the thin outer 3D box bevels and 4 tiny black
+     * corner triangles are stripped away, preserving 100% of active dark Monster icons cleanly over
+     * [bgColor] (`#FEC4C3`) in both Standalone and Phone Mirror modes.
      */
-    private fun extractCleanMonsterStrip(
+    internal fun extractCleanMonsterStrip(
         source: Bitmap,
         srcY0: Int,
         srcY1: Int,
-        bgColor: Int
+        bgColor: Int,
+        rowIndex: Int
     ): Bitmap {
         val w = source.width.coerceAtLeast(1)
         val h = (srcY1 - srcY0).coerceAtLeast(1)
@@ -351,17 +366,29 @@ object CircularColorLcdRenderer {
         val bgR = Color.red(bgColor)
         val bgG = Color.green(bgColor)
         val bgB = Color.blue(bgColor)
-        // Trim the outer ~13% of every tile (eliminates black corner triangles & 3D bevel frames)
+        // Surgical outer border trim (~6-7%) + corner triangle cut removes bevels & black corners
+        // without clipping active icon strokes (fork/knife plate & devil horns reach ~8% from edge).
         val tileW = (w / 4).coerceAtLeast(1)
-        val padX = max(2, (tileW * 13) / 100)
-        val padY = max(2, (h * 13) / 100)
+        val padX = max(1, (tileW * 7) / 100)
+        val padY = max(1, (h * 7) / 100)
+        val cornerCut = max(2, (min(tileW, h) * 16) / 100)
 
         for (y in 0 until h) {
             val rowOff = y * w
             val inYBorder = y < padY || y >= (h - padY)
+            val dyTop = y
+            val dyBot = (h - 1) - y
+            val minDy = if (dyTop < dyBot) dyTop else dyBot
             for (x in 0 until w) {
                 val tx = x % tileW
                 if (inYBorder || tx < padX || tx >= (tileW - padX)) {
+                    px[rowOff + x] = bgColor
+                    continue
+                }
+                val dxLeft = tx
+                val dxRight = (tileW - 1) - tx
+                val minDx = if (dxLeft < dxRight) dxLeft else dxRight
+                if (minDx + minDy < cornerCut) {
                     px[rowOff + x] = bgColor
                     continue
                 }
@@ -370,11 +397,12 @@ object CircularColorLcdRenderer {
                 val g = (c ushr 8) and 0xFF
                 val b = c and 0xFF
                 val luma = (r * 77 + g * 150 + b * 29) ushr 8
-                // Monster icons are pure dark black (< 105) over pastel pink/grey bevels (> 115)
-                if (luma >= 112) {
+                // Strip bright pink/grey bevel interior while preserving dark & anti-aliased icon ink
+                val isPinkBg = r >= 198 && g >= 136 && b >= 136
+                if (luma >= 146 || isPinkBg) {
                     px[rowOff + x] = bgColor
                 } else {
-                    val inkWeight = ((112 - luma).coerceIn(0, 88) * 255) / 88
+                    val inkWeight = ((146 - luma).coerceIn(0, 108) * 255) / 108
                     val inv = 255 - inkWeight
                     val or = (bgR * inv + 14 * inkWeight) ushr 8
                     val og = (bgG * inv + 12 * inkWeight) ushr 8
@@ -384,12 +412,7 @@ object CircularColorLcdRenderer {
             }
         }
 
-        var out = cleanStripBmp
-        if (out == null || out.isRecycled || out.width != w || out.height != h) {
-            out?.recycle()
-            out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            cleanStripBmp = out
-        }
+        val out = obtainCleanStripBitmap(rowIndex, w, h)
         out.setPixels(px, 0, w, 0, 0, w, h)
         return out
     }
@@ -586,12 +609,12 @@ object CircularColorLcdRenderer {
                 val drawSrcY1: Int
                 when {
                     isFriends -> {
-                        stripBmp = extractCleanFriendsStrip(bitmap, srcY0, srcY1, bgColor)
+                        stripBmp = extractCleanFriendsStrip(bitmap, srcY0, srcY1, bgColor, row)
                         drawSrcY0 = 0
                         drawSrcY1 = stripBmp.height
                     }
                     isMonster -> {
-                        stripBmp = extractCleanMonsterStrip(bitmap, srcY0, srcY1, bgColor)
+                        stripBmp = extractCleanMonsterStrip(bitmap, srcY0, srcY1, bgColor, row)
                         drawSrcY0 = 0
                         drawSrcY1 = stripBmp.height
                     }

@@ -183,6 +183,26 @@ class TamaColorSession {
         }
     }
 
+    fun setRemoteLinkPeer(peer: KotlinColorCore?) {
+        synchronized(coreLock) {
+            activeCore.get()?.setLinkPeer(peer)
+        }
+    }
+
+    fun deliverRemoteGpioIrBytes(data: ByteArray) {
+        activeCore.get()?.receiveGpioIrBytes(data)
+    }
+
+    fun deliverRemoteUartBytes(data: ByteArray) {
+        activeCore.get()?.receiveUartBytes(data)
+    }
+
+    fun setNfcTouch(on: Boolean) {
+        synchronized(coreLock) {
+            activeCore.get()?.setNfcTouch(on)
+        }
+    }
+
     fun sendNfcPayload(data: ByteArray) {
         synchronized(coreLock) {
             activeCore.get()?.receiveNfcPayload(data)

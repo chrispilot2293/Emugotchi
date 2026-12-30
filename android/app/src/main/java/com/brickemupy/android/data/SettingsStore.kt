@@ -57,7 +57,8 @@ data class AppPreferencesState(
     val keepColorDisplayAwake: Boolean = false,
     val attentionCallNotifications: Boolean = false,
     val customSessions: List<CustomTamaSession> = emptyList(),
-    val onboardingCompleted: Boolean = false
+    val onboardingCompleted: Boolean = false,
+    val onlineRelayUrl: String = ""
 ) {
     companion object {
         const val E23_BRICK_GAME_ID = "5309350f-016e-420a-b04d-38dca5d5a303"
@@ -141,6 +142,7 @@ class SettingsStore(private val context: Context) {
         val ATTENTION_CALL_NOTIFICATIONS = booleanPreferencesKey("attention_call_notifications")
         val CUSTOM_SESSIONS_JSON = stringPreferencesKey("custom_sessions_json")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val ONLINE_RELAY_URL = stringPreferencesKey("online_relay_url")
     }
 
     val stateFlow: Flow<AppPreferencesState> = context.dataStore.data.map { prefs ->
@@ -211,7 +213,8 @@ class SettingsStore(private val context: Context) {
             keepColorDisplayAwake = prefs[Keys.KEEP_COLOR_DISPLAY_AWAKE] ?: false,
             attentionCallNotifications = prefs[Keys.ATTENTION_CALL_NOTIFICATIONS] ?: false,
             customSessions = customSessions,
-            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+            onlineRelayUrl = prefs[Keys.ONLINE_RELAY_URL] ?: ""
         )
     }
 
@@ -469,6 +472,17 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
         context.dataStore.edit { it[Keys.ONBOARDING_COMPLETED] = completed }
+    }
+
+    suspend fun setOnlineRelayUrl(url: String) {
+        context.dataStore.edit { prefs ->
+            val cleaned = url.trim()
+            if (cleaned.isEmpty()) {
+                prefs.remove(Keys.ONLINE_RELAY_URL)
+            } else {
+                prefs[Keys.ONLINE_RELAY_URL] = cleaned
+            }
+        }
     }
 
     suspend fun mergeCustomSessions(sessions: List<CustomTamaSession>) {

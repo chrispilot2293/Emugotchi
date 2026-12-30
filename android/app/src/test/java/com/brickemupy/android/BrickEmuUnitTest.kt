@@ -1451,7 +1451,7 @@ class BrickEmuUnitTest {
 
         // 3. Cortex-M3 MyLab & Snapdragon Wear fast-mode grain constants
         assertEquals(256, com.brickemupy.android.cores.capybara.CortexM3Cpu.GRAIN_PERIPHERIQUES)
-        assertEquals(1024, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
+        assertEquals(2048, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
         assertEquals(1024, com.brickemupy.android.cores.capybara.CortexM3Cpu.WATCH_GRAIN_PERIPHERIQUES)
     }
 
@@ -1670,7 +1670,7 @@ class BrickEmuUnitTest {
         assertEquals(0xFF00FF00.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0x07E0])
         assertEquals(0xFF0000FF.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0x001F])
         assertEquals(1_680_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
-        assertEquals(2_700_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
+        assertEquals(2_560_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
 
         // 7. S1C33 (+C / iD / iD L / 4U / M!x) Date & Time Sync + BCD leap-year + needsCalendarResync
         val idState = com.brickemupy.android.cores.s1c33.S1C33State(
@@ -1903,10 +1903,10 @@ class BrickEmuUnitTest {
         gp.write32(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE + 0x08, 0x004D)
         assertTrue("GPBT03 UART divisor write must emit register diagnostic line", diagLines.any { it.contains("GPBT03 UART") })
 
-        // 3. MyLab +12.5% pacing bump leaves Base Paradise untouched
+        // 3. MyLab high-throughput pacing leaves Base Paradise untouched
         assertEquals(1_680_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
-        assertEquals(2_700_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
-        assertEquals(1024, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
+        assertEquals(2_560_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
+        assertEquals(2048, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
     }
 
     @Test
@@ -1930,6 +1930,61 @@ class BrickEmuUnitTest {
         smart.setTouchState(0) // finger lifted after 6 frames (>5-frame minimum hold)
         smart.stepFrame(0, 1, true, 0.0, fb)
         assertEquals("CTS must release immediately to 400 after normal 6-frame tap lift (no lingering multi-tap!)", 400, smart.read(0x7AC9))
+    }
+
+    @Test
+    fun v368_releaseVerification() {
+        // 1. App-to-App Multiplayer binary framing & HelloInfo round-trip
+        val proto = com.brickemupy.android.multiplayer.EmugotchiLinkProtocol
+        val hello = com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.HelloInfo(
+            modelId = "tama-id-jp",
+            displayName = "Tamagotchi iD (JP)",
+            core = "s1c33",
+            colorDeviceKey = "id",
+            deviceName = "Pixel 9",
+            appVersion = "3.6.8"
+        )
+        val frame = proto.encodeFrame(proto.TYPE_HELLO, proto.encodeHello(hello))
+        val decoded = proto.decodeFrame(frame)
+        org.junit.Assert.assertNotNull(decoded)
+        assertEquals(proto.TYPE_HELLO, decoded!!.type)
+        val decodedHello = proto.decodeHello(decoded.payload)
+        assertEquals(hello, decodedHello)
+
+        // 2. Room code normalization, formatting, URL building & AES-256-GCM E2E room encryption
+        val code = proto.generateRoomCode()
+        assertEquals(6, code.length)
+        val formatted = proto.formatRoomCode(code)
+        assertTrue(formatted.contains("-"))
+        assertEquals(code, proto.normalizeRoomCode(formatted.lowercase()))
+
+        val endpoint = com.brickemupy.android.multiplayer.OnlineRelayTransport.buildRoomEndpointUrl(
+            "wss://relay.example.com",
+            code
+        )
+        assertEquals("wss://relay.example.com/room/$code", endpoint)
+
+        val secretPayload = byteArrayOf(0xC0.toByte(), 0xFF.toByte(), 0x3F, 0xC1.toByte())
+        val ct = com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.RoomCrypto.encrypt(formatted, secretPayload)
+        assertFalse("Ciphertext must not match plaintext", ct.contentEquals(secretPayload))
+        val pt = com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.RoomCrypto.decrypt(code, ct)
+        org.junit.Assert.assertNotNull(pt)
+        assertTrue("Decrypted payload must match original", pt!!.contentEquals(secretPayload))
+        org.junit.Assert.assertNull(
+            "Wrong room code must fail AES-GCM auth tag",
+            com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.RoomCrypto.decrypt("WRONG1", ct)
+        )
+
+        // 3. Direct LAN IP:Port parser
+        val parsed = com.brickemupy.android.multiplayer.LanLinkTransport.parseHostAndPort("192.168.1.42:49152")
+        assertEquals("192.168.1.42" to 49152, parsed)
+        org.junit.Assert.assertNull(com.brickemupy.android.multiplayer.LanLinkTransport.parseHostAndPort("invalid"))
+
+        // 4. Base Paradise unchanged & MyLab cycle scaling active
+        val cpu = com.brickemupy.android.cores.capybara.CortexM3Cpu()
+        cpu.myLabFastMode = true
+        assertEquals(2048, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
+        assertEquals(1_680_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
     }
 }
 

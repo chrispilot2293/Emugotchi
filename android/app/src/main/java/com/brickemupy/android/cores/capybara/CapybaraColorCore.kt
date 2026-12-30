@@ -1015,16 +1015,16 @@ class CapybaraColorCore private constructor(
 
         private const val CYCLES_PER_FRAME: Long = 1_600_000L // 96 MHz / 60 Hz baseline (Watch / reference)
         const val PARADISE_CYCLES_PER_FRAME: Long = 1_680_000L // +5% real-device pacing boost for Base Paradise (unchanged)
-        const val MYLAB_CYCLES_PER_FRAME: Long = 2_700_000L // Additional +12.5% pacing boost for Paradise My Lab
+        const val MYLAB_CYCLES_PER_FRAME: Long = 2_560_000L // High-throughput real-device pacing for Paradise My Lab
         private const val CYCLES_PER_CHUNK: Long = 168_000L // 10 audio slices per 60 Hz frame
-        private const val MYLAB_CYCLES_PER_CHUNK: Long = 675_000L // 4 high-throughput slices per My Lab frame
+        private const val MYLAB_CYCLES_PER_CHUNK: Long = 640_000L // 4 high-throughput slices per My Lab frame
         private const val WATCH_CYCLES_PER_CHUNK: Long = 800_000L // 2 slices/frame on Snapdragon Wear OS
         private const val INSTRUCTIONS_PER_CHUNK: Int = 16_000
-        private const val MYLAB_INSTRUCTIONS_PER_CHUNK: Int = 165_000
+        private const val MYLAB_INSTRUCTIONS_PER_CHUNK: Int = 160_000
         private const val WATCH_INSTRUCTIONS_PER_CHUNK: Int = 60_000
         private const val MAX_CHUNKS_PER_FRAME: Int = 128
         private const val FRAME_BUDGET_NS: Long = 25_000_000L // 25 ms headroom for full +5% Paradise target
-        private const val MYLAB_FRAME_BUDGET_NS: Long = 50_000_000L // Extra headroom for MyLab 160x128/SD bursts
+        private const val MYLAB_FRAME_BUDGET_NS: Long = 34_000_000L // Smoother frame cadence paired with 2x/3x MyLab cycle scaling
         private const val WATCH_FRAME_BUDGET_NS: Long = 28_000_000L // Clean watch frame pacing on Cortex-A53
         private const val PLAFOND_ATTENTE: Int = 65_536
         private const val WFI_OPCODE: Int = 0xBF30

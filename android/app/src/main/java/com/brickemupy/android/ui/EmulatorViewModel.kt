@@ -36,6 +36,11 @@ import com.brickemupy.android.BuildConfig
 import com.brickemupy.android.irda.UsbIrdaDeviceInfo
 import com.brickemupy.android.irda.UsbIrdaManager
 import com.brickemupy.android.irda.UsbIrdaState
+import com.brickemupy.android.multiplayer.DiscoveredPeer
+import com.brickemupy.android.multiplayer.EmugotchiLinkProtocol
+import com.brickemupy.android.multiplayer.LanLinkTransport
+import com.brickemupy.android.multiplayer.RemoteLinkManager
+import com.brickemupy.android.multiplayer.RemoteLinkUiState
 import com.brickemupy.android.util.AppUpdateManager
 import com.brickemupy.android.util.AppUpdateUiState
 import com.brickemupy.android.util.PhoneAttentionNotifier
@@ -102,6 +107,7 @@ data class EmulatorUiState(
     val active4uTouchSpot: Boolean = false,
     val linkedPeerGame: BrickGameEntry? = null,
     val linkedPeerScene: BrickSvgScene? = null,
+    val remoteLinkState: RemoteLinkUiState = RemoteLinkUiState(),
     val pixCameraLive: Boolean = false,
     val pixCameraPermissionGranted: Boolean = false,
     val pixCameraStatus: String? = null,
@@ -178,6 +184,89 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
     )
 
+    private val remoteLinkManager: RemoteLinkManager = RemoteLinkManager(
+        context = appContext,
+        localHelloProvider = {
+            val g = _uiState.value.activeGame ?: return@RemoteLinkManager null
+            EmugotchiLinkProtocol.HelloInfo(
+                modelId = g.id,
+                displayName = g.displayName,
+                core = g.core,
+                colorDeviceKey = g.linkProtocolKey ?: g.colorDeviceKeyOverride ?: "",
+                deviceName = LanLinkTransport.localDeviceLabel(),
+                appVersion = BuildConfig.VERSION_NAME
+            )
+        },
+        compatibilityChecker = { peerHello ->
+            val active = _uiState.value.activeGame
+            if (active == null || !active.supportsLinking) {
+                false to "Current handheld does not support linking."
+            } else {
+                val catalogPeer = _uiState.value.catalog.firstOrNull { it.id == peerHello.modelId }
+                    ?: _uiState.value.catalog.firstOrNull {
+                        it.core.equals(peerHello.core, ignoreCase = true) &&
+                            (peerHello.colorDeviceKey.isBlank() ||
+                                (it.linkProtocolKey ?: it.colorDeviceKeyOverride ?: "").equals(peerHello.colorDeviceKey, ignoreCase = true))
+                    }
+                val compatible = if (catalogPeer != null) {
+                    active.canLinkWith(catalogPeer)
+                } else {
+                    active.core.equals(peerHello.core, ignoreCase = true)
+                }
+                if (compatible) {
+                    true to "Linked with ${peerHello.deviceName} (${peerHello.displayName})"
+                } else {
+                    false to "Incompatible handhelds: ${active.displayName} cannot link with ${peerHello.displayName}."
+                }
+            }
+        },
+        onDeliverColorIrUart = { bytes ->
+            if (isColorSessionActive) colorSession.deliverExternalIrUartBytes(bytes)
+        },
+        onDeliverColorGpioIr = { bytes ->
+            if (isColorSessionActive) colorSession.deliverRemoteGpioIrBytes(bytes)
+        },
+        onDeliverColorNfc = { bytes ->
+            if (isColorSessionActive) colorSession.sendNfcPayload(bytes)
+        },
+        onDeliverColorUartRaw = { bytes ->
+            if (isColorSessionActive) colorSession.deliverRemoteUartBytes(bytes)
+        },
+        onDeliverClassicIr = { bytes ->
+            if (!isColorSessionActive) bridge.deliverExternalIrBytes(bytes)
+        },
+        onDeliverClassicPin = { level ->
+            if (!isColorSessionActive) bridge.deliverRemotePinState(level)
+        },
+        onRemoteNfcTouchTriggered = {
+            if (isColorSessionActive) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    colorSession.setNfcTouch(true)
+                    delay(380L)
+                    colorSession.setNfcTouch(false)
+                }
+            }
+        },
+        onPeerAttachedStateChanged = { attached ->
+            if (attached) {
+                if (isColorSessionActive) {
+                    colorSession.setRemoteLinkPeer(remoteLinkManager.remoteColorPeer)
+                } else {
+                    bridge.setRemoteLinkPeer(remoteLinkManager.remoteClassicPeer)
+                }
+            } else {
+                // Only detach if no local dual-screen peer is active
+                if (_uiState.value.linkedPeerGame == null) {
+                    if (isColorSessionActive) {
+                        colorSession.setRemoteLinkPeer(null)
+                    } else {
+                        bridge.setRemoteLinkPeer(null)
+                    }
+                }
+            }
+        }
+    )
+
     private val attentionDetector = AttentionCallDetector { reason ->
         val active = _uiState.value.activeGame ?: return@AttentionCallDetector
         if (_uiState.value.prefs.attentionCallNotifications) {
@@ -226,6 +315,11 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         com.brickemupy.android.cores.t7.T7SvgOverlay.init(appContext)
         audioEngine.start()
         usbIrdaManager.register()
+        viewModelScope.launch {
+            remoteLinkManager.state.collect { rState ->
+                _uiState.update { it.copy(remoteLinkState = rState) }
+            }
+        }
         _uiState.update {
             it.copy(
                 pixCameraPermissionGranted = pixCameraController.hasCameraPermission(),
@@ -578,6 +672,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                                 }
                                 colorSession.setSpeed(prefs.emulationSpeed)
                                 colorSession.setExternalIrBridge(usbIrdaManager)
+                                if (remoteLinkManager.state.value.isConnected) {
+                                    colorSession.setRemoteLinkPeer(remoteLinkManager.remoteColorPeer)
+                                }
                                 usbIrdaManager.setActiveDeviceProtocol(entry.linkProtocolKey)
                             }
                             started // All Color Tamagotchis (S1C33, ON/Meets, Paradise) have hardware RTC!
@@ -591,6 +688,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                             )
                             bridge.setSpeed(prefs.emulationSpeed)
                             bridge.setExternalIrBridge(usbIrdaManager)
+                            if (remoteLinkManager.state.value.isConnected) {
+                                bridge.setRemoteLinkPeer(remoteLinkManager.remoteClassicPeer)
+                            }
                             usbIrdaManager.setActiveDeviceProtocol(entry.linkProtocolKey)
                             supported
                         }
@@ -1714,6 +1814,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     fun startLinkedPeerDevice(peerEntry: BrickGameEntry) {
         val active = _uiState.value.activeGame ?: return
         if (_uiState.value.isStopped) return
+        remoteLinkManager.disconnect(silent = true)
         viewModelScope.launch {
             sessionMutex.withLock {
                 withContext(Dispatchers.IO) {
@@ -2418,10 +2519,115 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    // --- App-to-App Multiplayer (Experimental Trial: Wi-Fi LAN, Bluetooth RFCOMM, Online Room Relay) ---
+
+    fun startMultiplayerDiscovery() {
+        remoteLinkManager.startWifiDiscovery()
+        remoteLinkManager.refreshBluetoothPairedPeers()
+    }
+
+    fun stopMultiplayerDiscovery() {
+        remoteLinkManager.stopDiscovery()
+    }
+
+    fun refreshBluetoothMultiplayerPeers() {
+        remoteLinkManager.refreshBluetoothPairedPeers()
+    }
+
+    fun startWifiMultiplayerHost() {
+        viewModelScope.launch {
+            if (_uiState.value.linkedPeerGame != null) {
+                stopLinkedPeerDevice()
+            }
+            remoteLinkManager.startWifiHost()
+        }
+    }
+
+    fun connectWifiMultiplayer(host: String, port: Int) {
+        viewModelScope.launch {
+            if (_uiState.value.linkedPeerGame != null) {
+                stopLinkedPeerDevice()
+            }
+            remoteLinkManager.connectWifi(host, port)
+        }
+    }
+
+    fun connectWifiMultiplayerAddress(addressInput: String) {
+        val parsed = LanLinkTransport.parseHostAndPort(addressInput)
+        if (parsed == null) {
+            _uiState.update { it.copy(statusMessage = "Enter a valid IP:Port (e.g. 192.168.1.42:49152)") }
+            return
+        }
+        connectWifiMultiplayer(parsed.first, parsed.second)
+    }
+
+    fun startBluetoothMultiplayerHost() {
+        viewModelScope.launch {
+            if (_uiState.value.linkedPeerGame != null) {
+                stopLinkedPeerDevice()
+            }
+            remoteLinkManager.startBluetoothHost()
+        }
+    }
+
+    fun connectBluetoothMultiplayer(deviceAddress: String) {
+        viewModelScope.launch {
+            if (_uiState.value.linkedPeerGame != null) {
+                stopLinkedPeerDevice()
+            }
+            remoteLinkManager.connectBluetooth(deviceAddress)
+        }
+    }
+
+    fun connectDiscoveredMultiplayerPeer(peer: DiscoveredPeer) {
+        when (peer.transport) {
+            com.brickemupy.android.multiplayer.MultiplayerTransportKind.WIFI_LAN ->
+                connectWifiMultiplayer(peer.address, peer.port)
+            com.brickemupy.android.multiplayer.MultiplayerTransportKind.BLUETOOTH ->
+                connectBluetoothMultiplayer(peer.address)
+            else -> {}
+        }
+    }
+
+    fun saveOnlineRelayUrl(url: String) {
+        viewModelScope.launch {
+            settingsStore.setOnlineRelayUrl(url)
+        }
+    }
+
+    fun createAndJoinOnlineRoom(relayUrl: String): String {
+        val code = EmugotchiLinkProtocol.generateRoomCode()
+        joinOnlineRoom(relayUrl, code)
+        return EmugotchiLinkProtocol.formatRoomCode(code)
+    }
+
+    fun joinOnlineRoom(relayUrl: String, roomCode: String) {
+        viewModelScope.launch {
+            val cleanedUrl = relayUrl.trim()
+            if (cleanedUrl.isNotEmpty() && cleanedUrl != _uiState.value.prefs.onlineRelayUrl) {
+                settingsStore.setOnlineRelayUrl(cleanedUrl)
+            }
+            if (_uiState.value.linkedPeerGame != null) {
+                stopLinkedPeerDevice()
+            }
+            remoteLinkManager.connectOnlineRoom(cleanedUrl, roomCode)
+        }
+    }
+
+    fun triggerRemoteMultiplayerBump() {
+        remoteLinkManager.triggerRemoteNfcBump()
+        _uiState.update { it.copy(statusMessage = "Triggered synced NFC / Bump on both phones") }
+    }
+
+    fun disconnectRemoteMultiplayer() {
+        remoteLinkManager.disconnect(silent = false)
+    }
+
     override fun onCleared() {
         super.onCleared()
         pixCameraController.stop()
         usbIrdaManager.unregister()
+        remoteLinkManager.shutdown()
         PhoneWearMirrorHub.setMainAppForeground(false)
         PhoneWearMirrorHub.setKeepAliveEngineActive(false)
         PhoneWearMirrorHub.registerForegroundInputHandler(null)
