@@ -924,8 +924,21 @@ class SmartColorCore(
     }
 
     override fun setTouchState(touchMask: Int) {
-        touchRawMask = touchMask and 0xF
-        // Also immediately reflect press bits so poweredOff wake & CTS see it on the same frame
+        val next = touchMask and 0xF
+        val prev = touchRawMask
+        touchRawMask = next
+        // Edge-triggered minimum hold (5 frames ~83 ms) ensures quick taps register once on CTS
+        // WITHOUT adding 200 ms of sticky post-release hold that caused multi-taps & broken swipes!
+        val rising = next and prev.inv()
+        for (i in 0 until 4) {
+            val bit = 1 shl i
+            if ((rising and bit) != 0) {
+                touchHold[i] = 5
+            } else if ((next and bit) == 0 && next != 0 && touchHold[i] > 1) {
+                // Clean swipe handoff: when finger slides onto an adjacent pad, let old pad release in 1 frame
+                touchHold[i] = 1
+            }
+        }
         val combined = touchRawMask or currentHeldTouchBits()
         touchInternal = (combined and 3) or ((combined and 4) shl 1) or ((combined and 8) ushr 1)
     }
@@ -939,15 +952,13 @@ class SmartColorCore(
     }
 
     private fun updateTouchHoldForFrame() {
-        // Upstream core.c: Smart scans CTS pads in turn and misses touches shorter than ~10 frames; hold >= 12 frames.
+        // Count down minimum hold EVERY frame (including while finger is held!) so normal taps (>=83ms)
+        // release on the exact frame the user lifts their finger — zero auto-repeat double-taps!
         var combined = touchRawMask
         for (i in 0 until 4) {
-            val bit = 1 shl i
-            if ((touchRawMask and bit) != 0) {
-                touchHold[i] = 12
-            } else if (touchHold[i] > 0) {
+            if (touchHold[i] > 0) {
+                combined = combined or (1 shl i)
                 touchHold[i]--
-                combined = combined or bit
             }
         }
         touchInternal = (combined and 3) or ((combined and 4) shl 1) or ((combined and 8) ushr 1)

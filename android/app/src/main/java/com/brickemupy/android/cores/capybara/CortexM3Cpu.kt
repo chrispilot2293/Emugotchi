@@ -725,7 +725,7 @@ class CortexM3Cpu {
 
     companion object {
         const val GRAIN_PERIPHERIQUES: Int = 256
-        const val MYLAB_GRAIN_PERIPHERIQUES: Int = 768
+        const val MYLAB_GRAIN_PERIPHERIQUES: Int = 1024
         const val WATCH_GRAIN_PERIPHERIQUES: Int = 1024
         const val CACHE_SIZE: Int = 1 shl 14
         const val CACHE_MASK: Int = CACHE_SIZE - 1

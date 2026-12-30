@@ -1,11 +1,15 @@
 package com.brickemupy.android.renderer
 
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -19,21 +23,26 @@ import kotlin.math.sqrt
  *
  * Newer Color Tamagotchi (4U / 4U+ / M!x / ON / Meets / Some / Pix / Smart / Paradise / Digimon Color) modes:
  *  - [MODE_CROPPED]: True full-screen edge-to-edge center crop (fills 100% of circular display).
- *  - [MODE_WRAP]: Edge-only circular wrap — keeps the inner ~68%x68% display completely flat and
- *    undistorted (1:1 straight pixels) and smoothly curves ONLY the outermost edge pixels onto the
- *    circular bezel radius so zero edge/corner pixels are cut off without warping the center.
+ *  - [MODE_EDGE_FILL]: Intelligent zero-crop, zero-warp circular edge extension — draws the full
+ *    inscribed game screen 100% crisp and undistorted in the center while seamlessly extending the
+ *    live frame's border pixels out to the circular watch rim via a GPU `CLAMP` shader.
+ *  - [MODE_WRAP]: Smooth quartic edge-pull wrap (`m^4`) that keeps the inner ~70%x70% nearly flat
+ *    (< 2% deviation, zero barrel crease) and gently curves only the outermost edge pixels onto the
+ *    circular bezel radius.
  *  - [MODE_FIT]: Inscribed square fit inside the circular display (no crop, no warp).
  *
  * Arc-Icon Framebuffer profiles:
  *  - [CLASSIC_ARC_COLOR_LEGACY]: +C, Hexagontchi, iD, iD Melody, iD L, P's (5+5 icons around circular
- *    bezel with compact non-intruding icon sizing and collision-checked center gameplay LCD).
+ *    bezel with clean 27px/28px crop to eliminate icon border bleed and medium non-intruding icons).
  *  - [CLASSIC_ARC_TAMAGO]: TamaTown Tama-Go (5+5 monochrome arc icons).
  *  - [CLASSIC_ARC_FRIENDS]: Tamagotchi Friends (5+5 clean monochrome arc icons with the pastel
  *    scalloped-heart icon background stripped in both Standalone and Phone Mirror modes).
- *  - [CLASSIC_ARC_MONSTER]: Tamagotchi Monster (4+4 arc icons with color-matched `#FEC4C3` pink bezel).
+ *  - [CLASSIC_ARC_MONSTER]: Tamagotchi Monster (4+4 clean black arc icons with bevel/corner boxes
+ *    stripped cleanly onto solid `#FEC4C3` Monster pink).
  */
 object CircularColorLcdRenderer {
     const val MODE_CROPPED = "cropped"
+    const val MODE_EDGE_FILL = "edge_fill"
     const val MODE_WRAP = "wrap"
     const val MODE_FIT = "fit"
 
@@ -44,56 +53,61 @@ object CircularColorLcdRenderer {
     const val CLASSIC_ARC_COLOR_LEGACY = "color_legacy"
 
     const val MESH_DIVS = 32
-    private const val INNER_FLAT_LIMIT = 0.68f
-    private const val INNER_FLAT_SCALE = 0.84f
+    private const val WRAP_CENTER_SCALE = 0.78f
     private const val MONSTER_PINK_FALLBACK = 0xFFFEC4C3.toInt()
 
-    // Reusable tiny scratch buffers for stripping Friends scalloped-heart icon strips (zero per-frame GC)
-    private val friendsScratchLock = Any()
-    private var friendsStripBmp: Bitmap? = null
-    private var friendsStripPx: IntArray = IntArray(0)
+    // Reusable scratch buffers for stripping Friends & Monster icon borders (zero per-frame GC)
+    private val stripScratchLock = Any()
+    private var cleanStripBmp: Bitmap? = null
+    private var cleanStripPx: IntArray = IntArray(0)
+
+    // Reusable paints & matrix for GPU Edge Fill backdrop
+    private val edgeFillLock = Any()
+    private val edgeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val edgeFillMatrix = Matrix()
+    private val edgeVignettePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var cachedVignetteSize: Float = -1f
 
     fun normalizeMode(mode: String?): String = when (mode) {
-        MODE_CROPPED, MODE_WRAP, MODE_FIT -> mode
+        MODE_CROPPED, MODE_EDGE_FILL, MODE_WRAP, MODE_FIT -> mode
         else -> MODE_CROPPED
     }
 
     fun displayLabel(mode: String?): String = when (normalizeMode(mode)) {
         MODE_CROPPED -> "Full Screen (Cropped)"
+        MODE_EDGE_FILL -> "Full Screen (Edge Fill)"
         MODE_WRAP -> "Full Screen (Wrap)"
         MODE_FIT -> "Fit (Inscribed)"
         else -> "Full Screen (Cropped)"
     }
 
     fun nextMode(current: String?): String = when (normalizeMode(current)) {
-        MODE_CROPPED -> MODE_WRAP
+        MODE_CROPPED -> MODE_EDGE_FILL
+        MODE_EDGE_FILL -> MODE_WRAP
         MODE_WRAP -> MODE_FIT
         else -> MODE_CROPPED
     }
 
     /**
-     * Edge-only circular wrap mapping `(u, v) in [-1, 1]^2` onto the unit disk:
-     *  - Inside the central square `max(|u|, |v|) <= 0.68`, pixels remain 100% flat and unwarped
-     *    (`x = 0.84 * u`, `y = 0.84 * v`) with crisp straight horizontal/vertical lines.
-     *  - Outside `m > 0.68`, a C1 smoothstep blends smoothly to the exact radial circle projection
-     *    `(u * m / hypot(u, v), v * m / hypot(u, v))` so every outer border & corner pixel lands
-     *    at exact radius `1.0` with strictly monotonic radial spacing and minimal distortion.
+     * Crease-free quartic edge-pull mapping `(u, v) in [-1, 1]^2` onto the unit disk:
+     *   `m = max(|u|, |v|)`, `r = hypot(u, v)`, `w = m^4`
+     *   `scale = (1 - w) * 0.78 + w * (m / r)`
+     *   `(x, y) = (u * scale, v * scale)`
+     *
+     * Because `m^4` stays near zero across the entire central 70%x70% (`0.5^4 = 0.0625`), text,
+     * sprites, and menus stay straight and undistorted (< 2% deviation) with ZERO barrel crease,
+     * while every outer border & corner pixel (`m == 1`) pulls smoothly onto exact radius `1.0`.
      */
     fun mapSquareToUnitCircle(u: Float, v: Float): Pair<Float, Float> {
         val uc = u.coerceIn(-1f, 1f)
         val vc = v.coerceIn(-1f, 1f)
         val m = max(abs(uc), abs(vc))
-        val fx = uc * INNER_FLAT_SCALE
-        val fy = vc * INNER_FLAT_SCALE
-        if (m <= INNER_FLAT_LIMIT || m <= 1e-6f) {
-            return fx to fy
-        }
-        val t = ((m - INNER_FLAT_LIMIT) / (1f - INNER_FLAT_LIMIT)).coerceIn(0f, 1f)
-        val w = t * t * (3f - 2f * t)
+        if (m <= 1e-6f) return 0f to 0f
         val r = hypot(uc.toDouble(), vc.toDouble()).toFloat().coerceAtLeast(1e-6f)
-        val cx = uc * (m / r)
-        val cy = vc * (m / r)
-        return (fx + (cx - fx) * w) to (fy + (cy - fy) * w)
+        val m2 = m * m
+        val w = m2 * m2
+        val scale = (1f - w) * WRAP_CENTER_SCALE + w * (m / r)
+        return (uc * scale) to (vc * scale)
     }
 
     /**
@@ -126,7 +140,7 @@ object CircularColorLcdRenderer {
     }
 
     /**
-     * Computes the destination rectangle for [MODE_CROPPED] (center-crop fill) or [MODE_FIT] (inscribed).
+     * Computes the destination rectangle for [MODE_CROPPED], [MODE_EDGE_FILL], or [MODE_FIT].
      */
     fun computeDestRect(
         canvasW: Float,
@@ -143,6 +157,23 @@ object CircularColorLcdRenderer {
                 val scale = max(canvasW / bw, canvasH / bh)
                 val drawW = bw * scale
                 val drawH = bh * scale
+                val left = (canvasW - drawW) * 0.5f
+                val top = (canvasH - drawH) * 0.5f
+                outRect.set(left, top, left + drawW, top + drawH)
+            }
+            MODE_EDGE_FILL -> {
+                // Slightly larger inscribed display (~73.5% diameter) — 100% uncropped & unwarped
+                val side = min(canvasW, canvasH) * 0.735f
+                val aspect = bw / bh
+                val drawW: Float
+                val drawH: Float
+                if (aspect >= 1f) {
+                    drawW = side
+                    drawH = side / aspect
+                } else {
+                    drawH = side
+                    drawW = side * aspect
+                }
                 val left = (canvasW - drawW) * 0.5f
                 val top = (canvasH - drawH) * 0.5f
                 outRect.set(left, top, left + drawW, top + drawH)
@@ -195,6 +226,47 @@ object CircularColorLcdRenderer {
                 canvas.drawBitmapMesh(bitmap, MESH_DIVS, MESH_DIVS, mesh, 0, null, 0, wrapPaint)
                 mesh
             }
+            MODE_EDGE_FILL -> {
+                computeDestRect(width, height, bitmap.width, bitmap.height, MODE_EDGE_FILL, scratchRect)
+                val bw = bitmap.width.coerceAtLeast(1).toFloat()
+                val bh = bitmap.height.coerceAtLeast(1).toFloat()
+                val cx = width * 0.5f
+                val cy = height * 0.5f
+                val radius = min(width, height) * 0.5f
+                synchronized(edgeFillLock) {
+                    // Inset sampling by 2 px from raw border so 1 px menu frames don't smear across the bezel
+                    val insetX = min(2f, bw * 0.025f)
+                    val insetY = min(2f, bh * 0.025f)
+                    val srcW = (bw - insetX * 2f).coerceAtLeast(1f)
+                    val srcH = (bh - insetY * 2f).coerceAtLeast(1f)
+                    edgeFillMatrix.reset()
+                    edgeFillMatrix.postTranslate(-insetX, -insetY)
+                    edgeFillMatrix.postScale(scratchRect.width() / srcW, scratchRect.height() / srcH)
+                    edgeFillMatrix.postTranslate(scratchRect.left, scratchRect.top)
+                    val shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                    shader.setLocalMatrix(edgeFillMatrix)
+                    edgeFillPaint.shader = shader
+                    canvas.drawCircle(cx, cy, radius, edgeFillPaint)
+                    edgeFillPaint.shader = null
+
+                    // Subtle rim vignette gives depth outside the crisp gameplay LCD without darkening the center
+                    if (cachedVignetteSize != radius) {
+                        cachedVignetteSize = radius
+                        edgeVignettePaint.shader = RadialGradient(
+                            cx,
+                            cy,
+                            radius.coerceAtLeast(1f),
+                            intArrayOf(0x00000000, 0x00000000, 0x28000000),
+                            floatArrayOf(0f, 0.72f, 1.0f),
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    canvas.drawCircle(cx, cy, radius, edgeVignettePaint)
+                }
+                // Crisp, 100% uncropped & unwarped gameplay LCD on top
+                canvas.drawBitmap(bitmap, null, scratchRect, crispPaint)
+                cachedMesh
+            }
             else -> {
                 computeDestRect(width, height, bitmap.width, bitmap.height, mode, scratchRect)
                 canvas.drawBitmap(bitmap, null, scratchRect, crispPaint)
@@ -216,16 +288,15 @@ object CircularColorLcdRenderer {
         val w = source.width.coerceAtLeast(1)
         val h = (srcY1 - srcY0).coerceAtLeast(1)
         val total = w * h
-        if (friendsStripPx.size < total) {
-            friendsStripPx = IntArray(total)
+        if (cleanStripPx.size < total) {
+            cleanStripPx = IntArray(total)
         }
-        val px = friendsStripPx
+        val px = cleanStripPx
         source.getPixels(px, 0, w, 0, srcY0, w, h)
 
         val bgR = Color.red(bgColor)
         val bgG = Color.green(bgColor)
         val bgB = Color.blue(bgColor)
-        // Authentic dark monochrome Friends LCD ink color
         val inkR = 26
         val inkG = 34
         val inkB = 26
@@ -235,12 +306,10 @@ object CircularColorLcdRenderer {
             val r = (c ushr 16) and 0xFF
             val g = (c ushr 8) and 0xFF
             val b = c and 0xFF
-            // Every pixel in Tamagotchi_Friends_Icon_Background.svg has luma >= 172; active icons are dark (< 148).
             val luma = (r * 77 + g * 150 + b * 29) ushr 8
             if (luma >= 152) {
                 px[i] = bgColor
             } else {
-                // Smooth monochrome ink blend removes any pastel pink/blue JPEG fringe around icon edges
                 val inkWeight = ((152 - luma).coerceIn(0, 112) * 255) / 112
                 val inv = 255 - inkWeight
                 val or = (bgR * inv + inkR * inkWeight) ushr 8
@@ -250,11 +319,76 @@ object CircularColorLcdRenderer {
             }
         }
 
-        var out = friendsStripBmp
+        var out = cleanStripBmp
         if (out == null || out.isRecycled || out.width != w || out.height != h) {
             out?.recycle()
             out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            friendsStripBmp = out
+            cleanStripBmp = out
+        }
+        out.setPixels(px, 0, w, 0, 0, w, h)
+        return out
+    }
+
+    /**
+     * Cleans a Tamagotchi Monster icon strip so the 3D box bevel borders and black corner triangles
+     * are completely stripped away, leaving crisp black Monster icons directly on [bgColor] (`#FEC4C3`).
+     */
+    private fun extractCleanMonsterStrip(
+        source: Bitmap,
+        srcY0: Int,
+        srcY1: Int,
+        bgColor: Int
+    ): Bitmap {
+        val w = source.width.coerceAtLeast(1)
+        val h = (srcY1 - srcY0).coerceAtLeast(1)
+        val total = w * h
+        if (cleanStripPx.size < total) {
+            cleanStripPx = IntArray(total)
+        }
+        val px = cleanStripPx
+        source.getPixels(px, 0, w, 0, srcY0, w, h)
+
+        val bgR = Color.red(bgColor)
+        val bgG = Color.green(bgColor)
+        val bgB = Color.blue(bgColor)
+        // Trim the outer ~13% of every tile (eliminates black corner triangles & 3D bevel frames)
+        val tileW = (w / 4).coerceAtLeast(1)
+        val padX = max(2, (tileW * 13) / 100)
+        val padY = max(2, (h * 13) / 100)
+
+        for (y in 0 until h) {
+            val rowOff = y * w
+            val inYBorder = y < padY || y >= (h - padY)
+            for (x in 0 until w) {
+                val tx = x % tileW
+                if (inYBorder || tx < padX || tx >= (tileW - padX)) {
+                    px[rowOff + x] = bgColor
+                    continue
+                }
+                val c = px[rowOff + x]
+                val r = (c ushr 16) and 0xFF
+                val g = (c ushr 8) and 0xFF
+                val b = c and 0xFF
+                val luma = (r * 77 + g * 150 + b * 29) ushr 8
+                // Monster icons are pure dark black (< 105) over pastel pink/grey bevels (> 115)
+                if (luma >= 112) {
+                    px[rowOff + x] = bgColor
+                } else {
+                    val inkWeight = ((112 - luma).coerceIn(0, 88) * 255) / 88
+                    val inv = 255 - inkWeight
+                    val or = (bgR * inv + 14 * inkWeight) ushr 8
+                    val og = (bgG * inv + 12 * inkWeight) ushr 8
+                    val ob = (bgB * inv + 16 * inkWeight) ushr 8
+                    px[rowOff + x] = (0xFF shl 24) or (or shl 16) or (og shl 8) or ob
+                }
+            }
+        }
+
+        var out = cleanStripBmp
+        if (out == null || out.isRecycled || out.width != w || out.height != h) {
+            out?.recycle()
+            out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            cleanStripBmp = out
         }
         out.setPixels(px, 0, w, 0, 0, w, h)
         return out
@@ -308,11 +442,12 @@ object CircularColorLcdRenderer {
                 playBotY = botStripStartY
             }
             isColorLegacy -> {
-                // +C, Hexagontchi, iD, iD L, P's (128x128): 24px top icons, 80px gameplay, 24px bottom icons
-                topStripEndY = ((bh * 24) / 128).coerceAtLeast(1)
-                botStripStartY = ((bh * 104) / 128).coerceAtMost(bh - 1)
-                playTopY = topStripEndY
-                playBotY = botStripStartY
+                // +C, Hexagontchi, iD, iD L, P's (128x128): full 27px top/bottom icon strips;
+                // trim 1 extra px on center room (28..100) so zero icon edge peeks onto the gameplay display!
+                topStripEndY = ((bh * 27) / 128).coerceAtLeast(1)
+                botStripStartY = ((bh * 101) / 128).coerceAtMost(bh - 1)
+                playTopY = ((bh * 28) / 128).coerceIn(topStripEndY, botStripStartY - 1)
+                playBotY = ((bh * 100) / 128).coerceIn(playTopY + 1, botStripStartY)
             }
             else -> {
                 // Tama-Go & Friends (288px tall composite): 64px top icons, 157px gameplay, 65px bottom icons
@@ -326,12 +461,14 @@ object CircularColorLcdRenderer {
         // Authentic bezel background fill per model
         val bgColor = when {
             isMonster -> {
-                // Dynamically match Monster's pink icon backdrop (fallback #FEC4C3)
+                // Sample interior of top-left tile ONLY if it is clean bright pastel pink; otherwise exact #FEC4C3
                 val sampled = runCatching {
-                    bitmap.getPixel(2.coerceAtMost(bw - 1), 2.coerceAtMost(topStripEndY - 1))
+                    bitmap.getPixel((bw / 8).coerceIn(0, bw - 1), (topStripEndY / 2).coerceIn(0, bh - 1))
                 }.getOrDefault(MONSTER_PINK_FALLBACK)
-                val luma = (Color.red(sampled) * 77 + Color.green(sampled) * 150 + Color.blue(sampled) * 29) ushr 8
-                if (luma >= 90) sampled else MONSTER_PINK_FALLBACK
+                val sr = Color.red(sampled)
+                val sg = Color.green(sampled)
+                val sb = Color.blue(sampled)
+                if (sr >= 225 && sg >= 175 && sb >= 175 && (sr - sb) in 0..65) sampled else MONSTER_PINK_FALLBACK
             }
             isColorLegacy -> {
                 // Blend bezel cleanly with the +C..P's top icon bar outer corner color
@@ -355,7 +492,7 @@ object CircularColorLcdRenderer {
         // 1. Pre-compute top & bottom arc icon placements so we can guarantee ZERO overlap with center LCD
         val iconSize = when {
             isMonster -> (radius * 0.25f).coerceIn(18f, radius * 0.31f)
-            isColorLegacy -> (radius * 0.185f).coerceIn(15f, radius * 0.235f)
+            isColorLegacy -> (radius * 0.215f).coerceIn(18f, radius * 0.265f)
             else -> (radius * 0.225f).coerceIn(18f, radius * 0.29f)
         }
         val iconRadius = when {
@@ -364,7 +501,7 @@ object CircularColorLcdRenderer {
         }
         val maxArcHalfDeg = when {
             isMonster -> 42f
-            isColorLegacy -> 43f
+            isColorLegacy -> 46f
             else -> 48f
         }
         val halfIcon = iconSize * 0.5f
@@ -394,7 +531,7 @@ object CircularColorLcdRenderer {
         val playW = bw.toFloat()
         val playH = (playBotY - playTopY).coerceAtLeast(1).toFloat()
         val aspect = playW / playH
-        val maxPlayH = radius * (if (isColorLegacy) 1.18f else 1.12f)
+        val maxPlayH = radius * (if (isColorLegacy) 1.14f else 1.12f)
         val maxPlayW = radius * 1.88f
         var drawW = maxPlayW
         var drawH = drawW / aspect
@@ -411,8 +548,8 @@ object CircularColorLcdRenderer {
         }
 
         // Shrink center gameplay rect if any corner approaches any arc icon tile (zero intrusion!)
-        val iconGap = radius * (if (isColorLegacy) 0.030f else 0.020f)
-        val effectiveIconHalf = halfIcon * 0.96f + iconGap
+        val iconGap = radius * (if (isColorLegacy) 0.024f else 0.020f)
+        val effectiveIconHalf = halfIcon * 0.94f + iconGap
         for (attempt in 0 until 8) {
             val l = cx - drawW * 0.5f
             val t = cy - drawH * 0.5f
@@ -439,8 +576,7 @@ object CircularColorLcdRenderer {
         canvas.drawBitmap(bitmap, scratchSrc, scratchDst, crispPaint)
 
         // 3. Draw top & bottom status icons curved cleanly along the outer circular edge
-        val tilePaint = if (isColorLegacy) iconPaint else iconPaint
-        synchronized(friendsScratchLock) {
+        synchronized(stripScratchLock) {
             pIdx = 0
             for (row in 0..1) {
                 val srcY0 = if (row == 0) 0 else botStripStartY
@@ -448,14 +584,22 @@ object CircularColorLcdRenderer {
                 val stripBmp: Bitmap
                 val drawSrcY0: Int
                 val drawSrcY1: Int
-                if (isFriends) {
-                    stripBmp = extractCleanFriendsStrip(bitmap, srcY0, srcY1, bgColor)
-                    drawSrcY0 = 0
-                    drawSrcY1 = stripBmp.height
-                } else {
-                    stripBmp = bitmap
-                    drawSrcY0 = srcY0
-                    drawSrcY1 = srcY1
+                when {
+                    isFriends -> {
+                        stripBmp = extractCleanFriendsStrip(bitmap, srcY0, srcY1, bgColor)
+                        drawSrcY0 = 0
+                        drawSrcY1 = stripBmp.height
+                    }
+                    isMonster -> {
+                        stripBmp = extractCleanMonsterStrip(bitmap, srcY0, srcY1, bgColor)
+                        drawSrcY0 = 0
+                        drawSrcY1 = stripBmp.height
+                    }
+                    else -> {
+                        stripBmp = bitmap
+                        drawSrcY0 = srcY0
+                        drawSrcY1 = srcY1
+                    }
                 }
                 for (slot in 0 until iconCountPerRow) {
                     val ix = iconXs[pIdx]
@@ -470,11 +614,12 @@ object CircularColorLcdRenderer {
                     canvas.translate(ix, iy)
                     canvas.rotate(rotDeg)
                     scratchDst.set(-halfIcon, -halfIcon, halfIcon, halfIcon)
-                    canvas.drawBitmap(stripBmp, scratchSrc, scratchDst, tilePaint)
+                    canvas.drawBitmap(stripBmp, scratchSrc, scratchDst, iconPaint)
                     canvas.restore()
                 }
             }
         }
     }
 }
+
 

@@ -315,6 +315,11 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
                 }
+                cmd.startsWith("TOUCH:") -> {
+                    val mask = cmd.removePrefix("TOUCH:").trim().toIntOrNull() ?: 0
+                    PhoneWearMirrorHub.setAudioRoutedToWatch(true)
+                    setSmartTouchMask(mask and 0xF)
+                }
                 cmd == "DIAL:UP" -> triggerDialZoomStep(+1)
                 cmd == "DIAL:DOWN" -> triggerDialZoomStep(-1)
                 cmd == "DIAL:STEP_UP" -> {

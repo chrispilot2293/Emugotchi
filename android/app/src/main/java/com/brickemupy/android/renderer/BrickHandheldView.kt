@@ -659,7 +659,7 @@ class BrickHandheldView(context: Context) : View(context) {
      * Maps a touch coordinate onto the Tamagotchi Smart 4-quadrant capacitive LCD:
      * bit0 = UL, bit1 = UR, bit2 = LL, bit3 = LR, or 0 if outside LCD.
      */
-    private fun hitTestSmartLcdQuadrant(viewX: Float, viewY: Float): Int {
+    private fun hitTestSmartLcdQuadrant(viewX: Float, viewY: Float, prevQuad: Int = 0): Int {
         val s = scene ?: return 0
         if (!isTouchScreenMode) return 0
         val lcd = s.lcdDisplayBounds
@@ -674,8 +674,30 @@ class BrickHandheldView(context: Context) : View(context) {
         if (sx < lcd.left - padX || sx > lcd.right + padX || sy < lcd.top - padY || sy > lcd.bottom + padY) {
             return 0
         }
-        val right = sx >= lcd.centerX()
-        val bottom = sy >= lcd.centerY()
+        val cx = lcd.centerX()
+        val cy = lcd.centerY()
+        val hystX = lcd.width() * 0.06f
+        val hystY = lcd.height() * 0.06f
+        val prevRight = (prevQuad and (2 or 8)) != 0
+        val prevBottom = (prevQuad and (4 or 8)) != 0
+        val right = if (prevQuad != 0) {
+            when {
+                sx >= cx + hystX -> true
+                sx <= cx - hystX -> false
+                else -> prevRight
+            }
+        } else {
+            sx >= cx
+        }
+        val bottom = if (prevQuad != 0) {
+            when {
+                sy >= cy + hystY -> true
+                sy <= cy - hystY -> false
+                else -> prevBottom
+            }
+        } else {
+            sy >= cy
+        }
         return when {
             !bottom && !right -> 1 // UL
             !bottom && right -> 2  // UR
@@ -785,12 +807,13 @@ class BrickHandheldView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_MOVE -> {
-                // Update Tamagotchi Smart swipe/drag across LCD quadrants
+                // Update Tamagotchi Smart swipe/drag across LCD quadrants with midline hysteresis
                 if (activeLcdTouchPointers.isNotEmpty()) {
                     for (i in 0 until event.pointerCount) {
                         val pid = event.getPointerId(i)
-                        if (pid in activeLcdTouchPointers) {
-                            val quad = hitTestSmartLcdQuadrant(event.getX(i), event.getY(i))
+                        val prevQuad = activeLcdTouchPointers[pid]
+                        if (prevQuad != null) {
+                            val quad = hitTestSmartLcdQuadrant(event.getX(i), event.getY(i), prevQuad)
                             if (quad != 0) {
                                 activeLcdTouchPointers[pid] = quad
                             } else {

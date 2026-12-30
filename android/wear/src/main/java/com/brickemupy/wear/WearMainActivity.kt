@@ -954,6 +954,31 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             }
         }
 
+        fun setSmartTouch(mask: Int) {
+            val clean = mask and 0xF
+            if (clean != 0) attentionDetector.onUserInput()
+            if (isLiveMirrorActive) {
+                sendRemoteCommand("TOUCH:$clean")
+            } else if (isLocalColorActive) {
+                colorSession.setTouchState(clean)
+            }
+        }
+
+        fun triggerSmartHomeButton() {
+            attentionDetector.onUserInput()
+            setSmartTouch(0)
+            pulseHaptic(doublePulse = true)
+            if (isLiveMirrorActive) {
+                sendRemoteCommand("PULSE:btnHome")
+            } else if (isLocalColorActive) {
+                scope.launch {
+                    colorSession.pressButton("btnHome")
+                    delay(180L)
+                    colorSession.releaseButton("btnHome")
+                }
+            }
+        }
+
         val currentShellSensorBtn = remember(activePrepared) {
             activePrepared?.buttonIds?.let { ControlDefaults.resolveShellTapSensor(it) }
         }
@@ -987,6 +1012,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         }
         val activeIsParadise = activePrepared?.item?.isParadiseTama == true ||
             (liveMirror && mirrorActiveRemote?.isParadiseTama == true)
+        val activeIsSmart = activePrepared?.item?.isSmartTama == true ||
+            (liveMirror && mirrorActiveRemote?.isSmartTama == true)
         val activeUsesFramebufferEngine = activePrepared?.item?.usesFramebufferEngine == true ||
             (liveMirror && mirrorActiveRemote?.usesFramebufferEngine == true)
         val activeClassicArcProfile = (if (liveMirror) mirrorActiveRemote?.classicArcProfile else null)
@@ -1102,6 +1129,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     fullScreenLcd = fullScreenLcd,
                     colorDisplayModeLabel = store.colorDisplayModeLabel(colorDisplayMode),
                     isColorTamaActive = activeIsColorTama,
+                    isSmartActive = activeIsSmart,
                     liveMirror = liveMirror,
                     mirrorTransportLabel = store.mirrorTransportDisplayName(mirrorTransport),
                     swipeControls = swipeControls,
@@ -1313,6 +1341,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     val usesFramebuffer = activeUsesFramebufferEngine
                     val classicArcProfile = activeClassicArcProfile
                     val isParadise = activeIsParadise
+                    val isSmart = activeIsSmart
                     val (btnA, btnB, btnC) = remember(prepared.buttonIds) {
                         ControlDefaults.resolveAbcButtons(prepared.buttonIds)
                     }
@@ -1411,22 +1440,124 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         }
                     }
 
-                    // Transparent Display Gesture Surface (always active on Paradise, in Arc Icon mode, or when Swipe Controls are ON):
-                    //   Swipe Right       -> A (move icon select forward)
-                    //   Single Tap        -> B (select / confirm)
-                    //   Fast Center Taps  -> Shell Tap Sensor (fend off Angel/Umino/Morino predators!)
-                    //   Swipe Left        -> C (cancel / exit menu)
-                    //   Two-Finger Tap    -> A + C (sound / combo)
-                    //   2-Finger 2x Tap   -> A + B (pause / clock set)
-                    //   Long Press (550ms)-> Paradise: Top 35% = Watch Quick Menu, Center/Bottom = Lab Dial Hold!
-                    //                        Other devices: Watch Quick Menu
-                    val hideBottomQuickBtns = useCircularFill || (swipeControls && isColorTama)
-                    if (swipeControls || useCircularFill || isParadise) {
+                    // Tamagotchi Smart Direct 4-Quadrant Capacitive Touch Surface on Wear OS:
+                    //   Tap / Drag / Swipe across UL/UR/LL/LR quadrants -> direct capacitive CTS touch mask!
+                    //   Long Press main screen (y >= 22%) -> Physical Home Button!
+                    //   Long Press top edge (y < 22%) OR Two-Finger Tap -> Watch Quick Menu!
+                    val hideBottomQuickBtns = useCircularFill || isSmart || (swipeControls && isColorTama)
+                    if (isSmart) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(liveMirror, isSmart) {
+                                    val tapMaxMovePx = 22.dp.toPx()
+                                    val longPressMs = 520L
+
+                                    fun mapSmartQuad(x: Float, y: Float, prevQuad: Int): Int {
+                                        val cx = size.width * 0.5f
+                                        val cy = size.height * 0.5f
+                                        val hx = size.width * 0.06f
+                                        val hy = size.height * 0.06f
+                                        val prevRight = (prevQuad and (2 or 8)) != 0
+                                        val prevBottom = (prevQuad and (4 or 8)) != 0
+                                        val right = if (prevQuad != 0) {
+                                            when {
+                                                x >= cx + hx -> true
+                                                x <= cx - hx -> false
+                                                else -> prevRight
+                                            }
+                                        } else {
+                                            x >= cx
+                                        }
+                                        val bottom = if (prevQuad != 0) {
+                                            when {
+                                                y >= cy + hy -> true
+                                                y <= cy - hy -> false
+                                                else -> prevBottom
+                                            }
+                                        } else {
+                                            y >= cy
+                                        }
+                                        return when {
+                                            !bottom && !right -> 1
+                                            !bottom && right -> 2
+                                            bottom && !right -> 4
+                                            else -> 8
+                                        }
+                                    }
+
+                                    awaitEachGesture {
+                                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                                        val startPos = firstDown.position
+                                        var maxPointers = 1
+                                        var maxMove = 0f
+                                        var longPressTriggered = false
+                                        var currentQuad = mapSmartQuad(startPos.x, startPos.y, 0)
+                                        setSmartTouch(currentQuad)
+
+                                        val longPressJob = scope.launch {
+                                            delay(longPressMs)
+                                            if (maxPointers == 1 && maxMove <= tapMaxMovePx) {
+                                                longPressTriggered = true
+                                                setSmartTouch(0)
+                                                if (startPos.y < size.height * 0.22f) {
+                                                    pulseHaptic(doublePulse = true)
+                                                    showMenu = true
+                                                } else {
+                                                    triggerSmartHomeButton()
+                                                }
+                                            }
+                                        }
+
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val pressedCount = event.changes.count { it.pressed }
+                                                if (pressedCount > maxPointers) {
+                                                    maxPointers = pressedCount
+                                                    if (maxPointers >= 2) {
+                                                        longPressJob.cancel()
+                                                        setSmartTouch(0)
+                                                    }
+                                                }
+                                                if (maxPointers == 1 && !longPressTriggered) {
+                                                    event.changes.firstOrNull { it.id == firstDown.id }?.let { ch ->
+                                                        val pos = ch.position
+                                                        val dist = (pos - startPos).getDistance()
+                                                        if (dist > maxMove) {
+                                                            maxMove = dist
+                                                            if (maxMove > tapMaxMovePx) longPressJob.cancel()
+                                                        }
+                                                        if (ch.pressed) {
+                                                            val nextQuad = mapSmartQuad(pos.x, pos.y, currentQuad)
+                                                            if (nextQuad != currentQuad) {
+                                                                currentQuad = nextQuad
+                                                                setSmartTouch(nextQuad)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                event.changes.forEach { it.consume() }
+                                                if (pressedCount == 0) break
+                                            }
+                                        } finally {
+                                            longPressJob.cancel()
+                                            setSmartTouch(0)
+                                        }
+
+                                        if (!longPressTriggered && maxPointers >= 2) {
+                                            pulseHaptic(doublePulse = true)
+                                            showMenu = true
+                                        }
+                                    }
+                                }
+                        )
+                    } else if (swipeControls || useCircularFill || isParadise || isColorTama) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(
-                                    top = if (useCircularFill) 0.dp else 24.dp,
+                                    top = if (useCircularFill || isColorTama) 0.dp else 24.dp,
                                     bottom = if (hideBottomQuickBtns) 0.dp else 38.dp
                                 )
                                 .pointerInput(btnA, btnB, btnC, shellSensorBtn, shellTapMode, liveMirror, useCircularFill, isParadise) {
@@ -1538,11 +1669,9 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         )
                     }
 
-                    // Top Menu Pill & Bottom Overlay Buttons are HIDDEN when Arc Edge Icons are enabled
-                    // so the LCD & curved edge icons fill 100% of the round display (long-press opens Menu!).
-                    // Bottom virtual buttons are also hidden by default when Swipe Controls are active on
-                    // Color models + Paradise so the full screen stays unobstructed.
-                    if (!useCircularFill) {
+                    // Top Menu Pill is HIDDEN on all Color devices (clean full-circle display!) AND when Arc Edge Icons
+                    // are active; long-press (or Top-35% hold on Paradise / Top-22% hold or 2-finger tap on Smart) opens Menu.
+                    if (!useCircularFill && !isColorTama) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -1576,8 +1705,9 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                 )
                             }
                         }
+                    }
 
-                        if (!hideBottomQuickBtns) {
+                    if (!useCircularFill && !hideBottomQuickBtns) {
                             // Tactile Bottom Controls Row for Watch Play
                             val quickBtns = remember(prepared.buttonIds) {
                                 selectWatchButtons(prepared.buttonIds)
@@ -1622,7 +1752,6 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                 }
                             }
                         }
-                    }
                 } else {
                     Column(
                         modifier = Modifier.fillMaxSize(),
@@ -1962,6 +2091,7 @@ private fun WearQuickMenu(
     fullScreenLcd: Boolean,
     colorDisplayModeLabel: String,
     isColorTamaActive: Boolean,
+    isSmartActive: Boolean,
     liveMirror: Boolean,
     mirrorTransportLabel: String,
     swipeControls: Boolean,
@@ -2100,9 +2230,20 @@ private fun WearQuickMenu(
         if (isColorTamaActive) {
             item {
                 Text(
-                    text = "Cropped fills edge-to-edge • Wrap curves outer edges only • Fit stays square",
+                    text = "Cropped fills • Edge Fill extends edges cleanly • Wrap curves outer edges • Fit stays square",
                     fontSize = 9.sp,
                     color = Color(0xFF9EC4BC),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        if (isSmartActive) {
+            item {
+                Text(
+                    text = "Smart Touch: Tap/Swipe 4 quadrants • Hold Screen = Home Btn • Hold Top Edge / 2-Finger Tap = Menu",
+                    fontSize = 9.sp,
+                    color = Color(0xFF7CFFB2),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -2659,6 +2800,18 @@ private fun WearFirstRunWizard(
                     ) {
                         Text(
                             text = if (isCropped) "● Full Screen (Cropped)" else "Full Screen (Cropped)",
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+                item {
+                    val isEdgeFill = colorMode == com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_EDGE_FILL
+                    FilledTonalButton(
+                        onClick = { colorMode = com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_EDGE_FILL },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isEdgeFill) "● Full Screen (Edge Fill)" else "Full Screen (Edge Fill)",
                             fontSize = 10.sp
                         )
                     }

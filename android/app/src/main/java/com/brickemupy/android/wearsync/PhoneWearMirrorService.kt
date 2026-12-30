@@ -156,6 +156,10 @@ class PhoneWearMirrorService : Service() {
                         }
                     }
                 }
+                cmd.startsWith("TOUCH:") -> {
+                    val mask = cmd.removePrefix("TOUCH:").trim().toIntOrNull() ?: 0
+                    if (activeIsColor) colorSession.setTouchState(mask and 0xF)
+                }
                 cmd == "DIAL:UP" -> if (activeIsColor) colorSession.triggerDialZoomStep(+1)
                 cmd == "DIAL:DOWN" -> if (activeIsColor) colorSession.triggerDialZoomStep(-1)
                 cmd == "DIAL:STEP_UP" -> if (activeIsColor) colorSession.triggerDialSingleClick(+1)

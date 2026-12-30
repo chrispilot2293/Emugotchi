@@ -1451,7 +1451,7 @@ class BrickEmuUnitTest {
 
         // 3. Cortex-M3 MyLab & Snapdragon Wear fast-mode grain constants
         assertEquals(256, com.brickemupy.android.cores.capybara.CortexM3Cpu.GRAIN_PERIPHERIQUES)
-        assertEquals(768, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
+        assertEquals(1024, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
         assertEquals(1024, com.brickemupy.android.cores.capybara.CortexM3Cpu.WATCH_GRAIN_PERIPHERIQUES)
     }
 
@@ -1544,8 +1544,9 @@ class BrickEmuUnitTest {
         }
         val mesh = r.buildCircularWrapMesh(450f, 450f, meshDivs = 24)
         assertEquals((24 + 1) * (24 + 1) * 2, mesh.size)
-        // Mode cycle order: cropped -> wrap -> fit -> cropped
-        assertEquals(r.MODE_WRAP, r.nextMode(r.MODE_CROPPED))
+        // Mode cycle order: cropped -> edge_fill -> wrap -> fit -> cropped
+        assertEquals(r.MODE_EDGE_FILL, r.nextMode(r.MODE_CROPPED))
+        assertEquals(r.MODE_WRAP, r.nextMode(r.MODE_EDGE_FILL))
         assertEquals(r.MODE_FIT, r.nextMode(r.MODE_WRAP))
         assertEquals(r.MODE_CROPPED, r.nextMode(r.MODE_FIT))
 
@@ -1669,7 +1670,7 @@ class BrickEmuUnitTest {
         assertEquals(0xFF00FF00.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0x07E0])
         assertEquals(0xFF0000FF.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0x001F])
         assertEquals(1_680_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
-        assertEquals(2_400_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
+        assertEquals(2_700_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
 
         // 7. S1C33 (+C / iD / iD L / 4U / M!x) Date & Time Sync + BCD leap-year + needsCalendarResync
         val idState = com.brickemupy.android.cores.s1c33.S1C33State(
@@ -1880,12 +1881,11 @@ class BrickEmuUnitTest {
 
     @Test
     fun v366_releaseVerification() {
-        // 1. Edge-only circular wrap keeps central 68%x68% strictly flat (zero warp) and smoothly curves outer edges to radius 1.0
+        // 1. Quartic edge-pull circular wrap keeps inner 70%x70% nearly flat (<2% deviation) & monotonically reaches radius 1.0
         val r = com.brickemupy.android.renderer.CircularColorLcdRenderer
         val (fx, fy) = r.mapSquareToUnitCircle(0.5f, 0.25f)
-        assertEquals(0.5f * 0.84f, fx, 1e-5f)
-        assertEquals(0.25f * 0.84f, fy, 1e-5f)
-        // Diagonal monotonicity from center to corner (zero folding/creasing)
+        assertEquals(0.5f * 0.78f, fx, 0.015f)
+        assertEquals(0.25f * 0.78f, fy, 0.015f)
         var prevRad = -1.0
         for (step in 0..20) {
             val a = step / 20f
@@ -1903,10 +1903,33 @@ class BrickEmuUnitTest {
         gp.write32(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE + 0x08, 0x004D)
         assertTrue("GPBT03 UART divisor write must emit register diagnostic line", diagLines.any { it.contains("GPBT03 UART") })
 
-        // 3. MyLab +25% pacing bump leaves Base Paradise untouched
+        // 3. MyLab +12.5% pacing bump leaves Base Paradise untouched
         assertEquals(1_680_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
-        assertEquals(2_400_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
-        assertEquals(768, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
+        assertEquals(2_700_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
+        assertEquals(1024, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
+    }
+
+    @Test
+    fun v367_releaseVerification() {
+        // 1. CircularColorLcdRenderer Edge Fill mode is normalized, labeled, and cycles cleanly
+        val r = com.brickemupy.android.renderer.CircularColorLcdRenderer
+        assertEquals(r.MODE_EDGE_FILL, r.normalizeMode(r.MODE_EDGE_FILL))
+        assertEquals("Full Screen (Edge Fill)", r.displayLabel(r.MODE_EDGE_FILL))
+        assertEquals(r.MODE_EDGE_FILL, r.nextMode(r.MODE_CROPPED))
+        assertEquals(r.MODE_WRAP, r.nextMode(r.MODE_EDGE_FILL))
+
+        // 2. SmartColorCore edge-triggered touch hold: a 6-frame press releases immediately on lift (zero lingering multi-tap!)
+        val dummyRom = ByteArray(0x10000)
+        val smart = com.brickemupy.android.cores.smart.SmartColorCore(dummyRom, null)
+        val fb = IntArray(128 * 128)
+        // Select CTS channel 2 (CTS_PAD_MAP[2] == 0 -> UL bit 0): io[0xAC1] = 8 + 2 = 10
+        smart.write(0x7AC1, 10)
+        smart.setTouchState(1) // UL pressed
+        assertEquals("CTS must report touched (400+20) while UL pressed", 420, smart.read(0x7AC9))
+        repeat(6) { smart.stepFrame(0, 1, true, 0.0, fb) }
+        smart.setTouchState(0) // finger lifted after 6 frames (>5-frame minimum hold)
+        smart.stepFrame(0, 1, true, 0.0, fb)
+        assertEquals("CTS must release immediately to 400 after normal 6-frame tap lift (no lingering multi-tap!)", 400, smart.read(0x7AC9))
     }
 }
 

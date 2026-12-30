@@ -235,6 +235,11 @@ data class WearGameItem(
         get() = core.equals("SONIX_CM3", ignoreCase = true) ||
             id.contains("paradise", ignoreCase = true) ||
             displayName.contains("paradise", ignoreCase = true)
+
+    val isSmartTama: Boolean
+        get() = core.equals("UNSP_SMART", ignoreCase = true) ||
+            id.startsWith("c0500001", ignoreCase = true) ||
+            displayName.contains("smart", ignoreCase = true)
 }
 
 data class WearPreparedGame(
@@ -290,6 +295,11 @@ data class WearRemoteGameEntry(
         get() = core.equals("SONIX_CM3", ignoreCase = true) ||
             id.contains("paradise", ignoreCase = true) ||
             displayName.contains("paradise", ignoreCase = true)
+
+    val isSmartTama: Boolean
+        get() = core.equals("UNSP_SMART", ignoreCase = true) ||
+            id.startsWith("c0500001", ignoreCase = true) ||
+            displayName.contains("smart", ignoreCase = true)
 }
 
 data class WearBulkSyncProgress(
