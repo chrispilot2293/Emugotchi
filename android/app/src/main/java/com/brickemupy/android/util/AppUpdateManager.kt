@@ -34,24 +34,30 @@ data class AppUpdateUiState(
 
 /**
  * Pure-Android self-updater for Emugotchi:
- * - Queries `apk-releases/SHA256SUMS.txt` on GitHub (`chrispilot2293/Emugotchi`) for the latest
- *   signed `Emugotchi-Android-v<X.Y.Z>-signed.apk` and its expected SHA-256 digest.
+ * - Queries standard GitHub Releases (`repos/chrispilot2293/Emugotchi/releases/latest`) for the
+ *   latest signed `Emugotchi-Android-v<X.Y.Z>-signed.apk` asset and optional `SHA256SUMS.txt` asset
+ *   (falling back to `apk-releases/SHA256SUMS.txt` if the GitHub API is temporarily unavailable).
  * - Compares semantic versions against the installed APK (`BuildConfig.VERSION_NAME`).
- * - Downloads the signed APK into `cacheDir/app_updates/`, verifies SHA-256, and hands off
- *   to Android's package installer via `FileProvider`.
+ * - Downloads the signed APK into `cacheDir/app_updates/`, verifies SHA-256 when provided, and
+ *   hands off to Android's package installer via `FileProvider`.
  */
 object AppUpdateManager {
 
-    private const val SHA256_SUMS_URL =
+    private const val GITHUB_LATEST_RELEASE_API =
+        "https://api.github.com/repos/chrispilot2293/Emugotchi/releases/latest"
+    private const val LEGACY_SHA256_SUMS_URL =
         "https://raw.githubusercontent.com/chrispilot2293/Emugotchi/apk-releases/SHA256SUMS.txt"
-    private const val APK_DOWNLOAD_BASE =
+    private const val LEGACY_APK_DOWNLOAD_BASE =
         "https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/"
 
     private val APK_LINE_REGEX = Regex(
         """^\s*([0-9a-fA-F]{64})\s+\*?(Emugotchi-Android-v([0-9]+(?:\.[0-9]+)*)-signed\.apk)\s*$"""
     )
+    private val APK_NAME_VERSION_REGEX = Regex(
+        """^Emugotchi-Android-v([0-9]+(?:\.[0-9]+)*)-signed\.apk$"""
+    )
 
-    /** Compares dot-separated semantic versions (`"3.5.6"` > `"3.5.5"` > `"3.5.3"`). */
+    /** Compares dot-separated semantic versions (`"3.6.8"` > `"3.6.7"` > `"3.5.3"`). */
     fun compareVersions(a: String, b: String): Int {
         val pa = a.trim().removePrefix("v").removePrefix("V").split('.').map { it.toIntOrNull() ?: 0 }
         val pb = b.trim().removePrefix("v").removePrefix("V").split('.').map { it.toIntOrNull() ?: 0 }
@@ -65,7 +71,7 @@ object AppUpdateManager {
     }
 
     /** Parses `SHA256SUMS.txt` lines to extract the highest published Android release APK info. */
-    fun parseLatestFromSha256Sums(text: String): AppUpdateInfo? {
+    fun parseLatestFromSha256Sums(text: String, downloadBaseUrl: String = LEGACY_APK_DOWNLOAD_BASE): AppUpdateInfo? {
         var best: AppUpdateInfo? = null
         for (rawLine in text.lineSequence()) {
             val m = APK_LINE_REGEX.matchEntire(rawLine.trim()) ?: continue
@@ -75,7 +81,7 @@ object AppUpdateManager {
             val candidate = AppUpdateInfo(
                 versionName = version,
                 apkFileName = fileName,
-                downloadUrl = APK_DOWNLOAD_BASE + fileName,
+                downloadUrl = downloadBaseUrl + fileName,
                 expectedSha256 = sha
             )
             if (best == null || compareVersions(candidate.versionName, best.versionName) > 0) {
@@ -85,25 +91,114 @@ object AppUpdateManager {
         return best
     }
 
-    suspend fun checkForUpdate(currentVersion: String): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
-        runCatching {
-            val conn = (URL(SHA256_SUMS_URL).openConnection() as HttpURLConnection).apply {
+    /**
+     * Parses a GitHub Releases API JSON response (`releases/latest`), returning the Android APK
+     * [AppUpdateInfo] alongside an optional `SHA256SUMS.txt` asset URL for digest verification.
+     */
+    fun parseLatestFromGitHubReleaseJson(jsonText: String): Pair<AppUpdateInfo, String?>? {
+        return runCatching {
+            val root = org.json.JSONObject(jsonText)
+            val tagVersion = root.optString("tag_name", "").trim().removePrefix("v").removePrefix("V")
+            val assets = root.optJSONArray("assets") ?: return@runCatching null
+            var apkName: String? = null
+            var apkUrl: String? = null
+            var apkVersion: String? = null
+            var shaAssetUrl: String? = null
+            for (i in 0 until assets.length()) {
+                val asset = assets.optJSONObject(i) ?: continue
+                val name = asset.optString("name", "")
+                val dlUrl = asset.optString("browser_download_url", "")
+                if (name.isBlank() || dlUrl.isBlank()) continue
+                if (name.equals("SHA256SUMS.txt", ignoreCase = true)) {
+                    shaAssetUrl = dlUrl
+                } else {
+                    val m = APK_NAME_VERSION_REGEX.matchEntire(name)
+                    if (m != null) {
+                        apkName = name
+                        apkUrl = dlUrl
+                        apkVersion = m.groupValues[1]
+                    } else if (apkName == null && name.startsWith("Emugotchi-Android-", ignoreCase = true) && name.endsWith(".apk", ignoreCase = true)) {
+                        apkName = name
+                        apkUrl = dlUrl
+                        apkVersion = tagVersion
+                    }
+                }
+            }
+            val resolvedName = apkName ?: return@runCatching null
+            val resolvedUrl = apkUrl ?: return@runCatching null
+            val resolvedVer = (apkVersion?.takeIf { it.isNotBlank() } ?: tagVersion).takeIf { it.isNotBlank() }
+                ?: return@runCatching null
+            AppUpdateInfo(
+                versionName = resolvedVer,
+                apkFileName = resolvedName,
+                downloadUrl = resolvedUrl,
+                expectedSha256 = null
+            ) to shaAssetUrl
+        }.getOrNull()
+    }
+
+    private fun fetchText(url: String, currentVersion: String, acceptHeader: String? = null): String? {
+        var currentUrl = url
+        var redirects = 0
+        while (redirects < 6) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
                 connectTimeout = 12_000
                 readTimeout = 15_000
                 setRequestProperty("User-Agent", "Emugotchi/$currentVersion (Android)")
                 setRequestProperty("Cache-Control", "no-cache")
+                if (acceptHeader != null) setRequestProperty("Accept", acceptHeader)
             }
-            try {
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    throw IllegalStateException("Update server returned HTTP $code")
-                }
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val latest = parseLatestFromSha256Sums(body) ?: return@runCatching null
-                if (compareVersions(latest.versionName, currentVersion) > 0) latest else null
-            } finally {
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val loc = conn.getHeaderField("Location")
                 conn.disconnect()
+                if (loc.isNullOrBlank()) return null
+                currentUrl = URL(URL(currentUrl), loc).toString()
+                redirects++
+            } else {
+                try {
+                    if (code !in 200..299) return null
+                    return conn.inputStream.bufferedReader().use { it.readText() }
+                } finally {
+                    conn.disconnect()
+                }
             }
+        }
+        return null
+    }
+
+    suspend fun checkForUpdate(currentVersion: String): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
+        runCatching {
+            // 1. Primary: Standard GitHub Releases API (releases/latest)
+            val releaseJson = fetchText(
+                url = GITHUB_LATEST_RELEASE_API,
+                currentVersion = currentVersion,
+                acceptHeader = "application/vnd.github+json"
+            )
+            if (!releaseJson.isNullOrBlank()) {
+                val parsed = parseLatestFromGitHubReleaseJson(releaseJson)
+                if (parsed != null) {
+                    var info = parsed.first
+                    val shaUrl = parsed.second
+                    if (!shaUrl.isNullOrBlank()) {
+                        val sumsText = fetchText(shaUrl, currentVersion)
+                        val matchingSha = sumsText?.let { parseLatestFromSha256Sums(it) }
+                            ?.takeIf { it.apkFileName == info.apkFileName }
+                            ?.expectedSha256
+                        if (!matchingSha.isNullOrBlank()) {
+                            info = info.copy(expectedSha256 = matchingSha)
+                        }
+                    }
+                    return@runCatching if (compareVersions(info.versionName, currentVersion) > 0) info else null
+                }
+            }
+
+            // 2. Fallback: Legacy apk-releases branch SHA256SUMS.txt
+            val body = fetchText(LEGACY_SHA256_SUMS_URL, currentVersion)
+                ?: throw IllegalStateException("Could not reach GitHub update server")
+            val latest = parseLatestFromSha256Sums(body) ?: return@runCatching null
+            if (compareVersions(latest.versionName, currentVersion) > 0) latest else null
         }
     }
 

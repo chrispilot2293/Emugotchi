@@ -1985,6 +1985,29 @@ class BrickEmuUnitTest {
         cpu.myLabFastMode = true
         assertEquals(2048, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
         assertEquals(1_680_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
+
+        // 5. AppUpdateManager parses standard GitHub Releases API JSON (releases/latest)
+        val releaseJson = """
+            {
+              "tag_name": "v3.6.9",
+              "assets": [
+                {
+                  "name": "Emugotchi-Android-v3.6.9-signed.apk",
+                  "browser_download_url": "https://github.com/chrispilot2293/Emugotchi/releases/download/v3.6.9/Emugotchi-Android-v3.6.9-signed.apk"
+                },
+                {
+                  "name": "SHA256SUMS.txt",
+                  "browser_download_url": "https://github.com/chrispilot2293/Emugotchi/releases/download/v3.6.9/SHA256SUMS.txt"
+                }
+              ]
+            }
+        """.trimIndent()
+        val ghParsed = com.brickemupy.android.util.AppUpdateManager.parseLatestFromGitHubReleaseJson(releaseJson)
+        org.junit.Assert.assertNotNull(ghParsed)
+        assertEquals("3.6.9", ghParsed!!.first.versionName)
+        assertEquals("Emugotchi-Android-v3.6.9-signed.apk", ghParsed.first.apkFileName)
+        assertTrue(ghParsed.first.downloadUrl.contains("/releases/download/v3.6.9/"))
+        assertEquals("https://github.com/chrispilot2293/Emugotchi/releases/download/v3.6.9/SHA256SUMS.txt", ghParsed.second)
     }
 }
 

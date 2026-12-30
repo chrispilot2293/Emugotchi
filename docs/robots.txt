@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://chrispilot2293.github.io/Emugotchi/sitemap.xml
