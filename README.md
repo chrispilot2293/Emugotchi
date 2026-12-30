@@ -15,10 +15,10 @@
 
 ## Screenshots
 
-### Color, Vintage, Camera & Foldable Dual-Device Linking (Android Phone & Tablet)
+### Color, Vintage, Camera & Dual-Device Linking (Android Phone & Tablet)
 
 <p align="center">
-  <img src="docs/screenshots/dual-device-link-idl-ps.png" width="760" alt="Emugotchi Android foldable dual-device virtual link connecting Tamagotchi iD L 15th Anniversary and Tamagotchi P's side by side" />
+  <img src="docs/screenshots/dual-device-link-idl-ps.png" width="760" alt="Emugotchi Android dual-device virtual link connecting Tamagotchi iD L 15th Anniversary and Tamagotchi P's side by side" />
 </p>
 
 <p align="center">
