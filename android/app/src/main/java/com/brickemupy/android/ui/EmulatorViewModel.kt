@@ -2282,6 +2282,14 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         usbIrdaManager.setDiagnosticEnabled(enabled)
     }
 
+    fun setUsbIrdaManualBaud(baud: Int?) {
+        usbIrdaManager.setManualBaudOverride(baud)
+    }
+
+    fun setUsbIrdaSir16us(enabled: Boolean) {
+        usbIrdaManager.setMcsSir16us(enabled)
+    }
+
     fun clearUsbIrdaDiagnosticLogs() {
         usbIrdaManager.clearDiagnosticLogs()
         _uiState.update { it.copy(statusMessage = "Cleared IrDA diagnostic log") }

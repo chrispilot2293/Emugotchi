@@ -683,6 +683,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         var swipeControls by remember { mutableStateOf(store.swipeControlsEnabled) }
         var wfFullScreen by remember { mutableStateOf(store.watchFaceFullScreenLcd) }
         var wfArcIcons by remember { mutableStateOf(store.watchFaceArcIcons) }
+        var classicFullScreenBg by remember { mutableStateOf(store.classicFullScreenBackground) }
         var liveAodRefresh by remember { mutableStateOf(store.liveAodRefresh) }
         var wfAodColorId by remember { mutableStateOf(store.watchFaceAodColorId) }
         var shellTapMode by remember { mutableStateOf(store.shellTapSensorMode) }
@@ -990,8 +991,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             (liveMirror && mirrorActiveRemote?.usesFramebufferEngine == true)
         val activeClassicArcProfile = (if (liveMirror) mirrorActiveRemote?.classicArcProfile else null)
             ?: activePrepared?.item?.classicArcProfile
-        val activeIsColorTama = (activePrepared?.item?.isColorTama == true ||
-            (liveMirror && mirrorActiveRemote?.isColorTama == true)) && activeClassicArcProfile == null
+        val activeIsColorTama = activePrepared?.item?.isColorTama == true ||
+            (liveMirror && mirrorActiveRemote?.isColorTama == true)
 
         LaunchedEffect(activeIsParadise, showMenu, liveMirror) {
             isParadisePlaying = activeIsParadise
@@ -1106,6 +1107,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     swipeControls = swipeControls,
                     wfFullScreen = wfFullScreen,
                     wfArcIcons = wfArcIcons,
+                    classicFullScreenBg = classicFullScreenBg,
                     liveAodRefresh = liveAodRefresh,
                     wfAodColorLabel = store.aodColorDisplayName(wfAodColorId),
                     shellTapLabel = store.shellTapModeDisplayName(shellTapMode),
@@ -1173,6 +1175,12 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         val next = !wfArcIcons
                         wfArcIcons = next
                         store.watchFaceArcIcons = next
+                        BrickComplicationRefresher.requestLcdRefresh(applicationContext)
+                    },
+                    onToggleClassicFullScreenBg = {
+                        val next = !classicFullScreenBg
+                        classicFullScreenBg = next
+                        store.classicFullScreenBackground = next
                         BrickComplicationRefresher.requestLcdRefresh(applicationContext)
                     },
                     onToggleLiveAod = {
@@ -1373,6 +1381,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                 BrickHandheldView(ctx).apply {
                                     lowPowerWatchMode = true
                                     circularArcIconsMode = wfArcIcons
+                                    showDeviceBackgroundInFullScreen = classicFullScreenBg
                                     onButtonPressed = { id -> pressActiveButton(id) }
                                     onButtonReleased = { id -> releaseActiveButton(id) }
                                     viewRef = WeakReference(this)
@@ -1384,6 +1393,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                 view.lcdStyle = store.lcdStyle
                                 view.fullScreenLcdMode = fullScreenLcd
                                 view.circularArcIconsMode = wfArcIcons
+                                view.showDeviceBackgroundInFullScreen = classicFullScreenBg
                                 view.controlSettings = GlobalControlSettings(
                                     directFaceplateTouch = !fullScreenLcd && !swipeControls
                                 )
@@ -1408,7 +1418,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     //   Swipe Left        -> C (cancel / exit menu)
                     //   Two-Finger Tap    -> A + C (sound / combo)
                     //   2-Finger 2x Tap   -> A + B (pause / clock set)
-                    //   Long Press (550ms)-> Paradise: Dial Button Long Press (Tamagotchi Lab)! Other devices: Watch Quick Menu
+                    //   Long Press (550ms)-> Paradise: Top 35% = Watch Quick Menu, Center/Bottom = Lab Dial Hold!
+                    //                        Other devices: Watch Quick Menu
                     val hideBottomQuickBtns = useCircularFill || (swipeControls && isColorTama)
                     if (swipeControls || useCircularFill || isParadise) {
                         Box(
@@ -1440,7 +1451,12 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                             if (maxPointers == 1 && maxMove <= tapMaxMovePx) {
                                                 longPressTriggered = true
                                                 if (isParadise) {
-                                                    triggerParadiseDialLongPress()
+                                                    if (startPos.y < size.height * 0.35f) {
+                                                        pulseHaptic(doublePulse = true)
+                                                        showMenu = true
+                                                    } else {
+                                                        triggerParadiseDialLongPress()
+                                                    }
                                                 } else {
                                                     pulseHaptic(doublePulse = true)
                                                     showMenu = true
@@ -1868,12 +1884,14 @@ private fun WearDeviceThumb(
     val curBmp = bmp
     val badgeBg = when (category) {
         WearDeviceCategory.TAMAGOTCHI_COLOR -> Color(0xFF3A245E)
+        WearDeviceCategory.TAMAGOTCHI_CONNECTION -> Color(0xFF1A3F54)
         WearDeviceCategory.TAMAGOTCHI_CLASSIC -> Color(0xFF1F4B43)
         WearDeviceCategory.DIGIMON -> Color(0xFF4A2A1A)
         WearDeviceCategory.BRICK_AND_OTHER -> Color(0xFF283546)
     }
     val badgeAccent = when (category) {
         WearDeviceCategory.TAMAGOTCHI_COLOR -> Color(0xFFFFA8E2)
+        WearDeviceCategory.TAMAGOTCHI_CONNECTION -> Color(0xFF7CE8FF)
         WearDeviceCategory.TAMAGOTCHI_CLASSIC -> Color(0xFF8FF7E4)
         WearDeviceCategory.DIGIMON -> Color(0xFFFFB76B)
         WearDeviceCategory.BRICK_AND_OTHER -> Color(0xFF9AC8FF)
@@ -1895,7 +1913,9 @@ private fun WearDeviceThumb(
             // Crisp minimal silhouette badge for unsynced remote mirror devices
             Canvas(modifier = Modifier.size(16.dp)) {
                 when (category) {
-                    WearDeviceCategory.TAMAGOTCHI_COLOR, WearDeviceCategory.TAMAGOTCHI_CLASSIC -> {
+                    WearDeviceCategory.TAMAGOTCHI_COLOR,
+                    WearDeviceCategory.TAMAGOTCHI_CONNECTION,
+                    WearDeviceCategory.TAMAGOTCHI_CLASSIC -> {
                         drawOval(color = badgeAccent)
                         drawRect(
                             color = Color(0xFF101818),
@@ -1947,6 +1967,7 @@ private fun WearQuickMenu(
     swipeControls: Boolean,
     wfFullScreen: Boolean,
     wfArcIcons: Boolean,
+    classicFullScreenBg: Boolean,
     liveAodRefresh: Boolean,
     wfAodColorLabel: String,
     shellTapLabel: String,
@@ -1965,6 +1986,7 @@ private fun WearQuickMenu(
     onCycleColorDisplayMode: () -> Unit,
     onToggleWatchFaceShell: () -> Unit,
     onToggleArcIcons: () -> Unit,
+    onToggleClassicFullScreenBg: () -> Unit,
     onToggleLiveAod: () -> Unit,
     onCycleWatchFaceAodColor: () -> Unit,
     onCycleShellTapMode: () -> Unit,
@@ -1997,6 +2019,7 @@ private fun WearQuickMenu(
     val expandedCats = remember(activeCategory) {
         mutableStateMapOf(
             WearDeviceCategory.TAMAGOTCHI_COLOR to (activeCategory == WearDeviceCategory.TAMAGOTCHI_COLOR),
+            WearDeviceCategory.TAMAGOTCHI_CONNECTION to (activeCategory == WearDeviceCategory.TAMAGOTCHI_CONNECTION),
             WearDeviceCategory.TAMAGOTCHI_CLASSIC to (activeCategory == WearDeviceCategory.TAMAGOTCHI_CLASSIC),
             WearDeviceCategory.DIGIMON to (activeCategory == WearDeviceCategory.DIGIMON),
             WearDeviceCategory.BRICK_AND_OTHER to (activeCategory == WearDeviceCategory.BRICK_AND_OTHER)
@@ -2077,7 +2100,7 @@ private fun WearQuickMenu(
         if (isColorTamaActive) {
             item {
                 Text(
-                    text = "Cropped fills edge-to-edge • Wrap curves edges around the circle • Fit stays square",
+                    text = "Cropped fills edge-to-edge • Wrap curves outer edges only • Fit stays square",
                     fontSize = 9.sp,
                     color = Color(0xFF9EC4BC),
                     textAlign = TextAlign.Center,
@@ -2096,7 +2119,7 @@ private fun WearQuickMenu(
         if (isParadiseActive) {
             item {
                 Text(
-                    text = "Crown/Bezel rotates Zoom Dial • Long-press screen = Lab Dial Hold",
+                    text = "Crown/Bezel = Zoom • Hold Top = Menu • Hold Center/Bottom = Lab Dial",
                     fontSize = 9.sp,
                     color = Color(0xFF7CFFB2),
                     textAlign = TextAlign.Center,
@@ -2168,6 +2191,14 @@ private fun WearQuickMenu(
         item {
             FilledTonalButton(onClick = onToggleArcIcons, modifier = Modifier.fillMaxWidth()) {
                 Text(if (wfArcIcons) "Arc Edge Icons: ON" else "Arc Edge Icons: OFF", fontSize = 11.sp)
+            }
+        }
+        item {
+            FilledTonalButton(onClick = onToggleClassicFullScreenBg, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = if (classicFullScreenBg) "Classic BG: Device Art" else "Classic BG: Solid LCD",
+                    fontSize = 11.sp
+                )
             }
         }
         item {
@@ -2830,13 +2861,17 @@ private class WearColorLcdView(context: Context) : android.view.View(context) {
             val h = height
             if (w <= 0 || h <= 0) return
             val arcProfile = classicArcProfile
-            if (arcProfile != null) {
+            val useClassicArc = arcProfile != null && (
+                arcProfile != com.brickemupy.android.renderer.CircularColorLcdRenderer.CLASSIC_ARC_COLOR_LEGACY ||
+                    arcIconsEnabled
+                )
+            if (useClassicArc) {
                 com.brickemupy.android.renderer.CircularColorLcdRenderer.drawClassicArcFrame(
                     canvas = canvas,
                     bitmap = bmp,
                     width = w.toFloat(),
                     height = h.toFloat(),
-                    profile = arcProfile,
+                    profile = arcProfile!!,
                     arcIcons = arcIconsEnabled,
                     crispPaint = paint,
                     iconPaint = wrapPaint,

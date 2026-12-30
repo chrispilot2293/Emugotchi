@@ -951,6 +951,57 @@ fun ControlsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSurfaceVariant
                                 )
+                                if (ir.connectedDevice.family == com.brickemupy.android.irda.UsbIrdaFamily.MCS7780 ||
+                                    ir.connectedDevice.family == com.brickemupy.android.irda.UsbIrdaFamily.SERIAL_IRDA
+                                ) {
+                                    Text(
+                                        text = "SIR Baud Override",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        val baudChoices = listOf(
+                                            null to "Auto",
+                                            9_600 to "9.6k",
+                                            19_200 to "19.2k",
+                                            38_400 to "38.4k",
+                                            57_600 to "57.6k",
+                                            115_200 to "115.2k"
+                                        )
+                                        baudChoices.forEach { (baudVal, label) ->
+                                            FilterChip(
+                                                selected = ir.manualBaudOverride == baudVal,
+                                                onClick = { viewModel.setUsbIrdaManualBaud(baudVal) },
+                                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                        }
+                                    }
+                                    if (ir.connectedDevice.family == com.brickemupy.android.irda.UsbIrdaFamily.MCS7780) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "TX Pulse:",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = cs.onSurfaceVariant
+                                            )
+                                            FilterChip(
+                                                selected = ir.mcsSir16us,
+                                                onClick = { viewModel.setUsbIrdaSir16us(true) },
+                                                label = { Text("1.6µs", style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                            FilterChip(
+                                                selected = !ir.mcsSir16us,
+                                                onClick = { viewModel.setUsbIrdaSir16us(false) },
+                                                label = { Text("3/16 Std", style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                        }
+                                    }
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = cs.surfaceContainerLowest,

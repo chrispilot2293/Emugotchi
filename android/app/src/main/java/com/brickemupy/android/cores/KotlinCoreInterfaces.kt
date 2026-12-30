@@ -109,6 +109,8 @@ interface ExternalIrBridge {
     fun onEmulatedIrEnvelopeTx(gapUs: Int, markUs: Int, carrierHz: Int = 38_000)
     /** Called when an emulated UART-IR core reprograms its IR baud divisor so RX hardware locks onto the exact baud before TX. */
     fun onEmulatedIrBaudChanged(baudRate: Int) {}
+    /** Optional diagnostic message from an emulated core (e.g. GPBT03 UART/clock register writes). */
+    fun onEmulatedIrDiag(message: String) {}
 }
 
 /**

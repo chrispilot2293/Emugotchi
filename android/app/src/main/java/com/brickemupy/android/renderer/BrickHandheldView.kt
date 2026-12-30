@@ -83,6 +83,18 @@ class BrickHandheldView(context: Context) : View(context) {
             }
         }
 
+    /**
+     * When true (with fullScreenLcdMode or circularArcIconsMode), renders the handheld's authentic
+     * SVG LCD paper background artwork behind the pixels instead of a flat solid reflector color.
+     */
+    var showDeviceBackgroundInFullScreen: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
     var isTouchScreenMode: Boolean = false
         set(value) {
             if (field != value) {
@@ -320,7 +332,8 @@ class BrickHandheldView(context: Context) : View(context) {
                 fillCircularBackground = true,
                 topInsetFrac = 0f,
                 bottomInsetFrac = 0f,
-                useSegmentOpacities = true
+                useSegmentOpacities = true,
+                showDeviceBackground = showDeviceBackgroundInFullScreen
             )
             return
         }
@@ -355,6 +368,19 @@ class BrickHandheldView(context: Context) : View(context) {
             val corner = min(lcdBgRect.width(), lcdBgRect.height()) * 0.04f
             lcdBgPaint.color = reflectorColor
             canvas.drawRoundRect(lcdBgRect, corner, corner, lcdBgPaint)
+            if (showDeviceBackgroundInFullScreen) {
+                val paperBmp = s.getLcdPaperBitmap(
+                    targetSizePx = bmpTargetWidth.coerceIn(240, 560),
+                    useCustomReflector = style.useCustomReflector,
+                    reflectorColor = reflectorColor
+                )
+                if (paperBmp != null && !paperBmp.isRecycled) {
+                    canvas.save()
+                    canvas.clipRect(lcdBgRect)
+                    canvas.drawBitmap(paperBmp, null, lcdBgRect, bitmapPaint)
+                    canvas.restore()
+                }
+            }
             lcdBorderPaint.color = Color.argb(60, 0, 0, 0)
             canvas.drawRoundRect(lcdBgRect, corner, corner, lcdBorderPaint)
         }

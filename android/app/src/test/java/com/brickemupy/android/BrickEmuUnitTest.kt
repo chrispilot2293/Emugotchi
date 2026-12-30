@@ -1451,7 +1451,7 @@ class BrickEmuUnitTest {
 
         // 3. Cortex-M3 MyLab & Snapdragon Wear fast-mode grain constants
         assertEquals(256, com.brickemupy.android.cores.capybara.CortexM3Cpu.GRAIN_PERIPHERIQUES)
-        assertEquals(512, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
+        assertEquals(768, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
         assertEquals(1024, com.brickemupy.android.cores.capybara.CortexM3Cpu.WATCH_GRAIN_PERIPHERIQUES)
     }
 
@@ -1669,7 +1669,7 @@ class BrickEmuUnitTest {
         assertEquals(0xFF00FF00.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0x07E0])
         assertEquals(0xFF0000FF.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0x001F])
         assertEquals(1_680_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
-        assertEquals(1_920_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
+        assertEquals(2_400_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
 
         // 7. S1C33 (+C / iD / iD L / 4U / M!x) Date & Time Sync + BCD leap-year + needsCalendarResync
         val idState = com.brickemupy.android.cores.s1c33.S1C33State(
@@ -1877,5 +1877,37 @@ class BrickEmuUnitTest {
         val gpStat = gp.read32(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE + 0x10)
         assertEquals("TX_BUSY (0x08) must be set and TX_EMPTY (0x80) clear while optical XID is in flight", 0x08, gpStat and 0x88)
     }
+
+    @Test
+    fun v366_releaseVerification() {
+        // 1. Edge-only circular wrap keeps central 68%x68% strictly flat (zero warp) and smoothly curves outer edges to radius 1.0
+        val r = com.brickemupy.android.renderer.CircularColorLcdRenderer
+        val (fx, fy) = r.mapSquareToUnitCircle(0.5f, 0.25f)
+        assertEquals(0.5f * 0.84f, fx, 1e-5f)
+        assertEquals(0.25f * 0.84f, fy, 1e-5f)
+        // Diagonal monotonicity from center to corner (zero folding/creasing)
+        var prevRad = -1.0
+        for (step in 0..20) {
+            val a = step / 20f
+            val (mx, my) = r.mapSquareToUnitCircle(a, a)
+            val rad = kotlin.math.hypot(mx.toDouble(), my.toDouble())
+            assertTrue("Diagonal radius must increase monotonically at a=$a ($rad <= $prevRad)", rad > prevRad)
+            prevRad = rad
+        }
+        assertEquals(1.0, prevRad, 1e-4)
+
+        // 2. GPBT03 UART/clock register diagnostic hook fires when ON/Meets configures UART divisor/control
+        val gp = com.brickemupy.android.cores.nijiiro.Gpbt03Sys(ByteArray(1024))
+        val diagLines = mutableListOf<String>()
+        gp.onIrDiag = { diagLines.add(it) }
+        gp.write32(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE + 0x08, 0x004D)
+        assertTrue("GPBT03 UART divisor write must emit register diagnostic line", diagLines.any { it.contains("GPBT03 UART") })
+
+        // 3. MyLab +25% pacing bump leaves Base Paradise untouched
+        assertEquals(1_680_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
+        assertEquals(2_400_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
+        assertEquals(768, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
+    }
 }
+
 

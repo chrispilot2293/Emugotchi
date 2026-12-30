@@ -82,6 +82,8 @@ class BrickSvgScene(
 ) {
     private var cachedBodyBitmap: Bitmap? = null
     private var cachedReflectorKey: String? = null
+    private var cachedLcdPaperBitmap: Bitmap? = null
+    private var cachedLcdPaperKey: String? = null
     private var cachedOverlayBitmap: Bitmap? = null
     private var cachedGhostBitmap: Bitmap? = null
     private var cachedGhostKey: String? = null
@@ -106,6 +108,7 @@ class BrickSvgScene(
     }
     private val sceneBmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val sceneTmpRect = RectF()
+    private val sceneClipPath = Path()
 
     private class CachedArcGeometry(
         val key: String,
@@ -219,6 +222,44 @@ class BrickSvgScene(
             cachedReflectorKey = key
         }
         return cachedBodyBitmap
+    }
+
+    /**
+     * Renders ONLY the handheld's authentic LCD paper/reflector artwork cropped cleanly to
+     * [lcdDisplayBounds] so Full-Screen LCD and Wear OS Circular Arc modes can optionally display
+     * the device's original printed backdrop behind the LCD pixels.
+     */
+    fun getLcdPaperBitmap(targetSizePx: Int, useCustomReflector: Boolean, reflectorColor: Int): Bitmap? {
+        val lcd = lcdDisplayBounds
+        val lcdW = lcd.width()
+        val lcdH = lcd.height()
+        if (lcdW <= 1f || lcdH <= 1f) return null
+        val safeW = targetSizePx.coerceIn(220, 640)
+        val key = "${safeW}_${useCustomReflector}_${reflectorColor}"
+        cachedLcdPaperBitmap?.let {
+            if (cachedLcdPaperKey == key && !it.isRecycled) return it
+        }
+        val svgXml = if (useCustomReflector && hasReflectorElement) {
+            recolorReflector(bodyTemplateSvgXml, reflectorColor)
+        } else {
+            bodyTemplateSvgXml
+        }
+        val bmp = runCatching {
+            val svg = SVG.getFromString(svgXml)
+            val safeH = ((safeW * (lcdH / lcdW)).toInt()).coerceIn(160, 720)
+            svg.documentWidth = safeW.toFloat()
+            svg.documentHeight = safeH.toFloat()
+            svg.setDocumentViewBox(lcd.left, lcd.top, lcdW, lcdH)
+            val out = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+            val c = Canvas(out)
+            svg.renderToCanvas(c)
+            out
+        }.getOrNull()
+        if (bmp != null) {
+            cachedLcdPaperBitmap = bmp
+            cachedLcdPaperKey = key
+        }
+        return cachedLcdPaperBitmap
     }
 
     fun getOverlayBitmap(targetWidth: Int): Bitmap? {
@@ -435,7 +476,8 @@ class BrickSvgScene(
         fillCircularBackground: Boolean = false,
         topInsetFrac: Float = 0.08f,
         bottomInsetFrac: Float = 0.08f,
-        useSegmentOpacities: Boolean = false
+        useSegmentOpacities: Boolean = false,
+        showDeviceBackground: Boolean = false
     ) {
         val w = drawBounds.width()
         val h = drawBounds.height()
@@ -457,7 +499,8 @@ class BrickSvgScene(
                 fillCircularBackground = fillCircularBackground,
                 topInsetFrac = topInsetFrac,
                 bottomInsetFrac = bottomInsetFrac,
-                useSegmentOpacities = useSegmentOpacities
+                useSegmentOpacities = useSegmentOpacities,
+                showDeviceBackground = showDeviceBackground
             )
             return
         }
@@ -533,8 +576,14 @@ class BrickSvgScene(
                 this.style = Paint.Style.FILL
                 this.color = reflectorColor
             }
+            val paperBmp = if (showDeviceBackground) {
+                getLcdPaperBitmap(diameter.toInt().coerceIn(240, 480), style.useCustomReflector, reflectorColor)
+            } else null
             if (fillCircularBackground) {
                 canvas.drawCircle(cx, cy, radius, bgPaint)
+                if (paperBmp != null && !paperBmp.isRecycled) {
+                    drawLcdPaperClippedCircle(canvas, paperBmp, cx, cy, radius, bmpPaint)
+                }
                 val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     this.style = Paint.Style.STROKE
                     this.strokeWidth = diameter * 0.012f
@@ -545,6 +594,9 @@ class BrickSvgScene(
                 val bgRect = RectF(left - 6f, top - 6f, left + drawW + 6f, top + drawH + 6f)
                 val corner = min(drawW, drawH) * 0.08f
                 canvas.drawRoundRect(bgRect, corner, corner, bgPaint)
+                if (paperBmp != null && !paperBmp.isRecycled) {
+                    canvas.drawBitmap(paperBmp, null, RectF(left, top, left + drawW, top + drawH), bmpPaint)
+                }
             }
 
             canvas.translate(left - src.left * scale, top - src.top * scale)
@@ -606,6 +658,29 @@ class BrickSvgScene(
                 canvas.drawBitmap(overlayBmp, null, RectF(0f, 0f, viewBoxWidth, viewBoxHeight), bmpPaint)
             }
         }
+        canvas.restore()
+    }
+
+    private fun drawLcdPaperClippedCircle(
+        canvas: Canvas,
+        paperBmp: Bitmap,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        bmpPaint: Paint
+    ) {
+        val bw = paperBmp.width.coerceAtLeast(1).toFloat()
+        val bh = paperBmp.height.coerceAtLeast(1).toFloat()
+        val diameter = radius * 2f
+        val scale = max(diameter / bw, diameter / bh)
+        val drawW = bw * scale
+        val drawH = bh * scale
+        sceneTmpRect.set(cx - drawW * 0.5f, cy - drawH * 0.5f, cx + drawW * 0.5f, cy + drawH * 0.5f)
+        sceneClipPath.reset()
+        sceneClipPath.addCircle(cx, cy, radius, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(sceneClipPath)
+        canvas.drawBitmap(paperBmp, null, sceneTmpRect, bmpPaint)
         canvas.restore()
     }
 
@@ -742,7 +817,8 @@ class BrickSvgScene(
         fillCircularBackground: Boolean,
         topInsetFrac: Float,
         bottomInsetFrac: Float,
-        useSegmentOpacities: Boolean
+        useSegmentOpacities: Boolean,
+        showDeviceBackground: Boolean = false
     ) {
         val w = drawBounds.width()
         val h = drawBounds.height()
@@ -766,10 +842,16 @@ class BrickSvgScene(
         val strokePaint = if (isAmbient) aodStrokePaint else sceneStrokePaint
         val bmpPaint = sceneBmpPaint
 
-        // 1. Edge-to-edge circular LCD reflector (skipped in pure-black AMOLED AOD)
+        // 1. Edge-to-edge circular LCD reflector or authentic printed device backdrop (skipped in pure-black AMOLED AOD)
         if (!isAmbient) {
             fillPaint.color = reflectorColor
             canvas.drawCircle(cx, cy, radius, fillPaint)
+            if (showDeviceBackground) {
+                val paperBmp = getLcdPaperBitmap(diameter.toInt().coerceIn(240, 480), style.useCustomReflector, reflectorColor)
+                if (paperBmp != null && !paperBmp.isRecycled) {
+                    drawLcdPaperClippedCircle(canvas, paperBmp, cx, cy, radius, bmpPaint)
+                }
+            }
             if (fillCircularBackground) {
                 strokePaint.color = 0x2B000000
                 strokePaint.strokeWidth = diameter * 0.012f

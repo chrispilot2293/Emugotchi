@@ -221,6 +221,7 @@ class CortexM3Cpu {
         val cW2 = cacheW2
         val cLong = cacheLong
         val watchScale = watchFastMode
+        val myLabFast = myLabFastMode && !watchScale
         val wfiCap = if (watchScale) 65_536 else 16_384
 
         while (executed < budget) {
@@ -311,7 +312,12 @@ class CortexM3Cpu {
             }
 
             if (res >= 0) {
-                finishExecution(if (watchScale) (res shl 1) else res, periph)
+                val effCycles = when {
+                    watchScale -> res shl 1
+                    myLabFast && (pc ushr 28) == 1 -> res + 1 // QSPI Flash-XIP wait state keeps MyLab smooth at 60 FPS
+                    else -> res
+                }
+                finishExecution(effCycles, periph)
                 executed++
             } else {
                 if (res == StepCode.HALT) isHalted = true
@@ -719,7 +725,7 @@ class CortexM3Cpu {
 
     companion object {
         const val GRAIN_PERIPHERIQUES: Int = 256
-        const val MYLAB_GRAIN_PERIPHERIQUES: Int = 512
+        const val MYLAB_GRAIN_PERIPHERIQUES: Int = 768
         const val WATCH_GRAIN_PERIPHERIQUES: Int = 1024
         const val CACHE_SIZE: Int = 1 shl 14
         const val CACHE_MASK: Int = CACHE_SIZE - 1

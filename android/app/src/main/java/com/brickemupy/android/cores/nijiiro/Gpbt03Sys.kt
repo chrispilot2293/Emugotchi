@@ -1271,7 +1271,10 @@ class Gpbt03Sys(flashImage: ByteArray) : ArmBus {
     var onIrTxByte: ((Byte) -> Unit)? = null
     @Volatile
     var onIrBaudChanged: ((Int) -> Unit)? = null
+    @Volatile
+    var onIrDiag: ((String) -> Unit)? = null
     private var lastNotifiedUartBaud: Int = -1
+    private var lastIrDiagLine: String = ""
     private val uartRxLock = Any()
     private val uartRxBuf = ByteArray(4096)
     private var uartRxHead: Int = 0
@@ -1587,11 +1590,31 @@ class Gpbt03Sys(flashImage: ByteArray) : ArmBus {
 
         regs.put(word, nw)
         when (word) {
-            UART_BASE + 0x0C -> {
-                val baud = currentUartBaud()
-                if (baud != lastNotifiedUartBaud) {
-                    lastNotifiedUartBaud = baud
-                    onIrBaudChanged?.invoke(baud)
+            UART_BASE + 0x08, UART_BASE + 0x0C, UART_BASE + 0x14, UART_BASE + 0x20 -> {
+                if (word == UART_BASE + 0x0C) {
+                    val baud = currentUartBaud()
+                    if (baud != lastNotifiedUartBaud) {
+                        lastNotifiedUartBaud = baud
+                        onIrBaudChanged?.invoke(baud)
+                    }
+                }
+                val diagCb = onIrDiag
+                if (diagCb != null) {
+                    val off = word - UART_BASE
+                    val ctl = reg(UART_BASE + 0x08) and 0xFFFF
+                    val div = reg(UART_BASE + 0x0C) and 0xFFFF
+                    val fifo = reg(UART_BASE + 0x14) and 0xFFFF
+                    val irda = reg(UART_BASE + 0x20) and 0xFFFF
+                    val sysVar = sramU32(SYSCLK_VAR).toLong() and 0xFFFF_FFFFL
+                    val pll = reg(0xD000_005C.toInt()) and 0xFFFF
+                    val clkDiv = reg(0xD000_00AC.toInt()) and 0xFFFF
+                    val clkSw = reg(CLOCK_SWITCH) and 0xFFFF
+                    val msg = "GPBT03 UART +0x%02X=0x%04X | ctl=0x%04X div=0x%04X(%d) fifo=0x%04X irda=0x%04X | SYSCLK=%d PLL=0x%04X DIV=0x%04X SW=0x%04X"
+                        .format(Locale.US, off, nw and 0xFFFF, ctl, div, div, fifo, irda, sysVar, pll, clkDiv, clkSw)
+                    if (msg != lastIrDiagLine) {
+                        lastIrDiagLine = msg
+                        diagCb.invoke(msg)
+                    }
                 }
             }
             POWER_REG -> if ((nw and 1) == 0) {

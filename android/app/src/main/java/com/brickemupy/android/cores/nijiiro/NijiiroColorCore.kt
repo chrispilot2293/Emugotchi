@@ -1468,6 +1468,9 @@ class NijiiroColorCore private constructor(
         machine.sys.onIrBaudChanged = if (externalIrBridge != null) { baud ->
             externalIrBridge?.onEmulatedIrBaudChanged(baud)
         } else null
+        machine.sys.onIrDiag = if (externalIrBridge != null) { msg ->
+            externalIrBridge?.onEmulatedIrDiag(msg)
+        } else null
         machine.sys.onIrTxByte = if (hasTarget) { b ->
             val arr = byteArrayOf(b)
             linkPeer?.receiveIrBytes(arr)

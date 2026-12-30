@@ -23,6 +23,7 @@ import java.util.zip.ZipOutputStream
 
 enum class WearDeviceCategory(val title: String) {
     TAMAGOTCHI_COLOR("Tamagotchi Color"),
+    TAMAGOTCHI_CONNECTION("Connection Series"),
     TAMAGOTCHI_CLASSIC("Tamagotchi Classic"),
     DIGIMON("Digimon"),
     BRICK_AND_OTHER("Brick Games & Other")
@@ -35,7 +36,8 @@ fun classifyWearCategory(id: String, displayName: String, core: String): WearDev
     if (upCore == "GPCE4_DMC" || upCore == "GPCE4_PENC" ||
         lowName.contains("digimon") || lowName.contains("digivice") ||
         lowName.contains("d-tector") || lowName.contains("d-power") ||
-        lowId.contains("digimon") || lowId.contains("pendulum")
+        lowId.contains("digimon") || lowId.contains("pendulum") ||
+        lowId.startsWith("c0700001") || lowId.startsWith("c0700002")
     ) {
         return WearDeviceCategory.DIGIMON
     }
@@ -45,9 +47,17 @@ fun classifyWearCategory(id: String, displayName: String, core: String): WearDev
     if (isColor) {
         return WearDeviceCategory.TAMAGOTCHI_COLOR
     }
-    if (upCore == "T7_6502" || upCore == "MONSTER_ROM" || upCore == "TNX9_DEVIL" ||
-        lowName.contains("tamagotchi") || lowName.contains("tama-go") || lowName.contains("tamago") ||
-        lowName.contains("uratama") || lowName.contains("devilgotchi") ||
+    // Connection Series: Connection V3, Uratama, TamaTown Tama-Go, Tamagotchi Friends
+    val isConnection = upCore == "SPLB32" || upCore == "T7_6502" ||
+        lowId.startsWith("cde2b25c") || lowId.startsWith("89825286") ||
+        lowId.startsWith("89fe2277") || lowId.startsWith("c0400001") || lowId.startsWith("c0400002") ||
+        lowName.contains("uratama") || lowName.contains("connection v3") || lowName.contains("tamagotchi v3") ||
+        lowName.contains("tama-go") || lowName.contains("tamatown") || lowName.contains("tamagotchi friends")
+    if (isConnection) {
+        return WearDeviceCategory.TAMAGOTCHI_CONNECTION
+    }
+    if (upCore == "MONSTER_ROM" || upCore == "TNX9_DEVIL" ||
+        lowName.contains("tamagotchi") || lowName.contains("devilgotchi") ||
         lowName.contains("santaclautch") || lowName.contains("tamaotch") || lowName.contains("yasashii") ||
         lowName.contains("umino") || lowName.contains("morino") || lowName.contains("genjintch") ||
         lowName.contains("mothra") || lowId.contains("tamagotchi")
@@ -67,66 +77,75 @@ fun resolveWearModelFolder(id: String, displayName: String, core: String): Strin
     val lowId = id.lowercase()
     val upCore = core.uppercase()
     return when {
-        upCore == "GPBT03" || lowName.contains("meets") || lowName.contains(" on ") ||
-            lowName.endsWith(" on") || lowName.contains(" on (") ||
-            lowName.contains("tamagotchi some") || lowId.contains("on_meets") ->
+        upCore == "GPBT03" || lowId.startsWith("c0200001") || lowId.contains("on_meets") ||
+            lowName.contains("meets") || lowName.contains("wonder garden") ||
+            lowName.contains(" on ") || lowName.endsWith(" on") || lowName.contains(" on (") ||
+            lowName.contains("tamagotchi some") || lowName.contains("some fairy") || lowName.contains("some magic") ->
             "Tamagotchi ON / Meets / Some"
-        upCore == "SONIX_CM3" || lowName.contains("paradise") || lowId.contains("paradise") ->
+        upCore == "SONIX_CM3" || lowId.startsWith("c0300001") || lowId.startsWith("c0300003") ||
+            lowName.contains("paradise") || lowId.contains("paradise") ->
             "Tamagotchi Paradise"
-        upCore == "SONIX_PIX" || lowName.contains("pix") ->
+        upCore == "SONIX_PIX" || lowId.startsWith("c0300002") || lowName.contains("pix") ->
             "Tamagotchi Pix"
-        upCore == "UNSP_SMART" || lowName.contains("smart") ->
+        upCore == "UNSP_SMART" || lowId.startsWith("c0500001") || lowName.contains("smart") ->
             "Tamagotchi Smart"
-        lowName.contains("m!x") || lowName.contains(" mix") || lowId.contains("mix") ->
+        lowId.startsWith("c0100009") || lowName.contains("m!x") || lowName.contains(" mix") || lowId.contains("mix") ->
             "Tamagotchi M!x"
-        lowName.contains("4u") ->
+        lowId.startsWith("c0100007") || lowId.startsWith("c0100008") || lowName.contains("4u") ->
             "Tamagotchi 4U / 4U+"
-        lowName.contains("p's") || lowName.contains("tamagotchi ps") ->
+        lowId.startsWith("c0100006") || lowName.contains("p's") || lowName.contains("tamagotchi ps") ->
             "Tamagotchi P's"
-        lowName.contains("id l") || lowName.contains("idl") ->
+        lowId.startsWith("c0100005") || lowName.contains("id l") || lowName.contains("idl") ->
             "Tamagotchi iD L"
-        lowName.contains("tamagotchi id") || lowName.contains("id melody") ->
+        lowId.startsWith("c0100003") || lowId.startsWith("c0100004") ||
+            lowName.contains("tamagotchi id") || lowName.contains("id melody") ->
             "Tamagotchi iD"
-        lowName.contains("plus color") || lowName.contains("+color") || lowName.contains("hexagon") ->
+        lowId.startsWith("c0100001") || lowId.startsWith("c0100002") ||
+            lowName.contains("plus color") || lowName.contains("+color") || lowName.contains("hexagon") ->
             "Tamagotchi Plus Color"
-        upCore == "T7_6502" && lowName.contains("friends") ->
+        lowId.startsWith("c0400002") || lowName.contains("tamagotchi friends") ||
+            (upCore == "T7_6502" && lowName.contains("friends")) ->
             "Tamagotchi Friends"
-        upCore == "T7_6502" || lowName.contains("tama-go") || lowName.contains("tamago") ->
+        lowId.startsWith("c0400001") || upCore == "T7_6502" ||
+            lowName.contains("tama-go") || lowName.contains("tamatown") ->
             "TamaTown Tama-Go"
+        lowId.startsWith("89fe2277") || lowName.contains("uratama") ->
+            "Uratama"
+        lowId.startsWith("cde2b25c") || lowId.startsWith("89825286") ||
+            lowName.contains("connection v3") || lowName.contains("tamagotchi v3") ->
+            "Tamagotchi Connection V3"
         upCore == "TNX9_DEVIL" || upCore == "MONSTER_ROM" ||
+            lowId.startsWith("c0000003") || lowId.startsWith("c0600001") ||
             lowName.contains("devilgotchi") || lowName.contains("tamagotchi monster") ->
             "Devilgotchi"
-        upCore == "GPCE4_PENC" || lowName.contains("pendulum color") ->
+        upCore == "GPCE4_PENC" || lowId.startsWith("c0700002") || lowName.contains("pendulum color") ->
             "Digimon Pendulum Color"
-        upCore == "GPCE4_DMC" || lowName.contains("digimon color") ->
+        upCore == "GPCE4_DMC" || lowId.startsWith("c0700001") || lowName.contains("digimon color") ->
             "Digimon Color"
         lowName.contains("digimon") ->
             "Digimon Classic"
-        lowName.contains("uratama") ->
-            "Uratama"
-        lowName.contains("connection v3") || lowName.contains("tamagotchi v3") ->
-            "Tamagotchi Connection V3"
-        lowName.contains("tamagotchi p1") || lowName.contains("gen 1") ->
+        lowId.startsWith("49236f71") || lowId.startsWith("5864af73") ||
+            lowName.contains("tamagotchi p1") || lowName.contains("gen 1") ->
             "Tamagotchi P1"
-        lowName.contains("tamagotchi p2") || lowName.contains("gen 2") ->
+        lowId.startsWith("caf3dcea") || lowName.contains("tamagotchi p2") || lowName.contains("gen 2") ->
             "Tamagotchi P2"
-        lowName.contains("angel") ->
+        lowId.startsWith("d7b4a30e") || lowName.contains("angel") ->
             "Tamagotchi Angel"
-        lowName.contains("umino") || lowName.contains("ocean") ->
+        lowId.startsWith("099fee90") || lowName.contains("umino") || lowName.contains("ocean") ->
             "Tamagotchi Umino"
-        lowName.contains("morino") || lowName.contains("forest") ->
+        lowId.startsWith("3a513c02") || lowName.contains("morino") || lowName.contains("forest") ->
             "Tamagotchi Morino"
-        lowName.contains("mothra") ->
+        lowId.startsWith("36991475") || lowName.contains("mothra") ->
             "Tamagotchi Mothra"
-        lowName.contains("genjintch") || lowName.contains("genjitchi") ->
+        lowId.startsWith("26aef5d0") || lowName.contains("genjintch") || lowName.contains("genjitchi") ->
             "Tamagotchi Genjintch"
-        lowName.contains("santaclautch") || lowName.contains("santa") ->
+        lowId.startsWith("c0000001") || lowName.contains("santaclautch") || lowName.contains("santa") ->
             "Santaclautchi"
-        lowName.contains("tamaotch") ->
+        lowId.startsWith("c0000002") || lowName.contains("tamaotch") ->
             "TamaOtch"
-        lowName.contains("yasashii") ->
+        lowId.startsWith("fbdd6952") || lowName.contains("yasashii") ->
             "Tamagotchi Yasashii"
-        lowName.contains("mini") && lowName.contains("tamagotchi") ->
+        lowId.startsWith("b72ad273") || (lowName.contains("mini") && lowName.contains("tamagotchi")) ->
             "Tamagotchi Mini"
         else -> displayName
             .replace(Regex("\\s*\\([^)]*\\)\\s*$"), "")
@@ -139,12 +158,34 @@ fun resolveWearClassicArcProfile(core: String, id: String = "", displayName: Str
     val up = core.uppercase()
     val lowId = id.lowercase()
     val lowName = displayName.lowercase()
+    // Newer color models (4U, 4U+, M!x, ON/Meets/Some, Pix, Smart, Paradise, Digimon Color) NEVER use 5+5 arc slicing!
+    val isNewerFullScreenColor = up == "GPBT03" || up == "SONIX_CM3" || up == "SONIX_PIX" ||
+        up == "UNSP_SMART" || up == "GPCE4_DMC" || up == "GPCE4_PENC" ||
+        lowId.startsWith("c0100007") || lowId.startsWith("c0100008") || lowId.startsWith("c0100009") ||
+        lowId.startsWith("c0200001") || lowId.startsWith("c0300001") || lowId.startsWith("c0300002") ||
+        lowId.startsWith("c0300003") || lowId.startsWith("c0500001") ||
+        lowId.startsWith("c0700001") || lowId.startsWith("c0700002") ||
+        lowName.contains("4u") || lowName.contains("m!x") || lowName.contains("meets") ||
+        lowName.contains("wonder garden") || lowName.contains("paradise") ||
+        lowName.contains("pix") || lowName.contains("smart")
+    if (isNewerFullScreenColor) return null
+
     return when {
-        up == "MONSTER_ROM" || lowId.contains("c0600001") || lowName.contains("tamagotchi monster") ->
+        up == "MONSTER_ROM" || lowId.startsWith("c0600001") || lowName.contains("tamagotchi monster") ->
             com.brickemupy.android.renderer.CircularColorLcdRenderer.CLASSIC_ARC_MONSTER
-        up == "T7_6502" || lowId.contains("c0400001") || lowId.contains("c0400002") ||
-            lowName.contains("tama-go") || lowName.contains("tamago") || lowName.contains("tamagotchi friends") ->
-            com.brickemupy.android.renderer.CircularColorLcdRenderer.CLASSIC_ARC_T7
+        lowId.startsWith("c0400002") || lowName.contains("tamagotchi friends") ||
+            (up == "T7_6502" && lowName.contains("friends")) ->
+            com.brickemupy.android.renderer.CircularColorLcdRenderer.CLASSIC_ARC_FRIENDS
+        lowId.startsWith("c0400001") || up == "T7_6502" ||
+            lowName.contains("tama-go") || lowName.contains("tamatown") ->
+            com.brickemupy.android.renderer.CircularColorLcdRenderer.CLASSIC_ARC_TAMAGO
+        // Older Color models (+C, Hexagontchi, iD, iD Melody, iD L, P's) have 5+5 top/bottom icons on 128x128 LCD
+        lowId.startsWith("c0100001") || lowId.startsWith("c0100002") || lowId.startsWith("c0100003") ||
+            lowId.startsWith("c0100004") || lowId.startsWith("c0100005") || lowId.startsWith("c0100006") ||
+            lowName.contains("plus color") || lowName.contains("+color") || lowName.contains("hexagon") ||
+            lowName.contains("tamagotchi id") || lowName.contains("id melody") || lowName.contains("id l") ||
+            lowName.contains("p's") || lowName.contains("tamagotchi ps") ->
+            com.brickemupy.android.renderer.CircularColorLcdRenderer.CLASSIC_ARC_COLOR_LEGACY
         else -> null
     }
 }
@@ -445,6 +486,14 @@ class WearSyncedStore(private val context: Context) {
     var watchFaceArcIcons: Boolean
         get() = prefs.getBoolean("wf_arc_icons", true)
         set(value) = prefs.edit().putBoolean("wf_arc_icons", value).apply()
+
+    /**
+     * When true, shows the authentic printed device LCD background artwork in Full-Screen LCD &
+     * Circular Arc Icons mode for Classic & Connection handhelds instead of a solid reflector color.
+     */
+    var classicFullScreenBackground: Boolean
+        get() = prefs.getBoolean("classic_full_screen_bg", false)
+        set(value) = prefs.edit().putBoolean("classic_full_screen_bg", value).apply()
 
     /**
      * Fills the entire circular watch face background with the LCD reflector in interactive mode.

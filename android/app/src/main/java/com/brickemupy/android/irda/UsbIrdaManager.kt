@@ -64,6 +64,8 @@ data class UsbIrdaState(
     val statusText: String = "No USB IR transceiver attached",
     val activeProtocol: String = "Auto",
     val diagnosticEnabled: Boolean = true,
+    val manualBaudOverride: Int? = null,
+    val mcsSir16us: Boolean = true,
     val lastRxSummary: String = "Waiting for incoming IR signal…",
     val diagnosticLogLines: List<String> = emptyList()
 )
@@ -639,6 +641,10 @@ class UsbIrdaManager(
     private var irLapPendingBaud: Int? = null
     @Volatile
     private var lastTxUptimeMs: Long = 0L
+    @Volatile
+    private var manualBaudOverride: Int? = null
+    @Volatile
+    private var mcsSir16usEnabled: Boolean = true
 
     // Live IrDA Diagnostic Analyzer ring buffer (for Controls tab & exportable troubleshooting logs)
     private val diagLock = Any()
@@ -655,7 +661,7 @@ class UsbIrdaManager(
 
     // Envelope accumulator for GPIO-IR devices (Plus Color, V3, Uratama) with guaranteed tail flush
     private val envLock = Any()
-    private val envPulses = ArrayList<Int>(128)
+    private val envPulses = ArrayList<Int>(512)
     private var envCarrierHz = 38_000
     private var envFlushFuture: ScheduledFuture<*>? = null
 
@@ -681,14 +687,52 @@ class UsbIrdaManager(
             "IR_MIX_MEETS" -> "M!x / ON / Meets IrDA SIR (9.6k->Neg)" to 9_600
             else -> "Auto (9.6k SIR + Envelope)" to 9_600
         }
-        lastActiveUartBaud = defaultBaud
-        applyLiveHardwareBaudAsync(defaultBaud, reason = "protocol")
-        appendDiag("CFG", "Protocol -> $label (baud=$defaultBaud)")
+        val targetBaud = manualBaudOverride ?: defaultBaud
+        lastActiveUartBaud = targetBaud
+        applyLiveHardwareBaudAsync(targetBaud, reason = if (manualBaudOverride != null) "manual" else "protocol")
+        appendDiag("CFG", "Protocol -> $label (baud=$targetBaud${if (manualBaudOverride != null) " MANUAL" else ""})")
         publishState(state.copy(activeProtocol = label))
+    }
+
+    /** Manually locks MCS7780 / Serial IrDA to a steady SIR baud rate (null = Auto). */
+    fun setManualBaudOverride(baud: Int?) {
+        val normalized = baud?.let { IrdaPulseCodec.snapMcs7780Baud(it) }
+        manualBaudOverride = normalized
+        publishState(state.copy(manualBaudOverride = normalized))
+        if (normalized != null) {
+            lastActiveUartBaud = normalized
+            irLapActiveBaud = normalized
+            irLapPendingBaud = null
+            appendDiag("CFG", "Manual baud lock -> ${normalized}bps")
+            applyLiveHardwareBaudAsync(normalized, reason = "manual", forceReapply = true)
+        } else {
+            appendDiag("CFG", "Manual baud lock -> Auto")
+            setActiveDeviceProtocol(activeProtocolKey)
+        }
+    }
+
+    /** Toggles MCS7780 SIR TX pulse width between 1.6us tweak (`true`) and standard 3/16 bit-time (`false`). */
+    fun setMcsSir16us(enabled: Boolean) {
+        if (mcsSir16usEnabled == enabled) return
+        mcsSir16usEnabled = enabled
+        publishState(state.copy(mcsSir16us = enabled))
+        val target = manualBaudOverride ?: lastBaudRate
+        appendDiag("CFG", "MCS7780 TX pulse -> ${if (enabled) "1.6us (SIR16US)" else "3/16 standard"}")
+        applyLiveHardwareBaudAsync(target, reason = if (enabled) "pulse-1.6us" else "pulse-3/16", forceReapply = true)
+    }
+
+    override fun onEmulatedIrDiag(message: String) {
+        if (message.isNotBlank()) {
+            appendDiag("REG", message)
+        }
     }
 
     override fun onEmulatedIrBaudChanged(baudRate: Int) {
         val clamped = baudRate.coerceIn(1200, 115_200)
+        if (manualBaudOverride != null) {
+            appendDiag("CFG", "ROM baud hint=${clamped}bps ignored (manual lock=${manualBaudOverride}bps)")
+            return
+        }
         // For ON / Meets / M!x (IR_MIX_MEETS), IrLAP frame negotiation (XID @ 9600 -> SNRM/UA TLV -> DISC @ 9600)
         // is authoritative — GPBT03's raw UART divisor register reports 115200 even during 9600 bps XID discovery!
         if (activeProtocolKey == "IR_MIX_MEETS") {
@@ -700,7 +744,7 @@ class UsbIrdaManager(
         applyLiveHardwareBaudAsync(clamped, reason = "ROM")
     }
 
-    private fun applyLiveHardwareBaudAsync(targetBaud: Int, reason: String) {
+    private fun applyLiveHardwareBaudAsync(targetBaud: Int, reason: String, forceReapply: Boolean = false) {
         val info = activeInfo ?: return
         val conn = connection ?: return
         if (info.family != UsbIrdaFamily.MCS7780 && info.family != UsbIrdaFamily.SERIAL_IRDA) return
@@ -709,7 +753,7 @@ class UsbIrdaManager(
         } else {
             targetBaud
         }
-        if (effectiveBaud == lastBaudRate) return
+        if (!forceReapply && effectiveBaud == lastBaudRate) return
         txPending.set(true)
         mcsConfigPending.set(true)
         ioScheduler.execute {
@@ -723,7 +767,7 @@ class UsbIrdaManager(
                     runCatching {
                         when (activeInf.family) {
                             UsbIrdaFamily.MCS7780 -> {
-                                val fw = switchMcs7780SpeedLocked(activeConn, effectiveBaud)
+                                val fw = switchMcs7780SpeedLocked(activeConn, effectiveBaud, forceReapply = forceReapply)
                                 publishState(state.copy(firmwareInfo = fw))
                                 appendDiag("CFG", "MCS7780 speed -> ${effectiveBaud}bps ($reason) | $fw")
                             }
@@ -768,7 +812,7 @@ class UsbIrdaManager(
             appendLine("Generated: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US).format(java.util.Date())}")
             appendLine("Device: ${state.connectedDevice?.displayName ?: "Not connected"} (${state.connectedDevice?.vidPidHex ?: "N/A"})")
             appendLine("Driver: ${state.connectedDevice?.family?.displayName ?: "N/A"} | Firmware: ${state.firmwareInfo ?: "N/A"}")
-            appendLine("Active Protocol: ${state.activeProtocol} | Baud: $lastActiveUartBaud | SeparateTXRX: $separateTxRxMode")
+            appendLine("Active Protocol: ${state.activeProtocol} | Baud: $lastActiveUartBaud (Manual: ${manualBaudOverride ?: "Auto"}) | Pulse: ${if (mcsSir16usEnabled) "1.6us" else "3/16"} | SeparateTXRX: $separateTxRxMode")
             appendLine("Counters: TX=${state.txCount} | RX=${state.rxCount}")
             appendLine("=========================================")
         }
@@ -1153,7 +1197,7 @@ class UsbIrdaManager(
             conn.controlTransfer(0x02, 0x01, 0, outEp.address, null, 0, USB_TIMEOUT_MS)
         }
 
-        val initialBaud = IrdaPulseCodec.snapMcs7780Baud(lastActiveUartBaud)
+        val initialBaud = IrdaPulseCodec.snapMcs7780Baud(manualBaudOverride ?: lastActiveUartBaud)
 
         // 1. Put MCS7780 into driver configuration mode
         var mode = mcsGetReg(conn, MCS_MODE_REG)
@@ -1163,9 +1207,10 @@ class UsbIrdaManager(
         // 2. Min RX pulse width = 0 for SIR
         mcsSetReg(conn, MCS_MINRXPW_REG, 0)
 
-        // 3. Configure SIR mode, 1.6us pulse tweak, speed bits [7:5], PLL active, DTD (auto TX/RX dir) + SIPEN
+        // 3. Configure SIR mode, optional 1.6us pulse tweak, speed bits [7:5], PLL active, DTD + SIPEN
         mode = mcsGetReg(conn, MCS_MODE_REG)
-        mode = (mode and MCS_FIR.inv()) or MCS_SIR16US
+        mode = mode and MCS_FIR.inv()
+        mode = if (mcsSir16usEnabled) (mode or MCS_SIR16US) else (mode and MCS_SIR16US.inv())
         mode = mode and (MCS_BBTG or MCS_ASK or MCS_PLLPWDN).inv()
         mode = (mode and MCS_SPEED_MASK.inv()) or IrdaPulseCodec.mcs7780SpeedBits(initialBaud)
         mode = mode or MCS_DTD or MCS_SIPEN
@@ -1192,19 +1237,25 @@ class UsbIrdaManager(
         val modeReadback = runCatching { mcsGetReg(conn, MCS_MODE_REG) }.getOrDefault(mode)
         val xcvrReadback = runCatching { mcsGetReg(conn, MCS_XCVR_REG) }.getOrDefault(xcvr)
         lastBaudRate = initialBaud
-        val fw = "MCS7780 (MODE=0x%04X XCVR=0x%04X, %d bps)".format(modeReadback, xcvrReadback, initialBaud)
+        val pulseTag = if (mcsSir16usEnabled) "1.6us" else "3/16"
+        val fw = "MCS7780 (MODE=0x%04X XCVR=0x%04X, %d bps, %s)".format(modeReadback, xcvrReadback, initialBaud, pulseTag)
         appendDiag("CFG", "MCS7780 init OK: $fw | EP_IN=0x%02X EP_OUT=0x%02X".format(inEp.address, outEp.address))
         return fw
     }
 
-    private fun switchMcs7780SpeedLocked(conn: UsbDeviceConnection, newBaud: Int): String {
+    private fun switchMcs7780SpeedLocked(
+        conn: UsbDeviceConnection,
+        newBaud: Int,
+        forceReapply: Boolean = false
+    ): String {
         val snapped = IrdaPulseCodec.snapMcs7780Baud(newBaud)
-        if (snapped == lastBaudRate) {
+        if (!forceReapply && snapped == lastBaudRate) {
             return state.firmwareInfo ?: "MCS7780 (${snapped} bps)"
         }
         mcsWaitTxIdle(conn)
         var mode = mcsGetReg(conn, MCS_MODE_REG)
-        mode = (mode and MCS_FIR.inv()) or MCS_SIR16US
+        mode = mode and MCS_FIR.inv()
+        mode = if (mcsSir16usEnabled) (mode or MCS_SIR16US) else (mode and MCS_SIR16US.inv())
         mcsSetReg(conn, MCS_MINRXPW_REG, 0)
         mode = (mode and MCS_SPEED_MASK.inv()) or IrdaPulseCodec.mcs7780SpeedBits(snapped)
         mode = mode or MCS_DTD or MCS_SIPEN
@@ -1214,7 +1265,8 @@ class UsbIrdaManager(
         mcsSetReg(conn, MCS_MODE_REG, mode)
         lastBaudRate = snapped
         val xcvr = runCatching { mcsGetReg(conn, MCS_XCVR_REG) }.getOrDefault(0)
-        return "MCS7780 (MODE=0x%04X XCVR=0x%04X, %d bps)".format(mode, xcvr, snapped)
+        val pulseTag = if (mcsSir16usEnabled) "1.6us" else "3/16"
+        return "MCS7780 (MODE=0x%04X XCVR=0x%04X, %d bps, %s)".format(mode, xcvr, snapped, pulseTag)
     }
 
     private fun initSerialBridge(conn: UsbDeviceConnection, vid: Int, baudRate: Int): String {
@@ -1265,7 +1317,7 @@ class UsbIrdaManager(
 
     override fun onEmulatedIrUartTx(bytes: ByteArray, baudRate: Int) {
         if (bytes.isEmpty() || !isConnected) return
-        val effectiveRate = if (activeProtocolKey == "IR_MIX_MEETS") {
+        val effectiveRate = manualBaudOverride ?: if (activeProtocolKey == "IR_MIX_MEETS") {
             irLapActiveBaud
         } else {
             baudRate.coerceIn(1200, 115_200)
@@ -1356,15 +1408,16 @@ class UsbIrdaManager(
             }
             infoFamily = snapshotInfo.family
 
-            // IrLAP frame-aware baud control for ON / Meets / M!x:
+            // IrLAP frame-aware baud control for ON / Meets / M!x (skipped when manual baud lock is active):
             //  - XID is ALWAYS sent at 9600 bps
             //  - SNRM is sent at 9600 bps and declares negotiated speed in TLV PI=0x01
             //  - UA is sent at 9600 bps, then MCS7780 switches to negotiated speed AFTER UA finishes
             //  - DISC / DM switches back to 9600 bps AFTER finishing
             val irLapTx = if (activeProtocolKey == "IR_MIX_MEETS") IrdaPulseCodec.inspectIrLapFrame(data) else null
-            var txBaud = baudRate
+            val lockedBaud = manualBaudOverride
+            var txBaud = lockedBaud ?: baudRate
             var postTxBaudSwitch: Int? = null
-            if (irLapTx != null) {
+            if (irLapTx != null && lockedBaud == null) {
                 when (irLapTx.kind) {
                     "XID" -> {
                         txBaud = 9_600
@@ -1501,30 +1554,46 @@ class UsbIrdaManager(
         var flushBatch: Pair<IntArray, Int>? = null
         synchronized(envLock) {
             envCarrierHz = carrierHz
-            if (gapUs > 0 && envPulses.isNotEmpty()) {
+            // Flush the completed previous packet BEFORE starting the new packet after an inter-frame silence gap
+            if (gapUs >= 6000 && envPulses.size >= 2) {
+                envFlushFuture?.cancel(false)
+                envFlushFuture = null
+                flushBatch = envPulses.toIntArray() to envCarrierHz
+                envPulses.clear()
+            } else if (gapUs > 0 && envPulses.isNotEmpty()) {
                 envPulses.add(gapUs.coerceIn(22, 650_000))
             }
             if (markUs > 0) {
                 envPulses.add(markUs.coerceIn(22, 650_000))
             }
-            if (envPulses.size >= 48 || (gapUs >= 6000 && envPulses.size >= 2)) {
+            // Keep full +C packets (~250-350 edges) intact in one burst instead of splitting every 48 edges
+            if (envPulses.size >= 512) {
                 envFlushFuture?.cancel(false)
                 envFlushFuture = null
-                flushBatch = envPulses.toIntArray() to envCarrierHz
+                val full = envPulses.toIntArray() to envCarrierHz
                 envPulses.clear()
+                if (flushBatch == null) {
+                    flushBatch = full
+                } else {
+                    val prev = flushBatch!!
+                    scheduleEnvelopeSend(prev.first, prev.second)
+                    flushBatch = full
+                }
             } else if (envFlushFuture == null && envPulses.isNotEmpty()) {
-                // Guaranteed tail flush within 8 ms so even single wake-up marks ALWAYS fire the IR LED!
-                envFlushFuture = ioScheduler.schedule({ flushEnvelopeBuffer() }, 8L, TimeUnit.MILLISECONDS)
+                // 16 ms tail flush keeps multi-frame +C packets together while firing wake-up marks promptly
+                envFlushFuture = ioScheduler.schedule({ flushEnvelopeBuffer() }, 16L, TimeUnit.MILLISECONDS)
             }
         }
-        flushBatch?.let { (batch, hz) ->
-            txPending.set(true)
-            ioScheduler.execute {
-                try {
-                    transmitEnvelopeBatchNow(batch, hz)
-                } finally {
-                    txPending.set(false)
-                }
+        flushBatch?.let { (batch, hz) -> scheduleEnvelopeSend(batch, hz) }
+    }
+
+    private fun scheduleEnvelopeSend(batch: IntArray, hz: Int) {
+        txPending.set(true)
+        ioScheduler.execute {
+            try {
+                transmitEnvelopeBatchNow(batch, hz)
+            } finally {
+                txPending.set(false)
             }
         }
     }
@@ -1586,7 +1655,7 @@ class UsbIrdaManager(
                             }
                             idx += 2
                         }
-                        val restoreBaud = IrdaPulseCodec.snapMcs7780Baud(lastActiveUartBaud)
+                        val restoreBaud = IrdaPulseCodec.snapMcs7780Baud(manualBaudOverride ?: lastActiveUartBaud)
                         if (restoreBaud != lastBaudRate) {
                             runCatching { switchMcs7780SpeedLocked(conn, restoreBaud) }
                         }
@@ -1799,9 +1868,9 @@ class UsbIrdaManager(
                             val framed = IrdaPulseCodec.restoreMcsSirFraming(rawPayload)
                             onHardwareIrUartRx(framed)
 
-                            // Track IrLAP speed negotiation on RX for ON / Meets / M!x cleanly (no chip-resetting auto-scanner!)
+                            // Track IrLAP speed negotiation on RX for ON / Meets / M!x cleanly (skipped when manual baud lock is set)
                             val irLapRx = if (activeProtocolKey == "IR_MIX_MEETS") IrdaPulseCodec.inspectIrLapFrame(rawPayload) else null
-                            if (irLapRx != null) {
+                            if (irLapRx != null && manualBaudOverride == null) {
                                 when (irLapRx.kind) {
                                     "SNRM" -> if (irLapRx.negotiatedBaud != null) {
                                         irLapPendingBaud = irLapRx.negotiatedBaud

@@ -421,13 +421,17 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
                 val activeMeta = store.listGames().firstOrNull { it.id == activeId }
                 val classicArcProfile = activeMeta?.classicArcProfile
                     ?: resolveWearClassicArcProfile(core = "", id = activeId ?: "", displayName = "")
-                if (classicArcProfile != null) {
+                val useLegacyColorArc = classicArcProfile == com.brickemupy.android.renderer.CircularColorLcdRenderer.CLASSIC_ARC_COLOR_LEGACY && store.watchFaceArcIcons
+                val useClassicArc = classicArcProfile != null && (
+                    classicArcProfile != com.brickemupy.android.renderer.CircularColorLcdRenderer.CLASSIC_ARC_COLOR_LEGACY || useLegacyColorArc
+                    )
+                if (useClassicArc) {
                     com.brickemupy.android.renderer.CircularColorLcdRenderer.drawClassicArcFrame(
                         canvas = ic,
                         bitmap = decoded,
                         width = sizeF,
                         height = sizeF,
-                        profile = classicArcProfile,
+                        profile = classicArcProfile!!,
                         arcIcons = store.watchFaceArcIcons,
                         crispPaint = colorDrawPaint,
                         iconPaint = colorWrapPaint,
@@ -476,6 +480,7 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
                 val fullScreen = store.watchFaceFullScreenLcd
                 val arcIcons = store.watchFaceArcIcons
                 val fillCircle = store.watchFaceFillCircle
+                val showClassicBg = store.classicFullScreenBackground
                 val iBounds = RectF(0f, 0f, INTERACTIVE_SIZE.toFloat(), INTERACTIVE_SIZE.toFloat())
 
                 val ic = Canvas(interactiveBmp)
@@ -491,7 +496,8 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
                     wrapIconsInArc = arcIcons,
                     fillCircularBackground = fillCircle,
                     topInsetFrac = 0.085f,
-                    bottomInsetFrac = 0.04f
+                    bottomInsetFrac = 0.04f,
+                    showDeviceBackground = showClassicBg
                 )
 
                 val ambKey = "${entry.item.id}_${arcIcons}_${store.watchFaceAodColorId}"
