@@ -1,0 +1,50 @@
+name: Upload Signed Release APKs
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v3.6.8)"
+        required: true
+        default: "v3.6.8"
+      source_repo:
+        description: "Source repo hosting staged signed APKs"
+        required: false
+        default: "chrispilot2293/Emugotchi-Old"
+      source_branch:
+        description: "Source branch hosting staged signed APKs"
+        required: false
+        default: "apk-releases"
+
+permissions:
+  contents: write
+
+jobs:
+  upload-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download signed APKs and SHA256SUMS.txt
+        env:
+          TAG: ${{ inputs.tag }}
+          SRC_REPO: ${{ inputs.source_repo }}
+          SRC_BRANCH: ${{ inputs.source_branch }}
+        run: |
+          mkdir -p dist
+          BASE="https://github.com/${SRC_REPO}/raw/${SRC_BRANCH}"
+          curl -fSL "${BASE}/Emugotchi-Android-${TAG}-signed.apk" -o "dist/Emugotchi-Android-${TAG}-signed.apk"
+          curl -fSL "${BASE}/Emugotchi-WearOS-${TAG}-signed.apk" -o "dist/Emugotchi-WearOS-${TAG}-signed.apk"
+          curl -fSL "${BASE}/Emugotchi-WatchFace-${TAG}-signed.apk" -o "dist/Emugotchi-WatchFace-${TAG}-signed.apk"
+          curl -fSL "${BASE}/SHA256SUMS.txt" -o "dist/SHA256SUMS.txt"
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release upload "${TAG}" \
+            "dist/Emugotchi-Android-${TAG}-signed.apk" \
+            "dist/Emugotchi-WearOS-${TAG}-signed.apk" \
+            "dist/Emugotchi-WatchFace-${TAG}-signed.apk" \
+            "dist/SHA256SUMS.txt" \
+            --clobber
