@@ -841,7 +841,7 @@ class BrickWidgetLiveService : Service() {
             start()
         }
         val bridge = EmulatorBridge(applicationContext)
-        val colorSess = if (targetGame.isColorTama) TamaColorSession() else null
+        val colorSess = if (targetGame.usesFramebufferEngine) TamaColorSession() else null
         val attnDetector = AttentionCallDetector { reason ->
             PhoneAttentionNotifier.notifyAttentionCall(
                 context = applicationContext,
@@ -851,14 +851,14 @@ class BrickWidgetLiveService : Service() {
             )
         }.apply {
             setEnabled(prefs.attentionCallNotifications)
-            resetForSession(prepared.svgScene, hasDedicatedAttentionIcon = !targetGame.isColorTama)
+            resetForSession(prepared.svgScene, hasDedicatedAttentionIcon = !targetGame.usesFramebufferEngine)
         }
 
         val runtime = WidgetRuntime(
             appWidgetId = appWidgetId,
             gameId = targetGame.id,
             gameTitle = targetGame.displayName,
-            isColor = targetGame.isColorTama,
+            isColor = targetGame.usesFramebufferEngine,
             config = effectiveCfg,
             scene = prepared.svgScene,
             bridge = bridge,
@@ -889,7 +889,7 @@ class BrickWidgetLiveService : Service() {
             return
         }
 
-        if (targetGame.isColorTama && colorSess != null) {
+        if (targetGame.usesFramebufferEngine && colorSess != null) {
             val devKey = prepared.colorDeviceKey ?: "idl"
             val romPath = prepared.resolvedRomPath ?: return
             val savPath = prepared.colorSavePath ?: ""

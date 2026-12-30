@@ -1339,15 +1339,34 @@ class Gpbt03Sys(flashImage: ByteArray) : ArmBus {
         b
     }
 
+    private var uartTxFrameBytes: Int = 0
+    @Volatile
+    private var uartIrLapBaud: Int = 9_600
+
+    fun setIrLapBaudHint(baud: Int) {
+        uartIrLapBaud = baud.coerceIn(2_400, 115_200)
+    }
+
     private fun uartWriteByte(b: Int) {
+        val u = b and 0xFF
         if (irFast) {
-            uartTxFreeSec = now
+            uartTxFrameBytes++
+            if (u == 0xC1 && uartTxFrameBytes >= 4) {
+                // Pace end-of-frame by actual optical wire time (default 9600 bps during XID discovery -> ~1.04 ms/B)
+                // so emulated ON/Meets does not expire its Slot-0 RX window before the physical toy replies.
+                val frameBytes = uartTxFrameBytes.coerceAtMost(2048)
+                uartTxFrameBytes = 0
+                val byteSec = 10.0 / uartIrLapBaud.toDouble().coerceAtLeast(2400.0)
+                uartTxFreeSec = now + frameBytes.toDouble() * byteSec
+            } else {
+                uartTxFreeSec = now
+            }
         } else {
             val base = if (now > uartTxFreeSec) now else uartTxFreeSec
             uartTxFreeSec = base + uartByteSec()
         }
         if (irLinkActive) {
-            onIrTxByte?.invoke(b.toByte())
+            onIrTxByte?.invoke(u.toByte())
         }
     }
 

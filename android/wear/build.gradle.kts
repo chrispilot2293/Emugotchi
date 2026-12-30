@@ -56,8 +56,8 @@ android {
         applicationId = "com.brickemupy.android"
         minSdk = 28
         targetSdk = 34
-        versionCode = 30
-        versionName = "3.6.4"
+        versionCode = 31
+        versionName = "3.6.5"
     }
 
     signingConfigs {

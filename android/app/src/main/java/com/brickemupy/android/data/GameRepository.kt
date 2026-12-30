@@ -1079,10 +1079,30 @@ class GameRepository(private val context: Context) {
         dest
     }
 
-    fun isTamaGoFigureCandidate(nameLower: String, relPathLower: String, sizeBytes: Long): Boolean {
-        if (sizeBytes !in 16_384L..2_097_152L) return false
+    fun hasTamaGoFigureHeader(file: File): Boolean {
+        if (!file.isFile || file.length() !in 64L..2_097_152L) return false
+        return runCatching {
+            java.io.FileInputStream(file).use { fis ->
+                val hdr = ByteArray(4)
+                fis.read(hdr) >= 3 &&
+                    (hdr[1].toInt() and 0xFF) == 0xAA &&
+                    (hdr[2].toInt() and 0xFF) == 0x55
+            }
+        }.getOrDefault(false)
+    }
+
+    fun isTamaGoFigureCandidate(
+        nameLower: String,
+        relPathLower: String,
+        sizeBytes: Long,
+        file: File? = null
+    ): Boolean {
+        if (sizeBytes !in 64L..2_097_152L) return false
         val validExt = nameLower.endsWith(".bin") || nameLower.endsWith(".fig") || nameLower.endsWith(".rom")
         if (!validExt) return false
+        // Exact TamaCube tamago.cpp:389 binary signature check (`xx AA 55`) catches ANY Gotchi Figure regardless of filename!
+        if (file != null && hasTamaGoFigureHeader(file)) return true
+        if (sizeBytes < 16_384L) return false
         val inFigureDir = relPathLower.contains("figure") || relPathLower.contains("gotchi_fig") || relPathLower.contains("tamago_fig")
         if (inFigureDir) return true
         return nameLower.endsWith(".fig") ||
@@ -1112,7 +1132,7 @@ class GameRepository(private val context: Context) {
                         walk(child)
                     } else if (child.isFile) {
                         val rel = child.absolutePath.removePrefix(packDir.absolutePath).replace('\\', '/').lowercase()
-                        if (isTamaGoFigureCandidate(child.name.lowercase(), rel, child.length())) {
+                        if (isTamaGoFigureCandidate(child.name.lowercase(), rel, child.length(), child)) {
                             seen.putIfAbsent(child.name.lowercase(), child)
                         }
                     }
@@ -1420,7 +1440,7 @@ class GameRepository(private val context: Context) {
             svgOutputIds = entry.svgOutputElements.toSet()
         )
 
-        val colorSavePath = if (entry.isColorTama) {
+        val colorSavePath = if (entry.usesFramebufferEngine) {
             File(tamaSavesDir, "${safeId(entry.id)}.sav").absolutePath
         } else null
 
@@ -1743,7 +1763,7 @@ class GameRepository(private val context: Context) {
             if (eepromFile.exists() && eepromFile.length() > 0L) {
                 addEntry("eeprom.bin", eepromFile.readBytes())
             }
-            if (entry.isColorTama && colorSaveFile.exists() && colorSaveFile.length() > 0L) {
+            if (entry.usesFramebufferEngine && colorSaveFile.exists() && colorSaveFile.length() > 0L) {
                 addEntry("tama.sav", colorSaveFile.readBytes())
             }
         }
@@ -1819,7 +1839,7 @@ class GameRepository(private val context: Context) {
                 instanceFollowRedirects = false
                 connectTimeout = 25_000
                 readTimeout = 45_000
-                setRequestProperty("User-Agent", "Emugotchi/3.6.4 (Android)")
+                setRequestProperty("User-Agent", "Emugotchi/3.6.5 (Android)")
             }
             val code = c.responseCode
             if (code in 300..399) {
@@ -1981,7 +2001,7 @@ class GameRepository(private val context: Context) {
             }
 
             // 4. Tama-Go Gotchi Figure ROM detection (copy into tamago_figures for one-tap attach/swap)
-            if (targets.isEmpty() && isTamaGoFigureCandidate(nameLower, relPathLower, len)) {
+            if (targets.isEmpty() && isTamaGoFigureCandidate(nameLower, relPathLower, len, file)) {
                 val dest = File(tamaGoFiguresDir, file.name)
                 runCatching { file.copyTo(dest, overwrite = true) }
                 continue
@@ -2099,7 +2119,7 @@ class GameRepository(private val context: Context) {
 
                 val metaJson = buildJsonObject {
                     put("app", JsonPrimitive("Emugotchi"))
-                    put("version", JsonPrimitive("3.6.4"))
+                    put("version", JsonPrimitive("3.6.5"))
                     put("exportedAtMs", JsonPrimitive(System.currentTimeMillis()))
                     put("filesCount", JsonPrimitive(count))
                 }.toString()

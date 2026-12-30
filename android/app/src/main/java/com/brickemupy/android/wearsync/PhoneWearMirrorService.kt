@@ -242,12 +242,12 @@ class PhoneWearMirrorService : Service() {
                 val prepared = runCatching { repo.prepareSession(entry, prefs) }.getOrNull() ?: return@withLock
                 prepared.svgScene.recycle() // Service only needs CPU + VRAM/Color + audio bytes!
                 activeGameId = entry.id
-                activeIsColor = entry.isColorTama
+                activeIsColor = entry.usesFramebufferEngine
                 activeGameTitle = entry.displayName
                 updateNotification()
 
                 val savedState = repo.loadStateBytes(entry.id)
-                if (entry.isColorTama) {
+                if (entry.usesFramebufferEngine) {
                     val devKey = prepared.colorDeviceKey ?: "idl"
                     val romPath = prepared.resolvedRomPath ?: return@withLock
                     val savPath = prepared.colorSavePath ?: ""

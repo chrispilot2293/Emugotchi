@@ -260,6 +260,8 @@ class S1C33Periph(private val s: S1C33State) {
     private var irCarrierStartUs: Double = 0.0
     private var irCarrierActive: Boolean = false
     private var irCarrierHadUartByte: Boolean = false
+    // Track bytes in current SIR frame for TX-EOF optical air-time pacing when bridged to external USB IrDA
+    private var irTxFrameBytes: Int = 0
 
     /** Current exact elapsed time in microseconds, normalized across MCLK changes and 20 MHz / 18.432 MHz domains. */
     private fun nowUs(): Double {
@@ -313,10 +315,22 @@ class S1C33Periph(private val s: S1C33State) {
             s.irTxReadyAt = s.cycles + irByteCycles()
             return
         }
+        // In hardware USB IrDA bridge mode (irFast): stream bytes 0..N-1 immediately so the USB adapter
+        // starts optical transmission at t=0 ms, then pace TX-done on SIR EOF (0xC1) by the frame's
+        // exact optical air-time (e.g. 28 B @ 9600 bps = 29.2 ms) so the emulated iD's Slot-0 RX window
+        // stays open when the physical Tamagotchi iD's XID-Rsp arrives (~75-78 ms).
+        irTxFrameBytes++
+        if (!s.dev.nfcPn512 && byte == 0xC1 && irTxFrameBytes >= 4) {
+            val frameBytes = irTxFrameBytes.coerceAtMost(2048)
+            irTxFrameBytes = 0
+            s.irTxReadyAt = s.cycles + (frameBytes.toLong() * irByteCycles())
+            return
+        }
         irTxDoneRaise()
     }
 
     fun irSessionBegin() {
+        irTxFrameBytes = 0
         s.irRxNextAt = s.cycles + irByteCycles()
     }
 
@@ -555,7 +569,7 @@ class S1C33Periph(private val s: S1C33State) {
         }
         if (a == irStat) {
             var st = iob(a)
-            st = if (s.irFast || s.cycles >= s.irTxReadyAt) {
+            st = if (s.cycles >= s.irTxReadyAt) {
                 st or 0x02
             } else {
                 st and 0x02.inv()
@@ -951,23 +965,22 @@ class S1C33Periph(private val s: S1C33State) {
         pendSecond = ((second % 60) + 60) % 60
         pendWallMs = System.currentTimeMillis()
 
-        if (isRtcStoppedOrHeld()) {
-            // Firmware is currently writing/initializing RTC: defer until it clears stop/hold
-            hasPendingClockSync = true
-            return
-        }
+        // Match TamaCube applyBoardTime(): write all 7 BCD RTC registers unconditionally
+        // (including when the ROM is on a cold-boot or clock-setup screen with STOP/HOLD set)
+        // so both time AND calendar date immediately match the Android host clock.
         writeRtcRegisters(pendYear, pendMonth, pendDay, pendDow, pendHour24, pendMinute, pendSecond, fireIrqOnChange = true)
-        // On cold boot (cycles == 0), also keep deferred catch-up armed in case boot init resets date to 01/01
-        hasPendingClockSync = (s.cycles < 500_000L)
+        // During early boot (< ~1 s), also keep deferred catch-up armed in case ROM boot init overwrites 0x301910..0x301928
+        hasPendingClockSync = (s.cycles < 20_000_000L)
     }
 
     /**
      * TamaCube `calendarOffBoardTime()` equivalent: checks whether the S1C33 hardware calendar
-     * date (year/month/day) mismatches Android's date OR time drifted > 90 s while RTC is running.
+     * date (year/month/day) mismatches Android's date OR time drifted > 90 s.
+     * Matches TamaCube by not gating on STOP/HOLD so boot/Load/clock-set resets to 2008-01-01
+     * or stale save dates are corrected immediately.
      */
     fun needsCalendarResync(year: Int, month: Int, day: Int, hour24: Int, minute: Int, second: Int): Boolean {
         if (0x301928 < ioBase || (0x301928 - ioBase) >= s.ioram.size) return false
-        if (isRtcStoppedOrHeld()) return false
         val gSec = fromBcd(iob(0x301910))
         val gMin = fromBcd(iob(0x301914))
         val gHr = fromBcd(iob(0x301918) and 0x3F)
@@ -985,7 +998,7 @@ class S1C33Periph(private val s: S1C33State) {
 
     private fun tryFlushPendingClockSync() {
         if (!hasPendingClockSync) return
-        if (s.cycles < 500_000L || isRtcStoppedOrHeld()) return
+        if (s.cycles < 20_000_000L || isRtcStoppedOrHeld()) return
         val elapsedSec = ((System.currentTimeMillis() - pendWallMs).coerceAtLeast(0L) / 1000L).toInt()
         val total = pendHour24 * 3600 + pendMinute * 60 + pendSecond + elapsedSec
         val hr = (total / 3600) % 24

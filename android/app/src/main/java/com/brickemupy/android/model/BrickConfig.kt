@@ -61,7 +61,8 @@ data class BrickGameEntry(
     val isPlayable: Boolean
         get() = romPathRaw == null || hasBundledRom || hasExternalRom
 
-    val isColorTama: Boolean
+    /** True for all cores driven by [TamaColorSession] (ARGB framebuffer cores, including monochrome T7 and Monster). */
+    val usesFramebufferEngine: Boolean
         get() = core.equals("S1C33", ignoreCase = true) ||
             core.equals("GPBT03", ignoreCase = true) ||
             core.equals("SONIX_CM3", ignoreCase = true) ||
@@ -71,6 +72,20 @@ data class BrickGameEntry(
             core.equals("GPCE4_DMC", ignoreCase = true) ||
             core.equals("GPCE4_PENC", ignoreCase = true) ||
             core.equals("MONSTER_ROM", ignoreCase = true)
+
+    /**
+     * True ONLY for true color-screen handhelds that use full-screen circular color wrap/crop on Wear OS.
+     * Tama-Go and Friends (`T7_6502`) are monochrome 4-shade LCD devices, and Tamagotchi Monster
+     * (`MONSTER_ROM`) is treated as a vintage/classic arc-icon device rather than a Color Tama.
+     */
+    val isColorTama: Boolean
+        get() = core.equals("S1C33", ignoreCase = true) ||
+            core.equals("GPBT03", ignoreCase = true) ||
+            core.equals("SONIX_CM3", ignoreCase = true) ||
+            core.equals("SONIX_PIX", ignoreCase = true) ||
+            core.equals("UNSP_SMART", ignoreCase = true) ||
+            core.equals("GPCE4_DMC", ignoreCase = true) ||
+            core.equals("GPCE4_PENC", ignoreCase = true)
 
     val isDmcColor: Boolean
         get() = core.equals("GPCE4_DMC", ignoreCase = true) ||
@@ -90,6 +105,10 @@ data class BrickGameEntry(
 
     val isMonochromeT7: Boolean
         get() = core.equals("T7_6502", ignoreCase = true)
+
+    /** True for framebuffer-backed models that behave like classic/vintage arc-icon Tamagotchis on Wear OS. */
+    val usesClassicArcDisplay: Boolean
+        get() = isMonochromeT7 || isMonsterRom
 
     val isPsTama: Boolean
         get() = fileName.equals("TamagotchiPs.brick", ignoreCase = true) ||

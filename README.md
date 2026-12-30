@@ -4,11 +4,11 @@
 
 **Emugotchi** is a native Android and Wear OS handheld LCD & virtual pet emulator powered by **100% pure-Kotlin (ART)** emulation cores ported from [azya52/BrickEmuPy](https://github.com/azya52/BrickEmuPy), [maragotchi/tamaemu](https://github.com/maragotchi/tamaemu) (`S1C33`), [maragotchi/tamacube](https://github.com/maragotchi/tamacube) (`Pix`, `Tama-Go`, `Friends`), [WavieGotchi/TamaNest](https://github.com/WavieGotchi/TamaNest) (`M!x`, `4U/4U+ NFC/BUMP/Touch Card`, `Devilgotchi`, `Digimon Color`, `Digimon Pendulum Color`), [TryTheSauceBoss/tamagotchi-libretro](https://github.com/TryTheSauceBoss/tamagotchi-libretro) (`Smart` u'nSP 2.0, `ON/Meets` IR), [oreo-fox/nijiiro-egg](https://github.com/oreo-fox/nijiiro-egg) (`GPBT03` ARM926 — Tamagotchi ON / Meets / Some), [infinition/capybara](https://github.com/infinition/capybara) (`SONIX_CM3` Cortex-M3 — Tamagotchi Paradise & Paradise MyLab), and [chrispilot2293/Irdroid-USB](https://github.com/chrispilot2293/Irdroid-USB) (real USB IrDA hardware transceiver support). Built with a **Material 3 Expressive** interface (floating pill navigation, collapsible Play action FAB, tile-grid Library, and Android 17 foldable/tablet adaptive layouts), **155+ switchable vector device shells**, **Dual-Device Concurrent Emulation & Virtual Linking**, **Real Hardware USB IrDA Linking**, **Tamagotchi Pix Live Rear/Front Android Camera, Touch-Swipe & Shutter**, **Tamagotchi P's Virtual Deco Pierce (VDP)**, **4U/4U+ NFC, BUMP & Touch Card Support**, **In-App Auto-Updater**, **First-Run Setup Wizard with Smart ROM Pack Auto-Installer & Custom URL Changer**, **Portable Save Backup Export/Restore**, **real-time Home Screen Widgets** (including **Frameless SVG Controls** with live audio), an **integrated Wear OS companion app**, and a **live interactive WFF Watch Face**.
 
-> **ℹ️ Notes for v3.6.4:**
-> - **Tama-Go & Tamagotchi Friends SVG Icons, Friends Scalloped-Heart Backdrop, IR Linking & Gotchi Figures**: Added high-DPI vector SVG LCD icon strips for both Tama-Go and Tamagotchi Friends plus the pastel scalloped-heart icon background for Friends (`288×288` crisp zero-alloc rendering); enabled lockstep `Tama-Go ↔ Tama-Go` virtual IR linking; and added **Gotchi Figure** ROM auto-scanning & in-play attach/swap/remove controls.
-> - **Tamagotchi 4U / 4U+ `.jpeg` Touch Cards**: Extended the 4U Touch Card picker and loader to accept `.jpeg` / `.jpg` Touch Card files and parse embedded `TAMAGO` / `TC01` / `NDEF` payloads cleanly through the confirmed v3.6.3 NFC transport.
-> - **Paradise & Paradise MyLab Performance + Full RTC Date & Time Sync**: Added 65K RGB565→ARGB8888 LUT & transposed MyLab blit optimizations (~5% boost for Paradise, ~20% boost for Paradise MyLab), fixed **date** syncing on `+C`, `iD`, `iD L`, `4U/4U+`, and `M!x` (BCD leap-year fix, cyclic RTC rollover IRQs, and deferred post-boot sync), and added full RTC **date & time** sync to `Devilgotchi`, `Paradise`, `Tama-Go`, `Friends`, and `Mini 2017`.
-> - **Hardware USB IrDA (iD 508B OBEX & ON/Meets RX) + Wear OS Companion Updates**: Fixed MCS7780 508B OBEX Bulk-IN stalling and ON/Meets incoming RX (`4096B` FIFO + idle MCS7780 auto-baud scanner); added Wear OS **True Full Screen (Cropped & Edge-Wrap)** modes for Color/M!x/Meets/Paradise, a **3-step Wear OS First-Run Setup Wizard**, **expandable Model Folder Dropdowns** in the Wear OS Library, and **automatic bulk ROM push** from phone to watch over `ChannelClient` on first launch.
+> **ℹ️ Notes for v3.6.5:**
+> - **Tama-Go Gotchi Figure Fix**: Fixed the `R_PA_DATA` figure-detect pin mask in `T7ColorCore` (matching TamaCube `tamago_core.c`) and added binary `xx AA 55` header auto-detection so Gotchi Figures are reliably detected when attached regardless of filename.
+> - **RTC Calendar Date Sync Fixes (`+C` through `4U` & `Paradise`)**: Updated `S1C33Periph` & `TamaColorEngine` to match TamaCube's unconditional calendar sync & 1 s / 10 s resync watchdog (catching cold-boot/Load date resets on `+C`, `iD`, `iD L`, `P's`, and `4U/4U+`), and fixed `CapybaraColorCore` to sync Paradise's true 12-byte `u16[6]` SRAM calendar struct live.
+> - **Hardware USB IrDA (`iD` Outgoing, `ON/Meets` RX/TX, & MCS7780 38 kHz TX)**: Added TX-EOF optical air-time pacing for `iD` and `ON/Meets` (so emulated-initiated handshakes keep Slot-0 RX open for physical replies), defaulted `ON/Meets` to `9600 bps` with IrLAP `XID`/`SNRM`/`UA`/`DISC` negotiated baud tracking (removing the 380 ms chip-resetting auto-scanner), and re-enabled MCS7780 38 kHz TX for `+C` / Connection V3 / Uratama with an inline hardware note in Controls.
+> - **Wear OS Classic Arc Display (`Tama-Go`, `Friends`, `Monster`) & Devilgotchi Color Fix**: Reclassified `Tama-Go` and `Friends` as non-color classic devices and `Tamagotchi Monster` as a classic/vintage arc-icon device on Wear OS (unwarped center gameplay LCD + arced top/bottom status icons on both Wear App and Watch Face), and fixed the Devilgotchi SVG `#reflector` fill (`#bfcbe2`) eliminating the pink tint on Wear OS.
 
 <p align="center">
   <img src="docs/screenshots/tamagotchi-umino.png" width="215" alt="Tamagotchi Umino on Emugotchi Android" />
@@ -17,26 +17,21 @@
   <img src="docs/screenshots/wearos-clock-sync.png" width="215" alt="Device Clock Sync and Wear OS Watch Companion settings" />
 </p>
 
-## What's New in v3.6.4
+## What's New in v3.6.5
 
-- **Tama-Go & Tamagotchi Friends Vector Icons, Backdrop, IR Link & Gotchi Figures**:
-  - Imported and rasterized the custom SVG icon sheets (`Tamagotchi_TamaGo_Icons_1to1.svg`, `Tamagotchi_Friends_Icons_1to1.svg`) and scalloped-heart icon backdrop (`Tamagotchi_Friends_Icon_Background.svg`) via `T7SvgOverlay` (`288×288` pre-baked alpha/pixel cache, zero per-frame allocations on both Phone and Wear OS).
-  - Enabled dual-device lockstep **`Tama-Go ↔ Tama-Go`** virtual IR linking (`IR_TAMAGO`) for games, visits, and marriage.
-  - Added full **Gotchi Figure** support: automatic figure detection during ROM pack scanning (`tama_go_figures/`), plus a top-bar **Gotchi Figure** sheet during play to attach, swap, browse, or remove figures.
-- **Tamagotchi 4U / 4U+ `.jpeg` Touch Card Support**:
-  - Preserved the confirmed v3.6.3 4U/4U+ PN512 NFC/BUMP transport and added `S1C33Tn4u.extractTouchCardPayload` to cleanly extract `TAMAGO` / `TC01` / `NDEF` payloads embedded after JPEG EOI (`0xFF 0xD9`) in `.jpeg` / `.jpg` Touch Card files.
-- **Paradise & Paradise MyLab Performance Optimization**:
-  - Added a 65,536-entry `RGB565 → ARGB8888` lookup table and transposed single-pass MyLab framebuffer blit, skipped idle UART locks when unlinked, and tuned frame budgets/cycle slices for **~5% faster Paradise** and **~20% faster Paradise MyLab** while keeping the 1 Hz RTC aligned to real time.
-- **Comprehensive RTC Date & Time Sync Fixes (10 Models)**:
-  - Fixed calendar **date** synchronization on **`+C`**, **`iD`**, **`iD L`**, **`4U / 4U+`**, and **`M!x`** (fixed S1C33 BCD leap-year formula, aligned cyclic 1s/1m/1h RTC interrupts to real second rollovers, fired hardware RTC IRQ on sync, and added deferred post-boot/periodic calendar re-sync).
-  - Wired full host-to-core **date & time** RTC sync for **`Devilgotchi`** (4-bit BCD RAM nibbles), **`Paradise`** (wall-clock delta catch-up + cold-boot seed), **`Tama-Go`**, **`Friends`** (verified RAM calendar/clock addresses), and **`Mini 2017`** (verified `0x97..0x99` clock registers).
-- **Hardware USB IrDA Fixes (`iD` 508B OBEX & `ON/Meets` Incoming RX)**:
-  - Raised MCS7780 Bulk-IN URB timeout (`350 ms`, unlocked), removed spurious 2-byte RX length stripping, raised TX coalesce cap (`2048 B`), added `4096 B` RX FIFO + `irFast` pacing in `Gpbt03Sys`, and added an idle MCS7780 auto-baud scanner (`9600` / `38400` / `57600` / `115200 bps`) so ON/Meets reliably detects incoming signals from real devices.
-- **Wear OS Companion Updates**:
-  - Added **True Full Screen (Cropped)** and **True Full Screen (Wrap)** (Elliptical Grid 24×24 squircle edge-wrap) circular display modes for Color, M!x, Meets/ON, and Paradise.
-  - Added a **3-Step First-Run Setup Wizard** (interactive Swipe Gesture Tutorial, Preferred Screen Layout, and Live Mirror vs. Standalone Mode selection — re-openable anytime from the Quick Menu).
-  - Grouped the Wear OS Phone & Watch Libraries into **expandable Model Folder Dropdowns** (with direct one-tap launch for single-version models).
-  - Added **automatic bulk ROM push** from the paired phone to Wear OS on first launch over queued `ChannelClient` streams with duplicate-skipping and live progress status.
+- **Tama-Go Gotchi Figure Detection Fix**:
+  - Fixed `T7ColorCore` `R_PA_DATA` pin masking (`keys.inv() and 0x0F`, setting `CD = 1` on bit 5 when attached and preserving button bits 0–3, matching `maragotchi/tamacube`) and reset SPI reader state on attach/detach.
+  - Added TamaCube's binary `xx AA 55` header auto-detection to `GameRepository` so Gotchi Figure files are automatically recognized regardless of filename or folder.
+- **RTC Calendar Date Sync Fixes (`+C` through `4U` & `Paradise`)**:
+  - Fixed `+C`, `iD`, `iD L`, `P's`, and `4U/4U+` calendar date syncing by writing all 7 BCD RTC registers unconditionally (even during cold-boot/Load/clock-set) and running TamaCube's 1-second (first 60 s) / 10-second calendar resync watchdog in `TamaColorEngine`.
+  - Rewrote `CapybaraColorCore` Paradise SRAM calendar sync to match Paradise's real 12-byte `u16[6]` (`year, month, day, hour, minute, second`) struct from `infinition/capybara` and wired `needsCalendarResync` so Paradise date & time sync live after boot/load.
+- **Hardware USB IrDA Fixes (`iD` Initiating, `ON/Meets` RX & TX, MCS7780 38 kHz TX)**:
+  - Added TX-EOF (`0xC1`) optical air-time pacing in `S1C33Periph` and `Gpbt03Sys` while keeping RX instant so emulated `iD` and `ON/Meets` keep their Slot-0 RX window open when initiating a link to a real device.
+  - Defaulted `IR_MIX_MEETS` (`ON / Meets / M!x`) to `9600 bps`, removed the destructive 380 ms chip-resetting MCS7780 auto-scanner, and added IrDA 1.1 IrLAP frame-aware baud tracking (`XID` → `9600 bps`, `SNRM`/`UA` TLV negotiated speed switch, `DISC`/`DM` → `9600 bps`).
+  - Re-enabled MCS7780 38 kHz TX strictly for `+C`, Connection V3, and Uratama (keeping SIR models protected) with a clear hardware note in Controls explaining that bidirectional 38 kHz RX requires an Irdroid USB / USB IR Toy.
+- **Wear OS Classic Arc Display & Devilgotchi Color Fix**:
+  - Removed the Color Tama classification from `Tama-Go` and `Tamagotchi Friends` (monochrome 4-shade LCDs) and treated `Tamagotchi Monster` like a classic/vintage device on Wear OS (`TAMAGOTCHI_CLASSIC` category, unwarped center screen + top/bottom icons arced around the round watch edges on both the Wear OS app and Watch Face).
+  - Fixed the Devilgotchi SVG `#reflector` fill (`#fac1c4` → `#bfcbe2`) across all 4 Devilgotch shells so Wear OS arc-icon mode renders with the authentic neutral icy-blue display instead of a pink tint.
 
 ---
 
@@ -44,7 +39,7 @@
 
 ### 1. Install on Android Phone or Tablet
 1. Download the latest signed APK:
-   - **[Emugotchi-Android-v3.6.4-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.6.4-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
+   - **[Emugotchi-Android-v3.6.5-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-Android-v3.6.5-signed.apk)** *(includes the embedded Wear OS companion app & Watch Face — installs cleanly over previous releases)*
    - Verification checksums: **[SHA256SUMS.txt](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/SHA256SUMS.txt)**
 2. Open the downloaded `.apk` file on your Android device.
 3. If prompted, allow **Install unknown apps** for your browser or file manager, then tap **Install**.
@@ -59,7 +54,7 @@ Because Emugotchi is distributed directly as an APK rather than through Google P
    - Tap **Pair new device** on your watch, enter (or auto-scan) the IP, Pairing Port, and 6-digit Pairing Code, then enter the main Wireless debugging Connection Port to push, install, and launch both the **Emugotchi** Wear OS app and **Emugotchi Live** Watch Face directly on your watch.
 3. On first launch, the Wear OS companion runs a quick **Setup Wizard** (swipe tutorial, circular screen layout, and Live Mirror vs. Standalone mode) and automatically pushes your phone's ROMs to watch storage over `ChannelClient` in the background.
 
-*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v3.6.4-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.6.4-signed.apk)** and **[Emugotchi-WatchFace-v3.6.4-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.6.4-signed.apk)** directly.)*
+*(Prefer manual sideloading? You can also download the standalone **[Emugotchi-WearOS-v3.6.5-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WearOS-v3.6.5-signed.apk)** and **[Emugotchi-WatchFace-v3.6.5-signed.apk](https://github.com/chrispilot2293/Emugotchi/raw/apk-releases/Emugotchi-WatchFace-v3.6.5-signed.apk)** directly.)*
 
 ### 3. Add a Live Home Screen Widget
 1. Long-press an empty space on your Android home screen and open **Widgets**.

@@ -1719,5 +1719,163 @@ class BrickEmuUnitTest {
             assertTrue("Friends icon background must use xlink:href for <use> hearts", bgText.contains("xlink:href=\"#heartShape\""))
         }
     }
+
+    @Test
+    fun v365_releaseVerification() {
+        // 1. Tama-Go Gotchi Figure R_PA_DATA pin logic (exact TamaCube tamago_core.c:218-219) + xx AA 55 header check
+        val t7Rom = ByteArray(0x4000)
+        t7Rom[0x0000] = 0x4C.toByte(); t7Rom[0x0001] = 0x00; t7Rom[0x0002] = 0xC0.toByte()
+        t7Rom[0x3FFC] = 0x00; t7Rom[0x3FFD] = 0xC0.toByte()
+        val t7 = com.brickemupy.android.cores.t7.T7ColorCore.createFromBytes("tamago", t7Rom)!!
+        // Without figure: bits 5..6 (CD) must be 0x00, buttons bits 0..3 idle high (0x0F)
+        assertEquals(0x0F, t7.read(0x3012) and 0x7F)
+        val figBytes = ByteArray(0x10000)
+        figBytes[0] = 0x01; figBytes[1] = 0xAA.toByte(); figBytes[2] = 0x55.toByte()
+        assertTrue("Valid xx AA 55 Gotchi Figure header must be recognized", t7.hasValidFigureHeader(figBytes))
+        assertFalse("Invalid figure header must be rejected", t7.hasValidFigureHeader(ByteArray(0x100)))
+        assertTrue(t7.attachVdp(figBytes))
+        // With figure attached & spiPower off: CD=1 -> bit 5 set (0x20), bit 6 clear, buttons 0..3 preserved (0x0F)
+        assertEquals(0x2F, t7.read(0x3012) and 0x7F)
+        assertTrue(t7.attachVdp(null))
+        assertEquals(0x0F, t7.read(0x3012) and 0x7F)
+
+        // 2. Non-color classification for Tama-Go, Friends, and Tamagotchi Monster (classic arc-icon treatment)
+        fun mkEntry(id: String, name: String, core: String, key: String) =
+            com.brickemupy.android.model.BrickGameEntry(
+                id = id, fileName = "$id.brick", displayName = name, core = core,
+                clockHz = 4_000_000L, category = com.brickemupy.android.model.GameCategory.TAMAGOTCHI,
+                credits = "", facePathRaw = "", romPathRaw = "$id.bin", soundRomPathRaw = null,
+                hasBundledRom = false, hasExternalRom = true, isImported = false,
+                colorDeviceKeyOverride = key
+            )
+        val tamaGoEntry = mkEntry("tamago", "TamaTown Tama-Go", "T7_6502", "tamago")
+        val friendsEntry = mkEntry("friends", "Tamagotchi Friends", "T7_6502", "friends")
+        val monsterEntry = mkEntry("monster", "Tamagotchi Monster", "MONSTER_ROM", "monster")
+        val idEntry = mkEntry("id", "Tamagotchi iD", "S1C33", "id")
+        assertFalse("Tama-Go must NOT have isColorTama", tamaGoEntry.isColorTama)
+        assertFalse("Friends must NOT have isColorTama", friendsEntry.isColorTama)
+        assertFalse("Monster must be treated like vintage/classic (isColorTama == false)", monsterEntry.isColorTama)
+        assertTrue("Tama-Go must still route to framebuffer engine", tamaGoEntry.usesFramebufferEngine)
+        assertTrue("Friends must still route to framebuffer engine", friendsEntry.usesFramebufferEngine)
+        assertTrue("Monster must still route to framebuffer engine", monsterEntry.usesFramebufferEngine)
+        assertTrue("Tama-Go must use classic arc display", tamaGoEntry.usesClassicArcDisplay)
+        assertTrue("Friends must use classic arc display", friendsEntry.usesClassicArcDisplay)
+        assertTrue("Monster must use classic arc display", monsterEntry.usesClassicArcDisplay)
+        assertTrue("iD must remain a true Color Tama", idEntry.isColorTama)
+        assertFalse("iD must not use classic arc display", idEntry.usesClassicArcDisplay)
+
+        // 3. Devilgotchi SVG shells must have neutral icy-blue #bfcbe2 #reflector (no pink tint on Wear OS)
+        val repoAssetsShells = java.io.File("../assets/shells")
+        if (repoAssetsShells.isDirectory) {
+            for (name in listOf(
+                "Tamagotchi_Devilgotch_Black.svg",
+                "Tamagotchi_Devilgotch_Pink.svg",
+                "Tamagotchi_Devilgotch_PurpleWhite.svg",
+                "Tamagotchi_Devilgotch_White.svg"
+            )) {
+                val f = java.io.File(repoAssetsShells, name)
+                assertTrue("Expected $name to exist", f.isFile)
+                val line = f.readLines().firstOrNull { it.contains("id=\"reflector\"") } ?: ""
+                assertTrue("$name #reflector must use #bfcbe2, got: $line", line.contains("fill=\"#bfcbe2\""))
+            }
+        }
+
+        // 4. S1C33 (+C through 4U) RTC date sync works unconditionally even when STOP/HOLD bits are set
+        val pcState = com.brickemupy.android.cores.s1c33.S1C33State(
+            com.brickemupy.android.cores.s1c33.S1C33Devices.find("plus-color")!!
+        )
+        val pcPeriph = com.brickemupy.android.cores.s1c33.S1C33Periph(pcState)
+        pcState.ioram[0x1908] = 0x12 // STOP bit set (as during cold-boot / clock setup)
+        pcState.ioram[0x191C] = 0x01 // stale Jan 1
+        pcState.ioram[0x1920] = 0x01
+        pcState.ioram[0x1924] = 0x08 // 2008
+        assertTrue(
+            "needsCalendarResync must detect stale date even when RTC STOP bit is set",
+            pcPeriph.needsCalendarResync(2026, 12, 29, 17, 50, 0)
+        )
+        pcPeriph.syncClock(year = 2026, month = 12, day = 29, dow = 2, hour24 = 17, minute = 50, second = 0)
+        assertEquals(0x26, pcState.ioram[0x1924].toInt() and 0xFF)
+        assertEquals(0x12, pcState.ioram[0x1920].toInt() and 0xFF)
+        assertEquals(0x29, pcState.ioram[0x191C].toInt() and 0xFF)
+        assertFalse(pcPeriph.needsCalendarResync(2026, 12, 29, 17, 50, 0))
+
+        // 5. iD TX-EOF air-time pacing in S1C33Periph (irFast=true): bytes 0..N-1 stream fast, 0xC1 holds irTxReadyAt
+        val idState = com.brickemupy.android.cores.s1c33.S1C33State(
+            com.brickemupy.android.cores.s1c33.S1C33Devices.find("id")!!
+        )
+        val idPeriph = com.brickemupy.android.cores.s1c33.S1C33Periph(idState)
+        idState.irFast = true
+        idState.cycles = 1_000_000L
+        // Program 9600 bps: 576000 / (59 + 1) = 9600 bps
+        idPeriph.write8(idState.dev.irBase + 6, 59)
+        idPeriph.write8(idState.dev.irBase + 7, 0)
+        idPeriph.write8(idState.dev.irBase + 5, 1) // irTrig -> irSessionBegin()
+        val xid = byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xC0.toByte(), 0xFF.toByte(), 0x3F, 0x01, 0xC1.toByte())
+        for (i in 0 until xid.size - 1) {
+            idPeriph.write8(idState.dev.irBase, xid[i].toInt() and 0xFF)
+            assertEquals("Pre-EOF byte $i must stream immediately", 0L, idState.irTxReadyAt)
+            assertTrue("TX_EMPTY must stay high before EOF", (idPeriph.read8(idState.dev.irBase + 2) and 0x02) != 0)
+        }
+        idPeriph.write8(idState.dev.irBase, 0xC1) // SIR EOF
+        assertTrue(
+            "SIR EOF (0xC1) must hold irTxReadyAt for optical frame air-time",
+            idState.irTxReadyAt > idState.cycles + 100_000L
+        )
+        assertEquals(
+            "irStat TX_EMPTY must clear while optical frame air-time is in flight",
+            0,
+            idPeriph.read8(idState.dev.irBase + 2) and 0x02
+        )
+
+        // 6. IrDA 1.1 IrLAP frame inspection for ON / Meets / M!x (XID=9600, SNRM/UA TLV baud, DISC=9600)
+        val codec = com.brickemupy.android.irda.IrdaPulseCodec
+        val onXidFrame = codec.wrapSirFrame(
+            byteArrayOf(0xFF.toByte(), 0x3F, 0x01, 0x11, 0x22, 0x33, 0x44, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x01, 0x00, 0x00),
+            xbofCount = 6
+        )
+        val xidInfo = codec.inspectIrLapFrame(onXidFrame)
+        assertEquals("XID", xidInfo?.kind)
+        assertEquals(9_600, xidInfo?.negotiatedBaud)
+
+        // SNRM requesting 115200 bps (TLV PI=0x01, PL=0x01, PV=0x3E -> bit 5 set = 115200)
+        val snrmPayload = byteArrayOf(
+            0xFF.toByte(), 0x93.toByte(),
+            0x01, 0x02, 0x03, 0x04, // src
+            0x05, 0x06, 0x07, 0x08, // dst
+            0x24,                   // connAddr
+            0x01, 0x01, 0x3E        // PI=0x01 Baud, PL=1, PV=0x3E (up to 115200)
+        )
+        val snrmInfo = codec.inspectIrLapFrame(codec.wrapSirFrame(snrmPayload, xbofCount = 4))
+        assertEquals("SNRM", snrmInfo?.kind)
+        assertEquals(115_200, snrmInfo?.negotiatedBaud)
+
+        // UA confirming 57600 bps (TLV PI=0x01, PL=0x01, PV=0x10)
+        val uaPayload = byteArrayOf(
+            0x24, 0x73,
+            0x05, 0x06, 0x07, 0x08, // src
+            0x01, 0x02, 0x03, 0x04, // dst
+            0x01, 0x01, 0x10        // PI=0x01 Baud, PL=1, PV=0x10 (57600)
+        )
+        val uaInfo = codec.inspectIrLapFrame(codec.wrapSirFrame(uaPayload, xbofCount = 4))
+        assertEquals("UA", uaInfo?.kind)
+        assertEquals(57_600, uaInfo?.negotiatedBaud)
+
+        val discInfo = codec.inspectIrLapFrame(codec.wrapSirFrame(byteArrayOf(0x24, 0x53), xbofCount = 4))
+        assertEquals("DISC", discInfo?.kind)
+        assertEquals(9_600, discInfo?.negotiatedBaud)
+
+        // 7. GPBT03 (ON/Meets) TX-EOF air-time pacing holds uartTxFreeSec after 0xC1
+        val gp = com.brickemupy.android.cores.nijiiro.Gpbt03Sys(ByteArray(1024))
+        gp.irFast = true
+        gp.setIrLapBaudHint(9_600)
+        gp.write8(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE, 0xFF)
+        gp.write8(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE, 0xC0)
+        gp.write8(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE, 0xFF)
+        gp.write8(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE, 0x3F)
+        gp.write8(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE, 0xC1)
+        // After 5 bytes including 0xC1 at 9600 bps, TX holds ~5.2 ms wire time (TX_BUSY 0x08 set, TX_EMPTY 0x80 clear)
+        val gpStat = gp.read32(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE + 0x10)
+        assertEquals("TX_BUSY (0x08) must be set and TX_EMPTY (0x80) clear while optical XID is in flight", 0x08, gpStat and 0x88)
+    }
 }
 

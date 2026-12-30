@@ -889,6 +889,17 @@ fun ControlsScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = cs.onPrimaryContainer
                                 )
+                                if (ir.connectedDevice.family == com.brickemupy.android.irda.UsbIrdaFamily.MCS7780 &&
+                                    (ir.activeProtocol.contains("38kHz", ignoreCase = true) ||
+                                        ir.activeProtocol.contains("Plus Color", ignoreCase = true) ||
+                                        ir.activeProtocol.contains("Connection", ignoreCase = true))
+                                ) {
+                                    Text(
+                                        text = "Hardware note: MCS7780 supports 38 kHz TX, but its SIR ASIC cannot receive unframed 38 kHz (+C / V3 / Uratama). Use Irdroid USB / IR Toy for bidirectional 38 kHz; MCS7780 is full-duplex for iD / iD L / P's / M!x / ON / Meets.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onPrimaryContainer.copy(alpha = 0.9f)
+                                    )
+                                }
                             }
                         }
                         Row(

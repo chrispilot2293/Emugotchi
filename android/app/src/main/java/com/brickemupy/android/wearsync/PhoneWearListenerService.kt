@@ -259,7 +259,7 @@ class PhoneWearListenerService : WearableListenerService() {
         }
 
         // 3. Phone app & services idle/closed -> step headlessly inside WearableListenerService coroutine!
-        if (entry.isColorTama) {
+        if (entry.usesFramebufferEngine) {
             PhoneWearMirrorService.startForWatch(applicationContext, nodeId)
             return
         }

@@ -264,59 +264,110 @@ class CapybaraColorCore private constructor(
                 periph.snsys.secondes = secU.toInt()
                 periph.snsys.reste = 0L
             }
-        } else {
-            // Cold boot / first sync without a prior timestamp: align hardware seconds counter to time-of-day
-            // when still zero so Paradise's clock starts aligned instead of midnight 00:00:00.
-            if (periph.snsys.secondes == 0) {
-                val todSec = hour24.coerceIn(0, 23) * 3600 + minute.coerceIn(0, 59) * 60 + second.coerceIn(0, 59)
-                periph.snsys.secondes = todSec
-                periph.snsys.reste = 0L
-            }
         }
-        // Also align any Paradise calendar record currently mirrored in SRAM (year 2024..2099, month, day, hr, min, sec)
-        syncParadiseSramCalendar(year, month, day, hour24, minute, second)
+        // Align Paradise's 12-byte u16[6] SRAM calendar struct (year, month, day, hour, minute, second)
+        val patchedSram = syncParadiseSramCalendar(year, month, day, hour24, minute, second)
+        if (lastSyncEpochSec < 0L && patchedSram == 0 && periph.snsys.secondes == 0) {
+            // Cold boot before SRAM calendar is populated: seed hardware seconds to time-of-day
+            val todSec = hour24.coerceIn(0, 23) * 3600 + minute.coerceIn(0, 59) * 60 + second.coerceIn(0, 59)
+            periph.snsys.secondes = todSec
+            periph.snsys.reste = 0L
+        }
         lastSyncEpochSec = nowEpoch
     }
 
-    /**
-     * Scans Paradise's SRAM for the active calendar date/time struct if the firmware has populated it
-     * (little-endian u16 year in 2024..2099 followed by u8 month 1..12, day 1..31, hour 0..23, min 0..59, sec 0..59)
-     * and aligns it safely without touching unrelated game data.
-     */
-    private fun syncParadiseSramCalendar(year: Int, month: Int, day: Int, hour24: Int, minute: Int, second: Int) {
+    override fun needsCalendarResync(
+        year: Int,
+        month: Int,
+        day: Int,
+        hour24: Int,
+        minute: Int,
+        second: Int
+    ): Boolean {
+        if (isPix) return false
         val ram = bus.sram.data
-        if (ram.size < 16 || cpu.cycles < 1_000_000L) return
-        val yLo = (year and 0xFF).toByte()
-        val yHi = ((year ushr 8) and 0xFF).toByte()
-        val mo = month.coerceIn(1, 12).toByte()
-        val dy = day.coerceIn(1, 31).toByte()
-        val hr = hour24.coerceIn(0, 23).toByte()
-        val mn = minute.coerceIn(0, 59).toByte()
-        val sc = second.coerceIn(0, 59).toByte()
-        // Only patch aligned 4-byte records with exact plausible Sonix RTC struct layout (u16 year, u8 mon, u8 day, u8 hr, u8 min, u8 sec, u8 dow/pad)
+        if (ram.size < 12 || cpu.cycles < 1_000_000L) return false
+        val hostTod = hour24.coerceIn(0, 23) * 3600 + minute.coerceIn(0, 59) * 60 + second.coerceIn(0, 59)
         var i = 0
-        val lim = ram.size - 8
+        val lim = ram.size - 12
         while (i <= lim) {
-            val ry = (ram[i].toInt() and 0xFF) or ((ram[i + 1].toInt() and 0xFF) shl 8)
-            if (ry in 2024..2099) {
-                val rmo = ram[i + 2].toInt() and 0xFF
-                val rdy = ram[i + 3].toInt() and 0xFF
-                val rhr = ram[i + 4].toInt() and 0xFF
-                val rmn = ram[i + 5].toInt() and 0xFF
-                val rsc = ram[i + 6].toInt() and 0xFF
-                val rdw = ram[i + 7].toInt() and 0xFF
-                if (rmo in 1..12 && rdy in 1..31 && rhr in 0..23 && rmn in 0..59 && rsc in 0..59 && rdw in 0..7) {
-                    ram[i] = yLo
-                    ram[i + 1] = yHi
-                    ram[i + 2] = mo
-                    ram[i + 3] = dy
-                    ram[i + 4] = hr
-                    ram[i + 5] = mn
-                    ram[i + 6] = sc
+            val ry = readU16Le(ram, i)
+            if (ry in 2020..2099) {
+                val rmo = readU16Le(ram, i + 2)
+                val rdy = readU16Le(ram, i + 4)
+                val rhr = readU16Le(ram, i + 6)
+                val rmn = readU16Le(ram, i + 8)
+                val rsc = readU16Le(ram, i + 10)
+                if (rmo in 1..12 && rdy in 1..31 && rhr in 0..23 && rmn in 0..59 && rsc in 0..59) {
+                    if (ry != year || rmo != month.coerceIn(1, 12) || rdy != day.coerceIn(1, 31)) {
+                        return true
+                    }
+                    val gameTod = rhr * 3600 + rmn * 60 + rsc
+                    if (abs(hostTod - gameTod) > 90) {
+                        return true
+                    }
                 }
             }
-            i += 4
+            i += 2
         }
+        return false
+    }
+
+    private fun readU16Le(ram: ByteArray, offset: Int): Int =
+        (ram[offset].toInt() and 0xFF) or ((ram[offset + 1].toInt() and 0xFF) shl 8)
+
+    private fun writeU16Le(ram: ByteArray, offset: Int, value: Int) {
+        ram[offset] = (value and 0xFF).toByte()
+        ram[offset + 1] = ((value ushr 8) and 0xFF).toByte()
+    }
+
+    /**
+     * Scans Paradise's SRAM for its 12-byte little-endian `u16[6]` calendar struct
+     * (`[year, month, day, hour, minute, second]`, proven in `infinition/capybara/examples/time_replay_probe.rs`)
+     * at 2-byte alignment and aligns both date and time safely without touching unrelated game data.
+     */
+    private fun syncParadiseSramCalendar(
+        year: Int,
+        month: Int,
+        day: Int,
+        hour24: Int,
+        minute: Int,
+        second: Int
+    ): Int {
+        val ram = bus.sram.data
+        if (ram.size < 12 || cpu.cycles < 1_000_000L) return 0
+        val yr = year.coerceIn(2020, 2099)
+        val mo = month.coerceIn(1, 12)
+        val dy = day.coerceIn(1, 31)
+        val hr = hour24.coerceIn(0, 23)
+        val mn = minute.coerceIn(0, 59)
+        val sc = second.coerceIn(0, 59)
+        var patched = 0
+        var i = 0
+        val lim = ram.size - 12
+        while (i <= lim) {
+            val ry = readU16Le(ram, i)
+            if (ry in 2020..2099) {
+                val rmo = readU16Le(ram, i + 2)
+                val rdy = readU16Le(ram, i + 4)
+                val rhr = readU16Le(ram, i + 6)
+                val rmn = readU16Le(ram, i + 8)
+                val rsc = readU16Le(ram, i + 10)
+                if (rmo in 1..12 && rdy in 1..31 && rhr in 0..23 && rmn in 0..59 && rsc in 0..59) {
+                    writeU16Le(ram, i, yr)
+                    writeU16Le(ram, i + 2, mo)
+                    writeU16Le(ram, i + 4, dy)
+                    writeU16Le(ram, i + 6, hr)
+                    writeU16Le(ram, i + 8, mn)
+                    writeU16Le(ram, i + 10, sc)
+                    patched++
+                    i += 12
+                    continue
+                }
+            }
+            i += 2
+        }
+        return patched
     }
 
     override fun setDialEvent(delta: Int, pressed: Boolean) {

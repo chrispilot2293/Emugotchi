@@ -642,7 +642,14 @@ class TamaColorSession {
             }
 
             val nowMs = SystemClock.uptimeMillis()
-            if (autoSyncClock.get() && (frameCount == 120 || (frameCount > 120 && frameCount % 1800 == 0))) {
+            // Match TamaCube emulation.cpp:1076-1083: compare calendar against host clock every 1 s
+            // for the first 60 s (so cold boot, Load/Continue, and Paradise SRAM init are caught
+            // immediately), then every 10 s thereafter.
+            val checkCalendarNow = autoSyncClock.get() && (
+                (frameCount <= 3600 && frameCount % 60 == 0) ||
+                    (frameCount > 3600 && frameCount % 600 == 0)
+                )
+            if (checkCalendarNow) {
                 synchronized(coreLock) {
                     val core = activeCore.get()
                     if (core != null) {

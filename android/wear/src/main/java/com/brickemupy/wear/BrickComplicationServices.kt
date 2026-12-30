@@ -418,17 +418,35 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
                 val ic = Canvas(interactiveBmp)
                 ic.drawColor(Color.BLACK)
                 val sizeF = INTERACTIVE_SIZE.toFloat()
-                colorWrapMesh = com.brickemupy.android.renderer.CircularColorLcdRenderer.drawColorLcd(
-                    canvas = ic,
-                    bitmap = decoded,
-                    width = sizeF,
-                    height = sizeF,
-                    mode = store.colorDisplayMode,
-                    crispPaint = colorDrawPaint,
-                    wrapPaint = colorWrapPaint,
-                    scratchRect = RectF(),
-                    cachedMesh = colorWrapMesh
-                )
+                val activeMeta = store.listGames().firstOrNull { it.id == activeId }
+                val classicArcProfile = activeMeta?.classicArcProfile
+                    ?: resolveWearClassicArcProfile(core = "", id = activeId ?: "", displayName = "")
+                if (classicArcProfile != null) {
+                    com.brickemupy.android.renderer.CircularColorLcdRenderer.drawClassicArcFrame(
+                        canvas = ic,
+                        bitmap = decoded,
+                        width = sizeF,
+                        height = sizeF,
+                        profile = classicArcProfile,
+                        arcIcons = store.watchFaceArcIcons,
+                        crispPaint = colorDrawPaint,
+                        iconPaint = colorWrapPaint,
+                        scratchSrc = android.graphics.Rect(),
+                        scratchDst = RectF()
+                    )
+                } else {
+                    colorWrapMesh = com.brickemupy.android.renderer.CircularColorLcdRenderer.drawColorLcd(
+                        canvas = ic,
+                        bitmap = decoded,
+                        width = sizeF,
+                        height = sizeF,
+                        mode = store.colorDisplayMode,
+                        crispPaint = colorDrawPaint,
+                        wrapPaint = colorWrapPaint,
+                        scratchRect = RectF(),
+                        cachedMesh = colorWrapMesh
+                    )
+                }
                 decoded.recycle()
 
                 val ambKey = "color_$activeId"

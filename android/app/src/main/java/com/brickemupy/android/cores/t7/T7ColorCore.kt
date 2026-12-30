@@ -774,9 +774,9 @@ class T7ColorCore private constructor(
             val mask = reg[R_PA_DIR].toInt() and 0xFF
             val v = reg[R_PA_DATA].toInt() and 0xFF
             val spiPower = (mask and v and 0x10) != 0
-            var inp = (keys.inv() and 0x0F) or 0x70
+            var inp = keys.inv() and 0x0F
             if (figureBytes != null && !spiPower) {
-                inp = (inp and 0x9F.inv()) or ((figureCd shl 5) and 0x60)
+                inp = inp or ((figureCd shl 5) and 0x60)
             }
             if (linkOn || isFriends) inp = inp or 0x80
             ((mask and v) or (mask.inv() and inp)) and 0xFF
@@ -1787,11 +1787,21 @@ class T7ColorCore private constructor(
     override fun attachVdp(vdpBytes: ByteArray?): Boolean {
         if (isFriends) return false
         figureBytes = vdpBytes?.takeIf { it.isNotEmpty() }?.copyOf()
+        spiPhase = 0
+        spiAddr = 0
+        spiRxHead = 0
+        spiRxTail = 0
         wakeReq = wakeReq or 2
         return true
     }
 
     override fun hasVdpAttached(): Boolean = figureBytes != null
+
+    /** Exact TamaCube `tamago.cpp:389` Gotchi Figure binary header check (`xx AA 55`). */
+    fun hasValidFigureHeader(bytes: ByteArray?): Boolean =
+        bytes != null && bytes.size >= 0x40 &&
+            (bytes[1].toInt() and 0xFF) == 0xAA &&
+            (bytes[2].toInt() and 0xFF) == 0x55
 
     override fun setLinkPeer(peer: KotlinColorCore?) {
         linkPeer = peer

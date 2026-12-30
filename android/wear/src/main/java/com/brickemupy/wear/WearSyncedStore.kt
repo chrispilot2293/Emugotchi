@@ -40,15 +40,17 @@ fun classifyWearCategory(id: String, displayName: String, core: String): WearDev
         return WearDeviceCategory.DIGIMON
     }
     val isColor = upCore in setOf(
-        "S1C33", "GPBT03", "SONIX_CM3", "SONIX_PIX", "T7_6502", "UNSP_SMART", "MONSTER_ROM"
+        "S1C33", "GPBT03", "SONIX_CM3", "SONIX_PIX", "UNSP_SMART"
     )
     if (isColor) {
         return WearDeviceCategory.TAMAGOTCHI_COLOR
     }
-    if (lowName.contains("tamagotchi") || lowName.contains("uratama") || lowName.contains("devilgotchi") ||
+    if (upCore == "T7_6502" || upCore == "MONSTER_ROM" || upCore == "TNX9_DEVIL" ||
+        lowName.contains("tamagotchi") || lowName.contains("tama-go") || lowName.contains("tamago") ||
+        lowName.contains("uratama") || lowName.contains("devilgotchi") ||
         lowName.contains("santaclautch") || lowName.contains("tamaotch") || lowName.contains("yasashii") ||
         lowName.contains("umino") || lowName.contains("morino") || lowName.contains("genjintch") ||
-        lowName.contains("mothra") || lowId.contains("tamagotchi") || upCore == "TNX9_DEVIL"
+        lowName.contains("mothra") || lowId.contains("tamagotchi")
     ) {
         return WearDeviceCategory.TAMAGOTCHI_CLASSIC
     }
@@ -133,6 +135,20 @@ fun resolveWearModelFolder(id: String, displayName: String, core: String): Strin
     }
 }
 
+fun resolveWearClassicArcProfile(core: String, id: String = "", displayName: String = ""): String? {
+    val up = core.uppercase()
+    val lowId = id.lowercase()
+    val lowName = displayName.lowercase()
+    return when {
+        up == "MONSTER_ROM" || lowId.contains("c0600001") || lowName.contains("tamagotchi monster") ->
+            com.brickemupy.android.renderer.CircularColorLcdRenderer.CLASSIC_ARC_MONSTER
+        up == "T7_6502" || lowId.contains("c0400001") || lowId.contains("c0400002") ||
+            lowName.contains("tama-go") || lowName.contains("tamago") || lowName.contains("tamagotchi friends") ->
+            com.brickemupy.android.renderer.CircularColorLcdRenderer.CLASSIC_ARC_T7
+        else -> null
+    }
+}
+
 data class WearGameItem(
     val id: String,
     val displayName: String,
@@ -146,7 +162,8 @@ data class WearGameItem(
     val modelFolder: String
         get() = resolveWearModelFolder(id, displayName, core)
 
-    val isColorTama: Boolean
+    /** True for all cores backed by [TamaColorSession] (ARGB framebuffer transport). */
+    val usesFramebufferEngine: Boolean
         get() = core.equals("S1C33", ignoreCase = true) ||
             core.equals("GPBT03", ignoreCase = true) ||
             core.equals("SONIX_CM3", ignoreCase = true) ||
@@ -156,6 +173,22 @@ data class WearGameItem(
             core.equals("GPCE4_DMC", ignoreCase = true) ||
             core.equals("GPCE4_PENC", ignoreCase = true) ||
             core.equals("MONSTER_ROM", ignoreCase = true)
+
+    /** True ONLY for true Color Tamagotchis/Digimon Color (excludes monochrome T7 and vintage-style Monster). */
+    val isColorTama: Boolean
+        get() = core.equals("S1C33", ignoreCase = true) ||
+            core.equals("GPBT03", ignoreCase = true) ||
+            core.equals("SONIX_CM3", ignoreCase = true) ||
+            core.equals("SONIX_PIX", ignoreCase = true) ||
+            core.equals("UNSP_SMART", ignoreCase = true) ||
+            core.equals("GPCE4_DMC", ignoreCase = true) ||
+            core.equals("GPCE4_PENC", ignoreCase = true)
+
+    val classicArcProfile: String?
+        get() = resolveWearClassicArcProfile(core, id, displayName)
+
+    val usesClassicArcDisplay: Boolean
+        get() = classicArcProfile != null
 
     val isParadiseTama: Boolean
         get() = core.equals("SONIX_CM3", ignoreCase = true) ||
@@ -186,7 +219,7 @@ data class WearRemoteGameEntry(
     val modelFolder: String
         get() = resolveWearModelFolder(id, displayName, core)
 
-    val isColorTama: Boolean
+    val usesFramebufferEngine: Boolean
         get() = core.equals("S1C33", ignoreCase = true) ||
             core.equals("GPBT03", ignoreCase = true) ||
             core.equals("SONIX_CM3", ignoreCase = true) ||
@@ -196,6 +229,21 @@ data class WearRemoteGameEntry(
             core.equals("GPCE4_DMC", ignoreCase = true) ||
             core.equals("GPCE4_PENC", ignoreCase = true) ||
             core.equals("MONSTER_ROM", ignoreCase = true)
+
+    val isColorTama: Boolean
+        get() = core.equals("S1C33", ignoreCase = true) ||
+            core.equals("GPBT03", ignoreCase = true) ||
+            core.equals("SONIX_CM3", ignoreCase = true) ||
+            core.equals("SONIX_PIX", ignoreCase = true) ||
+            core.equals("UNSP_SMART", ignoreCase = true) ||
+            core.equals("GPCE4_DMC", ignoreCase = true) ||
+            core.equals("GPCE4_PENC", ignoreCase = true)
+
+    val classicArcProfile: String?
+        get() = resolveWearClassicArcProfile(core, id, displayName)
+
+    val usesClassicArcDisplay: Boolean
+        get() = classicArcProfile != null
 
     val isParadiseTama: Boolean
         get() = core.equals("SONIX_CM3", ignoreCase = true) ||

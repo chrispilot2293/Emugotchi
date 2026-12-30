@@ -729,13 +729,13 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 aodBlankSinceMs = 0L
                 attentionDetector.resetForSession(
                     prepared.svgScene,
-                    hasDedicatedAttentionIcon = !item.isColorTama
+                    hasDedicatedAttentionIcon = !item.usesFramebufferEngine
                 )
                 activePrepared = prepared
                 loading = false
 
                 // Pre-fill cached frame immediately so display is never blank while connecting
-                if (item.isColorTama) {
+                if (item.usesFramebufferEngine) {
                     WearLiveColorCache.get(item.id)?.let { cachedBytes ->
                         runCatching {
                             android.graphics.BitmapFactory.decodeByteArray(cachedBytes, 0, cachedBytes.size)
@@ -761,7 +761,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     isLiveMirrorActive = true
                     val ok = startPhoneMirrorSession()
                     if (!ok) {
-                        if (!item.isColorTama || prepared.hasLocalRom) {
+                        if (!item.usesFramebufferEngine || prepared.hasLocalRom) {
                             // Phone unreachable -> fall back seamlessly to Standalone Local Watch Mode!
                             isLiveMirrorActive = false
                             liveMirror = false
@@ -779,7 +779,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     // Standalone local mode: state syncing with phone is completely disabled!
                     isLiveMirrorActive = false
                     stopPhoneMirrorSessionAsync()
-                    if (item.isColorTama && !prepared.hasLocalRom) {
+                    if (item.usesFramebufferEngine && !prepared.hasLocalRom) {
                         statusBanner = "Sync ${item.displayName} from Phone once to play standalone"
                     } else {
                         startLocalEmulation(prepared) { msg -> statusBanner = msg }
@@ -840,7 +840,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     // Standalone mode: ROM is available locally, do NOT interrupt or sync state!
                     // Only auto-start if the current item was waiting for its ROM to be synced!
                     val cur = currentItem
-                    if (cur != null && cur.id == syncedId && cur.isColorTama && !isLocalColorActive) {
+                    if (cur != null && cur.id == syncedId && cur.usesFramebufferEngine && !isLocalColorActive) {
                         val refreshed = list.firstOrNull { it.id == syncedId }
                         if (refreshed != null) {
                             loadWearGame(refreshed, useLiveMirror = false)
@@ -986,8 +986,12 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         }
         val activeIsParadise = activePrepared?.item?.isParadiseTama == true ||
             (liveMirror && mirrorActiveRemote?.isParadiseTama == true)
-        val activeIsColorTama = activePrepared?.item?.isColorTama == true ||
-            (liveMirror && mirrorActiveRemote?.isColorTama == true)
+        val activeUsesFramebufferEngine = activePrepared?.item?.usesFramebufferEngine == true ||
+            (liveMirror && mirrorActiveRemote?.usesFramebufferEngine == true)
+        val activeClassicArcProfile = (if (liveMirror) mirrorActiveRemote?.classicArcProfile else null)
+            ?: activePrepared?.item?.classicArcProfile
+        val activeIsColorTama = (activePrepared?.item?.isColorTama == true ||
+            (liveMirror && mirrorActiveRemote?.isColorTama == true)) && activeClassicArcProfile == null
 
         LaunchedEffect(activeIsParadise, showMenu, liveMirror) {
             isParadisePlaying = activeIsParadise
@@ -1298,6 +1302,8 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 val prepared = activePrepared
                 if (prepared != null && !loading) {
                     val isColorTama = activeIsColorTama
+                    val usesFramebuffer = activeUsesFramebufferEngine
+                    val classicArcProfile = activeClassicArcProfile
                     val isParadise = activeIsParadise
                     val (btnA, btnB, btnC) = remember(prepared.buttonIds) {
                         ControlDefaults.resolveAbcButtons(prepared.buttonIds)
@@ -1306,9 +1312,10 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                         ControlDefaults.resolveShellTapSensor(prepared.buttonIds)
                     }
                     val rapidCenterTracker = remember { RapidCenterTapTracker() }
-                    val useCircularFill = !isColorTama && fullScreenLcd && wfArcIcons && prepared.svgScene.circularLayout != null
+                    val useCircularFill = (!usesFramebuffer && fullScreenLcd && wfArcIcons && prepared.svgScene.circularLayout != null) ||
+                        (classicArcProfile != null && wfArcIcons)
 
-                    if (isColorTama) {
+                    if (usesFramebuffer) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1320,11 +1327,15 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                                 factory = { ctx ->
                                     WearColorLcdView(ctx).apply {
                                         this.displayMode = colorDisplayMode
+                                        this.classicArcProfile = classicArcProfile
+                                        this.arcIconsEnabled = wfArcIcons
                                         colorLcdViewRef = WeakReference(this)
                                     }
                                 },
                                 update = { view ->
                                     view.displayMode = colorDisplayMode
+                                    view.classicArcProfile = classicArcProfile
+                                    view.arcIconsEnabled = wfArcIcons
                                     colorLcdViewRef = WeakReference(view)
                                 }
                             )
@@ -1661,7 +1672,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
 
     private suspend fun startLocalEmulation(prepared: WearPreparedGame, onStatus: (String) -> Unit) {
         withContext(Dispatchers.IO) {
-            if (prepared.item.isColorTama) {
+            if (prepared.item.usesFramebufferEngine) {
                 val romPath = prepared.resolvedRomPath
                 if (romPath.isNullOrBlank()) {
                     isLocalColorActive = false
@@ -2747,6 +2758,7 @@ private class WearColorLcdView(context: Context) : android.view.View(context) {
     private val wrapPaint = android.graphics.Paint(
         android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG
     )
+    private val srcRect = android.graphics.Rect()
     private val dstRect = RectF()
     private var cachedWrapMesh: FloatArray? = null
     private var cachedMeshW: Int = 0
@@ -2758,6 +2770,24 @@ private class WearColorLcdView(context: Context) : android.view.View(context) {
             val norm = com.brickemupy.android.renderer.CircularColorLcdRenderer.normalizeMode(value)
             if (field != norm) {
                 field = norm
+                postInvalidate()
+            }
+        }
+
+    @Volatile
+    var classicArcProfile: String? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                postInvalidate()
+            }
+        }
+
+    @Volatile
+    var arcIconsEnabled: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
                 postInvalidate()
             }
         }
@@ -2799,6 +2829,22 @@ private class WearColorLcdView(context: Context) : android.view.View(context) {
             val w = width
             val h = height
             if (w <= 0 || h <= 0) return
+            val arcProfile = classicArcProfile
+            if (arcProfile != null) {
+                com.brickemupy.android.renderer.CircularColorLcdRenderer.drawClassicArcFrame(
+                    canvas = canvas,
+                    bitmap = bmp,
+                    width = w.toFloat(),
+                    height = h.toFloat(),
+                    profile = arcProfile,
+                    arcIcons = arcIconsEnabled,
+                    crispPaint = paint,
+                    iconPaint = wrapPaint,
+                    scratchSrc = srcRect,
+                    scratchDst = dstRect
+                )
+                return
+            }
             if (w != cachedMeshW || h != cachedMeshH) {
                 cachedWrapMesh = null
                 cachedMeshW = w

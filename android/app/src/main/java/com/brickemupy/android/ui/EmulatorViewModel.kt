@@ -519,7 +519,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
                     attentionDetector.resetForSession(
                         prepared.svgScene,
-                        hasDedicatedAttentionIcon = !entry.isColorTama
+                        hasDedicatedAttentionIcon = !entry.usesFramebufferEngine
                     )
 
                     _uiState.update {
@@ -539,9 +539,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     }
                     settingsStore.setLastGameId(entry.id)
 
-                    // Start 100% pure-Kotlin Color Tamagotchi core OR Classic core
+                    // Start 100% pure-Kotlin Framebuffer Tamagotchi core OR Classic SVG core
                     val clockSupported = withContext(Dispatchers.IO) {
-                        if (entry.isColorTama) {
+                        if (entry.usesFramebufferEngine) {
                             val devKey = prepared.colorDeviceKey ?: "idl"
                             val romPath = prepared.resolvedRomPath
                                 ?: throw MissingRomException(entry, entry.romPathRaw?.substringAfterLast('/') ?: "${entry.displayName}.bin")
@@ -1720,7 +1720,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     val sameAsPrimary = active.id == peerEntry.id
                     val peerSaveId = if (sameAsPrimary) "${peerEntry.id}_peer2" else peerEntry.id
                     val peerSavedState = withContext(Dispatchers.IO) { repository.loadStateBytes(peerSaveId) }
-                    val peerColorSavePath = if (peerEntry.isColorTama) {
+                    val peerColorSavePath = if (peerEntry.usesFramebufferEngine) {
                         val base = prepared.colorSavePath ?: ""
                         if (sameAsPrimary && base.endsWith(".sav")) {
                             base.removeSuffix(".sav") + "_peer2.sav"
@@ -1730,7 +1730,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     } else null
 
                     val started = withContext(Dispatchers.IO) {
-                        if (peerEntry.isColorTama) {
+                        if (peerEntry.usesFramebufferEngine) {
                             val devKey = prepared.colorDeviceKey ?: "idl"
                             val romPath = prepared.resolvedRomPath
                                 ?: throw MissingRomException(peerEntry, peerEntry.romPathRaw?.substringAfterLast('/') ?: "${peerEntry.displayName}.bin")

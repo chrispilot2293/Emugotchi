@@ -3,23 +3,35 @@ package com.brickemupy.android.renderer
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Shared circular display renderer for Color Tamagotchi / M!x / ON / Meets / Paradise on Wear OS.
- * Supports three display modes:
+ * Shared circular display renderer for Wear OS (App & Watch Face).
+ *
+ * True Color Tamagotchi / M!x / ON / Meets / Paradise modes:
  *  - [MODE_CROPPED]: True full-screen edge-to-edge center crop (fills 100% of circular display).
  *  - [MODE_WRAP]: Full-screen Elliptical Grid (Fernandez-Guasti squircle) mesh warp that wraps
  *    every border and corner pixel smoothly onto the circular screen radius with zero cut-off.
  *  - [MODE_FIT]: Inscribed square fit inside the circular display (no crop, no warp).
+ *
+ * Classic/Vintage Arc-Icon Framebuffer profiles ([CLASSIC_ARC_T7] for Tama-Go & Friends,
+ * [CLASSIC_ARC_MONSTER] for Tamagotchi Monster):
+ *  - Renders an unwarped, aspect-preserved center gameplay screen maximized inside the round
+ *    safe area, with top and bottom status icons arranged cleanly along the top/bottom arcs.
  */
 object CircularColorLcdRenderer {
     const val MODE_CROPPED = "cropped"
     const val MODE_WRAP = "wrap"
     const val MODE_FIT = "fit"
+
+    const val CLASSIC_ARC_T7 = "t7"
+    const val CLASSIC_ARC_MONSTER = "monster"
 
     const val MESH_DIVS = 24
 
@@ -161,6 +173,114 @@ object CircularColorLcdRenderer {
                 computeDestRect(width, height, bitmap.width, bitmap.height, mode, scratchRect)
                 canvas.drawBitmap(bitmap, null, scratchRect, crispPaint)
                 cachedMesh
+            }
+        }
+    }
+
+    /**
+     * Renders a classic/vintage framebuffer handheld ([CLASSIC_ARC_T7] for Tama-Go & Friends,
+     * [CLASSIC_ARC_MONSTER] for Tamagotchi Monster) onto a circular Wear OS display:
+     *  - Never applies circular wrap or edge crop distortion.
+     *  - When [arcIcons] is true, splits the source frame into its unwarped center gameplay LCD
+     *    plus top and bottom status icon rows arranged along the top and bottom circular arcs.
+     *  - When [arcIcons] is false, renders cleanly inscribed ([MODE_FIT]).
+     */
+    fun drawClassicArcFrame(
+        canvas: Canvas,
+        bitmap: Bitmap,
+        width: Float,
+        height: Float,
+        profile: String,
+        arcIcons: Boolean,
+        crispPaint: Paint,
+        iconPaint: Paint,
+        scratchSrc: Rect,
+        scratchDst: RectF
+    ) {
+        if (width <= 0f || height <= 0f || bitmap.isRecycled) return
+        val bw = bitmap.width.coerceAtLeast(1)
+        val bh = bitmap.height.coerceAtLeast(1)
+
+        if (!arcIcons) {
+            computeDestRect(width, height, bw, bh, MODE_FIT, scratchDst)
+            canvas.drawBitmap(bitmap, null, scratchDst, crispPaint)
+            return
+        }
+
+        val isMonster = profile == CLASSIC_ARC_MONSTER
+        val iconCountPerRow = if (isMonster) 4 else 5
+        val topStripEndY = if (isMonster) (bh / 4).coerceAtLeast(1) else ((bh * 64) / 288).coerceAtLeast(1)
+        val botStripStartY = if (isMonster) ((bh * 3) / 4).coerceAtMost(bh - 1) else ((bh * 223) / 288).coerceAtMost(bh - 1)
+        val playTopY = if (isMonster) topStripEndY else ((bh * 65) / 288).coerceIn(topStripEndY, botStripStartY - 1)
+        val playBotY = if (isMonster) botStripStartY else ((bh * 222) / 288).coerceIn(playTopY + 1, botStripStartY)
+
+        // Authentic background fill matching the classic LCD / backdrop color
+        val bgColor = if (isMonster) {
+            0xFF0E0E14.toInt()
+        } else {
+            runCatching { bitmap.getPixel(0, (playTopY + 1).coerceIn(0, bh - 1)) }.getOrDefault(0xFFC8D2B8.toInt())
+        }
+        canvas.drawColor(bgColor)
+
+        val cx = width * 0.5f
+        val cy = height * 0.5f
+        val radius = min(width, height) * 0.5f
+
+        // 1. Unwarped center gameplay LCD sized cleanly to the full circular chord between top & bottom icon arcs
+        val playW = bw.toFloat()
+        val playH = (playBotY - playTopY).coerceAtLeast(1).toFloat()
+        val aspect = playW / playH
+        val maxPlayH = radius * 1.12f
+        val maxPlayW = radius * 1.88f
+        var drawW = maxPlayW
+        var drawH = drawW / aspect
+        if (drawH > maxPlayH) {
+            drawH = maxPlayH
+            drawW = drawH * aspect
+        }
+        // Keep all 4 corners inside the circle radius with clean breathing room for the bezel
+        val cornerHalfDiag = sqrt((drawW * 0.5f) * (drawW * 0.5f) + (drawH * 0.5f) * (drawH * 0.5f))
+        val safeRadius = radius * 0.96f
+        if (cornerHalfDiag > safeRadius && cornerHalfDiag > 1f) {
+            val shrink = safeRadius / cornerHalfDiag
+            drawW *= shrink
+            drawH *= shrink
+        }
+        scratchSrc.set(0, playTopY, bw, playBotY)
+        scratchDst.set(cx - drawW * 0.5f, cy - drawH * 0.5f, cx + drawW * 0.5f, cy + drawH * 0.5f)
+        canvas.drawBitmap(bitmap, scratchSrc, scratchDst, crispPaint)
+
+        // 2. Top & bottom status icons arranged along the true circular display edges
+        val iconSize = (radius * (if (isMonster) 0.27f else 0.24f)).coerceIn(20f, radius * 0.34f)
+        val iconRadius = radius - iconSize * 0.62f
+        val maxArcHalfDeg = if (isMonster) 44f else 50f
+
+        for (row in 0..1) {
+            val srcY0 = if (row == 0) 0 else botStripStartY
+            val srcY1 = if (row == 0) topStripEndY else bh
+            for (slot in 0 until iconCountPerRow) {
+                val frac = if (iconCountPerRow > 1) {
+                    (slot.toFloat() / (iconCountPerRow - 1).toFloat()) * 2f - 1f
+                } else {
+                    0f
+                }
+                val offsetDeg = frac * maxArcHalfDeg
+                val angleDeg = if (row == 0) (-90f + offsetDeg) else (90f - offsetDeg)
+                val rad = Math.toRadians(angleDeg.toDouble())
+                val ix = cx + (iconRadius * cos(rad)).toFloat()
+                val iy = cy + (iconRadius * sin(rad)).toFloat()
+                val srcX0 = (slot * bw) / iconCountPerRow
+                val srcX1 = ((slot + 1) * bw) / iconCountPerRow
+                scratchSrc.set(srcX0, srcY0, srcX1.coerceAtLeast(srcX0 + 1), srcY1.coerceAtLeast(srcY0 + 1))
+
+                canvas.save()
+                canvas.translate(ix, iy)
+                val rotDeg = if (row == 0) offsetDeg * 0.75f else -offsetDeg * 0.75f
+                canvas.rotate(rotDeg)
+                val half = iconSize * 0.5f
+                scratchDst.set(-half, -half, half, half)
+                canvas.drawBitmap(bitmap, scratchSrc, scratchDst, iconPaint)
+                canvas.restore()
             }
         }
     }
