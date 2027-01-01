@@ -164,7 +164,7 @@ class SmartColorCore(
     private val pcmFrameOut = ShortArray(AUDIO_SAMPLES_PER_FRAME)
     private var hasPcmReady: Boolean = false
 
-    // Microphone & acoustic link
+    // Microphone & acoustic link (local SmartColorCore OR remote Wi-Fi/BT peer via TYPE_SOUND_LINK_TONES)
     private var micNext: Long = 0L
     private var micFlag: Boolean = false
     private val toneT = LongArray(1024)
@@ -178,8 +178,34 @@ class SmartColorCore(
     private var thSnap: Int = 0
     private var thOk: Boolean = false
 
+    // Remote Sound Link (Wi-Fi / Bluetooth): outgoing tone transitions + incoming jitter-buffered tone playback
+    private val remoteTxBuf = ByteArrayOutputStream(256)
+    private var remoteTxCount = 0
+    private val remoteToneLock = Any()
+    private val rToneT = LongArray(1024)
+    private val rTonePh = DoubleArray(1024)
+    private val rTonePer = IntArray(1024)
+    private val rToneOn = BooleanArray(1024)
+    private var rToneN: Int = 0
+    private var rToneAnchorSrc: Long = Long.MIN_VALUE
+    private var rToneAnchorDst: Long = 0L
+
+    // TamaSmaCard SPI NOR Flash Slot (TamaCube smart_pc.h + cardslot.cpp)
+    private var cardData: ByteArray? = null
+    private var cardFirstPage: ByteArray? = null // 4 KB RAM copy of page 0 so downloads never exhaust 3-use limit
+    private var cardCmd: Int = 0
+    private var cardN: Int = 0
+    private var cardNeed: Int = 0
+    private var cardAddr: Int = 0
+    private var cardWel: Boolean = false
+    private val cardFifo = ByteArray(16)
+    private var cardCnt: Int = 0
+    private var cardRd: Int = 0
+
     @Volatile
     private var linkPeer: SmartColorCore? = null
+    @Volatile
+    private var remoteLinkPeer: KotlinColorCore? = null
 
     private val ppu = GplPpu()
     private val fbArgb = IntArray(128 * 128) { 0xFF000000.toInt() }
@@ -461,6 +487,72 @@ class SmartColorCore(
         tonePer[wi] = per
         toneOn[wi] = on
         toneN++
+
+        // When linked to a remote Wi-Fi / Bluetooth peer, pack 16-byte tone transition records
+        if (remoteLinkPeer != null) {
+            val bb = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN)
+            bb.putLong(t)
+            bb.putInt(per)
+            bb.putInt(if (on) 1 else 0)
+            remoteTxBuf.write(bb.array())
+            remoteTxCount++
+            if (remoteTxCount >= 16) {
+                flushRemoteToneTx()
+            }
+        }
+    }
+
+    private fun flushRemoteToneTx() {
+        val peer = remoteLinkPeer ?: return
+        if (remoteTxCount <= 0) return
+        val bytes = remoteTxBuf.toByteArray()
+        remoteTxBuf.reset()
+        remoteTxCount = 0
+        peer.receiveSoundLinkTones(bytes)
+    }
+
+    override fun receiveSoundLinkTones(data: ByteArray) {
+        if (data.size < 16) return
+        val bb = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN)
+        val localNow = linkNow()
+        synchronized(remoteToneLock) {
+            while (bb.remaining() >= 16) {
+                val srcT = bb.long
+                val per = bb.int
+                val on = (bb.int and 1) != 0
+                if (rToneAnchorSrc == Long.MIN_VALUE || (srcT < rToneAnchorSrc)) {
+                    rToneAnchorSrc = srcT
+                    // 4-frame (~66 ms) jitter buffer so Wi-Fi/Bluetooth variance never starves the 8 kHz modem
+                    rToneAnchorDst = localNow + 4L * VB_CYC
+                }
+                var mappedT = rToneAnchorDst + (srcT - rToneAnchorSrc)
+                // Re-anchor smoothly if drift exceeds 0.5 s (e.g. pause or reconnect)
+                if (mappedT < localNow - 30L * VB_CYC || mappedT > localNow + 60L * VB_CYC) {
+                    rToneAnchorSrc = srcT
+                    rToneAnchorDst = localNow + 4L * VB_CYC
+                    mappedT = rToneAnchorDst
+                }
+                var ph = 0.0
+                if (rToneN > 0) {
+                    val prevIdx = (rToneN - 1) and 1023
+                    if (rToneOn[prevIdx] == on && rTonePer[prevIdx] == per && mappedT <= rToneT[prevIdx] + 64L) {
+                        continue
+                    }
+                    ph = rTonePh[prevIdx] + if (rTonePer[prevIdx] != 0) {
+                        (mappedT - rToneT[prevIdx]).coerceAtLeast(0L).toDouble() / rTonePer[prevIdx].toDouble()
+                    } else {
+                        0.0
+                    }
+                    ph -= ph.toLong().toDouble()
+                }
+                val wi = rToneN and 1023
+                rToneT[wi] = mappedT
+                rTonePh[wi] = ph
+                rTonePer[wi] = per
+                rToneOn[wi] = on
+                rToneN++
+            }
+        }
     }
 
     internal fun toneAt(t: Long): Int {
@@ -479,16 +571,180 @@ class SmartColorCore(
         return 0
     }
 
+    private fun remoteToneAt(t: Long): Int {
+        synchronized(remoteToneLock) {
+            var i = rToneN
+            var k = 0
+            while (k < 1024 && i > 0) {
+                val idx = (i - 1) and 1023
+                if (rToneT[idx] <= t) {
+                    if (!rToneOn[idx] || rTonePer[idx] < 2) return 0
+                    val ph = rTonePh[idx] + (t - rToneT[idx]).toDouble() / rTonePer[idx].toDouble()
+                    return (sin(ph * 6.283185307179586) * 2500.0).toInt()
+                }
+                k++
+                i--
+            }
+            return 0
+        }
+    }
+
     private fun micInput(): Int {
-        val peer = linkPeer ?: return 0
+        val localPeer = linkPeer
+        val remPeer = remoteLinkPeer
+        if (localPeer == null && remPeer == null) return 0
         var t = linkNow()
         if ((tctl[5] and 0x2000) != 0 && adcT <= t && (t - adcT) < 0x10000L) {
             t = adcT
         }
-        val delay = 2L * VB_CYC
-        if (t < 3L * VB_CYC) return 0
-        return peer.toneAt(t - delay)
+        if (localPeer != null) {
+            val delay = 2L * VB_CYC
+            if (t < 3L * VB_CYC) return 0
+            return localPeer.toneAt(t - delay)
+        }
+        return remoteToneAt(t)
     }
+
+    // ---- TamaSmaCard SPI NOR Flash Slot (TamaCube smart_pc.h + cardslot.cpp) ----
+
+    private fun isCardSelected(): Boolean = (io[0x871].toInt() and 0x1000) == 0
+
+    private fun cardReadByte(a: Int): Int {
+        val cd = cardData ?: return 0
+        val off = (a and 0x7FFF_FFFF) % cd.size
+        val fp = cardFirstPage
+        if (off < 4096 && fp != null) return fp[off].toInt() and 0xFF
+        return cd[off].toInt() and 0xFF
+    }
+
+    private fun cardWriteByte(a: Int, andMask: Int) {
+        val cd = cardData ?: return
+        val off = (a and 0x7FFF_FFFF) % cd.size
+        val fp = cardFirstPage
+        if (off < 4096 && fp != null) {
+            // Keep page 0 header writes in RAM only so a TamaSmaCard never burns through its 3-use limit
+            fp[off] = (fp[off].toInt() and andMask).toByte()
+        }
+    }
+
+    private fun cardEraseRange(base: Int, size: Int) {
+        val cd = cardData ?: return
+        val fp = cardFirstPage ?: return
+        if (base < 4096) {
+            val end = minOf(4096, base + size, cd.size)
+            fp.fill(0xFF.toByte(), base, end)
+        }
+    }
+
+    private fun cardTx(bIn: Int) {
+        val b = bIn and 0xFF
+        var out = 0
+        val cd = cardData
+        if (cd != null) {
+            if (cardN == 0) {
+                cardCmd = b
+                cardAddr = 0
+                cardNeed = when (b) {
+                    0x03, 0x02, 0x20, 0xD8 -> 3
+                    0x13, 0x12, 0x21, 0xDC -> 4
+                    else -> 0
+                }
+                if (b == 0x06) cardWel = true
+                else if (b == 0x04) cardWel = false
+                else if ((b == 0x60 || b == 0xC7) && cardWel) {
+                    cardEraseRange(0, cd.size)
+                }
+            } else if (cardN <= cardNeed) {
+                cardAddr = (cardAddr shl 8) or b
+                if (cardN == cardNeed && cardWel &&
+                    cardCmd != 0x03 && cardCmd != 0x13 && cardCmd != 0x02 && cardCmd != 0x12
+                ) {
+                    val sz = if (cardCmd == 0xD8 || cardCmd == 0xDC) 0x10000 else 0x1000
+                    val base = ((cardAddr and 0x7FFF_FFFF) % cd.size) and (sz - 1).inv()
+                    cardEraseRange(base, sz)
+                }
+            } else if (cardCmd == 0x03 || cardCmd == 0x13) {
+                out = cardReadByte(cardAddr++)
+            } else if ((cardCmd == 0x02 || cardCmd == 0x12) && cardWel) {
+                cardWriteByte(cardAddr++, b)
+            }
+            if (cardN > 0) {
+                if (cardCmd == 0x9F) {
+                    var cap = 0
+                    while ((1 shl cap) < cd.size && cap < 30) cap++
+                    out = when (cardN) {
+                        1 -> 0xC8 // GigaDevice JEDEC manufacturer ID
+                        2 -> 0x40
+                        else -> cap and 0xFF
+                    }
+                } else if (cardCmd == 0x05) {
+                    out = if (cardWel) 2 else 0
+                }
+            }
+            if (cardN < 255) cardN++
+        }
+        if (cardCnt < 16) {
+            cardFifo[(cardRd + cardCnt) and 15] = out.toByte()
+            cardCnt++
+        }
+    }
+
+    private fun cardRegRead(a: Int, v: Int): Int {
+        if (!isCardSelected()) {
+            return when (a) {
+                0x7945 -> v or 0x08
+                0x7943 -> 1
+                else -> 0xE000
+            }
+        }
+        if (a == 0x7943) return cardCnt
+        if (a == 0x7945) return (v and 8.inv()) or (if (cardCnt >= 8) 8 else 0)
+        if (cardCnt == 0) return 0
+        val out = cardFifo[cardRd].toInt() and 0xFF
+        cardRd = (cardRd + 1) and 15
+        cardCnt--
+        return out
+    }
+
+    private fun cardRegWrite(a: Int, v: Int) {
+        if (a == 0x7942 && isCardSelected()) {
+            cardTx(v)
+        } else if (a == 0x7871 && (v and 0x1000) != 0) {
+            if (cardN > 0 && cardCmd != 0x06 && cardCmd != 0x05 && cardCmd != 0x03 && cardCmd != 0x13 && cardCmd != 0x9F) {
+                cardWel = false
+            }
+            cardN = 0
+            cardCnt = 0
+            cardRd = 0
+        } else if (a == 0x7945) {
+            io[0x945] = (v and 0x100.inv()).toShort()
+        }
+    }
+
+    override fun attachVdp(vdpBytes: ByteArray?): Boolean {
+        if (vdpBytes == null) {
+            cardData = null
+            cardFirstPage = null
+            cardN = 0; cardCnt = 0; cardRd = 0; cardWel = false
+            return true
+        }
+        // Validate TamaSmaCard (128 KB .. 4 MB power-of-2 with magic at 0x10)
+        val sz = vdpBytes.size
+        val powerOfTwo = sz >= 0x20000 && sz <= 0x400000 && (sz and (sz - 1)) == 0
+        if (!powerOfTwo) return false
+        val magic = "BANDAINTPD_0_0_0TAMASUMA_TIM0000"
+        val found = String(vdpBytes, 0x10, magic.length, Charsets.US_ASCII)
+        if (found != magic) return false
+        cardData = vdpBytes.copyOf()
+        cardFirstPage = vdpBytes.copyOfRange(0, 4096)
+        cardN = 0; cardCnt = 0; cardRd = 0; cardWel = false
+        // Ensure battery voltage float (5.25V) at RAM[0x5EA..0x5EB] so Smart never rejects card download
+        ram[0x5EA] = 0x0A81.toShort()
+        ram[0x5EB] = 0x40A8.toShort()
+        return true
+    }
+
+    override fun hasVdpAttached(): Boolean = cardData != null
 
     private fun irqUpdate() {
         val tb01 = ((tbctl[0] and 0xC000) == 0xC000) || ((tbctl[1] and 0xC000) == 0xC000)
@@ -657,7 +913,12 @@ class SmartColorCore(
             }
             0x7880 -> return v and 1.inv()
             0x7868, 0x786E -> return if (homePressed) (v and 4.inv()) else (v or 4)
-            0x7870 -> return if (cpu.cycles - spi0T > 2000L) (v or 0x1000) else (v and 0x1000.inv())
+            0x7870 -> {
+                // Bit 9 MUST stay high or Smart refuses TamaSmaCard download (smart_pc.h)
+                val base = if (cardData != null) (v or 0x0200) else v
+                return if (cpu.cycles - spi0T > 2000L) (base or 0x1000) else (base and 0x1000.inv())
+            }
+            0x7943, 0x7944, 0x7945 -> return cardRegRead(a, v)
             0x79B4 -> return (micInput() and 0xFFFF) xor 0x8000
             0x79B3 -> return v or (if (micFlag) 0x8000 else 0)
             0x78A1 -> {
@@ -761,6 +1022,11 @@ class SmartColorCore(
                 if ((io[0x062].toInt() and 4) != 0) vstat = vstat or 4
                 return
             }
+        }
+        if (a in 0x7940..0x7947 || a == 0x7871) {
+            if (a in 0x7940 until 0x7950) spi0T = cpu.cycles
+            cardRegWrite(a, v)
+            return
         }
         if (a in 0x7940 until 0x7950) spi0T = cpu.cycles
         if (a in 0x78B0..0x78B2) {
@@ -1000,7 +1266,7 @@ class SmartColorCore(
 
         // Calibrated with accurate u'nSP 2.0 extended opcode cycle costs for true 1x hardware speed
         cpu.speedPercent = 88
-        val linked = linkPeer != null
+        val linked = linkPeer != null || remoteLinkPeer != null
         while (cpu.cycles < end) {
             spuRun()
             timersRun()
@@ -1049,6 +1315,7 @@ class SmartColorCore(
         }
         nextVb += VB_CYC
         vblank()
+        flushRemoteToneTx()
         System.arraycopy(fbArgb, 0, outPixels, 0, minOf(fbArgb.size, outPixels.size))
         resamplePcm()
         return ByteArray(0)
@@ -1101,10 +1368,24 @@ class SmartColorCore(
         setWall(localEpoch)
     }
 
+    internal fun peekRamWord(addr: Int): Int = if (addr in ram.indices) ram[addr].toInt() and 0xFFFF else 0
+
+    internal fun pokeRamWord(addr: Int, value: Int) {
+        if (addr in ram.indices) ram[addr] = (value and 0xFFFF).toShort()
+    }
+
     override fun setLinkPeer(peer: KotlinColorCore?) {
         val smartPeer = peer as? SmartColorCore
         linkPeer = smartPeer
-        if (smartPeer != null) {
+        remoteLinkPeer = if (smartPeer == null) peer else null
+        remoteTxBuf.reset()
+        remoteTxCount = 0
+        synchronized(remoteToneLock) {
+            rToneN = 0
+            rToneAnchorSrc = Long.MIN_VALUE
+            rToneAnchorDst = 0L
+        }
+        if (peer != null) {
             lframe = 0L
             toneN = 0
         }

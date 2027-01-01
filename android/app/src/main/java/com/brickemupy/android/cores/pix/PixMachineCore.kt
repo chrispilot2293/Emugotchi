@@ -1477,6 +1477,77 @@ class PixMachineCore private constructor(
         cpu.reset(0)
     }
 
+    // TamaCube 0.9.13 Quick Taps (pix_machine.c): make A/B/C register in ~0.05s instead of 0.16s release lag
+    private val quickTapScratch = ByteArray(18)
+    private val quickPadScratch = ByteArray(32)
+
+    private fun tapSooner() {
+        val isV3 = romId.toLong() == PIX_ROM_ID_V3.toLong()
+        val isParty = romId.toLong() == PIX_ROM_ID_PARTY.toLong()
+        if (!isV3 && !isParty) return
+        val tapsAddr = if (isV3) 0x3000_27DC else 0x3000_29E0
+        val padsAddr = if (isV3) 0x3000_2854 else 0x3000_2A64
+        if (!mem.isMapped(tapsAddr, 18) || !mem.isMapped(padsAddr, 32)) return
+        mem.hostRead(tapsAddr, quickTapScratch, 0, 18)
+        var anyStep = 0
+        for (i in 0 until 3) {
+            val s = (quickTapScratch[i * 6].toInt() and 0xFF) or ((quickTapScratch[i * 6 + 1].toInt() and 0xFF) shl 8)
+            anyStep = anyStep or s
+        }
+        if (anyStep == 0) return
+        mem.hostRead(padsAddr, quickPadScratch, 0, 32)
+        fun u32Pad(idx: Int): Int {
+            val o = idx * 4
+            return (quickPadScratch[o].toInt() and 0xFF) or
+                ((quickPadScratch[o + 1].toInt() and 0xFF) shl 8) or
+                ((quickPadScratch[o + 2].toInt() and 0xFF) shl 16) or
+                ((quickPadScratch[o + 3].toInt() and 0xFF) shl 24)
+        }
+        val down = (if (u32Pad(1) != 0) 1 else 0) + (if (u32Pad(2) != 0) 1 else 0) + (if (u32Pad(3) != 0) 1 else 0)
+        for (i in 0 until 3) {
+            val o = i * 6
+            var t0 = (quickTapScratch[o].toInt() and 0xFF) or ((quickTapScratch[o + 1].toInt() and 0xFF) shl 8)
+            val t1 = (quickTapScratch[o + 2].toInt() and 0xFF) or ((quickTapScratch[o + 3].toInt() and 0xFF) shl 8)
+            var t2 = (quickTapScratch[o + 4].toInt() and 0xFF) or ((quickTapScratch[o + 5].toInt() and 0xFF) shl 8)
+            if (t0 == 1 && down == 0 && u32Pad(5 + i) == 0 && t1 >= 2) {
+                t0 = 2
+            } else if ((t0 == 1 || t0 == 2) && down == 1 && u32Pad(1 + i) != 0 && t1 >= 4) {
+                t0 = 3
+                t2 = t2 or 2
+            } else if (t0 == 3 && (t2 and 2) == 0) {
+                t2 = t2 or 2
+            } else {
+                continue
+            }
+            quickTapScratch[o] = (t0 and 0xFF).toByte()
+            quickTapScratch[o + 1] = ((t0 ushr 8) and 0xFF).toByte()
+            quickTapScratch[o + 4] = (t2 and 0xFF).toByte()
+            quickTapScratch[o + 5] = ((t2 ushr 8) and 0xFF).toByte()
+            mem.hostWrite(tapsAddr + o, quickTapScratch, o, 6)
+        }
+    }
+
+    /**
+     * TamaCube 0.9.13 `pix_since_save`: prevents Pix v3 from hanging on the loading screen if the host clock
+     * is earlier than the timestamp saved in flash (the toy otherwise ticks second-by-second until caught up).
+     */
+    private fun savedFlashTimestampSec(): Long {
+        if (romId.toLong() != PIX_ROM_ID_V3.toLong()) return 0L
+        val most = 40L * 366L * 86400L
+        var saved = 0L
+        val tmp = ByteArray(4)
+        for (addr in intArrayOf(0x607F_E020, 0x607F_F020)) {
+            if (!mem.isMapped(addr, 4)) continue
+            mem.hostRead(addr, tmp, 0, 4)
+            val s = ((tmp[0].toLong() and 0xFFL) or
+                ((tmp[1].toLong() and 0xFFL) shl 8) or
+                ((tmp[2].toLong() and 0xFFL) shl 16) or
+                ((tmp[3].toLong() and 0xFFL) shl 24))
+            if (s in 1 until most && s > saved) saved = s
+        }
+        return if (saved > 0L) saved + 1_609_459_200L else 0L
+    }
+
     private fun stepOnePixFrame() {
         clockTicks += PIX_FRAME_TICKS
         if (!powerOn) {
@@ -1486,6 +1557,7 @@ class PixMachineCore private constructor(
             }
             powerUp()
         }
+        tapSooner()
         val n = cpuHz() / FPS
         if ((ioGet(DISP + 0xB0) and 2) == 0) ioSet(DISP + 0xB4, ioGet(DISP + 0xB4) and 2.inv())
         dispBlank = false
@@ -1581,9 +1653,27 @@ class PixMachineCore private constructor(
     }
 
     override fun syncClock(year: Int, month: Int, day: Int, dow: Int, hour24: Int, minute: Int, second: Int) {
-        val secs = secsFromCivil(year, month, day, hour24, minute, second)
+        var secs = secsFromCivil(year, month, day, hour24, minute, second)
+        val savedMin = savedFlashTimestampSec()
+        if (savedMin > 0L && secs < savedMin) {
+            secs = savedMin
+        }
         rtcOffset = secs * PIX_TICKS_PER_SECOND - clockTicks
         rtcHasAlarmChecked = false
+    }
+
+    internal fun isPoweredOn(): Boolean = powerOn
+
+    internal fun readHostMemory(addr: Int, dst: ByteArray, len: Int = dst.size): Boolean {
+        if (!mem.isMapped(addr, len)) return false
+        mem.hostRead(addr, dst, 0, len)
+        return true
+    }
+
+    internal fun writeHostMemory(addr: Int, src: ByteArray, len: Int = src.size): Boolean {
+        if (!mem.isMapped(addr, len)) return false
+        mem.hostWrite(addr, src, 0, len)
+        return true
     }
 
     override fun setDialEvent(delta: Int, pressed: Boolean) {

@@ -274,6 +274,17 @@ class S1C33Periph(private val s: S1C33State) {
         }
     }
 
+    private fun isHardwareIrFast(): Boolean {
+        if (s.dev.irGpio || s.dev.nfcPn512) return false
+        val bridge = externalIrBridge
+        if (bridge != null) {
+            val hw = bridge.isIrHardwareConnected()
+            s.irFast = hw
+            return hw
+        }
+        return s.irFast
+    }
+
     private fun irTxByte(byte: Int) {
         s.irTxSymbols++
         irCarrierHadUartByte = true
@@ -281,7 +292,7 @@ class S1C33Periph(private val s: S1C33State) {
             s.pn512.hostByte(byte)
         } else {
             val peer = s.linkPeer
-            val extIr = externalIrBridge
+            val extIr = externalIrBridge?.takeIf { it.isIrHardwareConnected() }
             if (peer != null || extIr != null) {
                 val mclk = s.activeMclkHz()
                 val byteCyc = irByteCycles()
@@ -311,14 +322,16 @@ class S1C33Periph(private val s: S1C33State) {
             }
         }
         setIob(irStat, iob(irStat) and 0x20.inv())
-        if (!s.irFast) {
+        val fast = isHardwareIrFast()
+        if (!fast) {
+            // Authentic S1C33 UART pacing: TX-done IRQ fires after 1 byte-time, never mid-instruction.
+            // Prevents both iD ISR lockup/freeze and P's Stand-By -> Connecting TX corruption!
             s.irTxReadyAt = s.cycles + irByteCycles()
             return
         }
-        // In hardware USB IrDA bridge mode (irFast): stream bytes 0..N-1 immediately so the USB adapter
-        // starts optical transmission at t=0 ms, then pace TX-done on SIR EOF (0xC1) by the frame's
-        // exact optical air-time (e.g. 28 B @ 9600 bps = 29.2 ms) so the emulated iD's Slot-0 RX window
-        // stays open when the physical Tamagotchi iD's XID-Rsp arrives (~75-78 ms).
+        // In physical USB IrDA bridge mode (hardware dongle attached): stream bytes 0..N-1 rapidly
+        // with a small minimum ISR spacing (256 cycles) so iD's TX ISR never re-enters/freezes,
+        // then pace TX-done on SIR EOF (0xC1) by the frame's exact optical air-time.
         irTxFrameBytes++
         if (!s.dev.nfcPn512 && byte == 0xC1 && irTxFrameBytes >= 4) {
             val frameBytes = irTxFrameBytes.coerceAtMost(2048)
@@ -326,7 +339,7 @@ class S1C33Periph(private val s: S1C33State) {
             s.irTxReadyAt = s.cycles + (frameBytes.toLong() * irByteCycles())
             return
         }
-        irTxDoneRaise()
+        s.irTxReadyAt = s.cycles + 256L
     }
 
     fun irSessionBegin() {
@@ -365,22 +378,36 @@ class S1C33Periph(private val s: S1C33State) {
     private fun irRxGatedOnSession(): Boolean = s.dev.irModeFlag != 0
 
     private fun irRxPoll() {
+        val fast = isHardwareIrFast()
         if ((irRxGatedOnSession() && irSessionState() == 0) || iob(irTrig) == 0) {
-            // Drain at most ONE wake byte per real byte-time so leading 0xFF XBOFs trigger
-            // Stand-By light-detect IRQ (0x300287 bit 3) without discarding the 0xC0..0xC1 frame!
-            if (s.cycles < s.irRxNextAt) return
-            if (s.link.rxPending()) {
-                s.link.rxByte()
-                s.irRxDroppedIdle++
-                s.irRxNextAt = s.cycles + irByteCycles()
-                if (irSessionState() != 1) {
-                    setIob(0x300287, iob(0x300287) or 0x08)
-                    itcScan()
+            if (fast) {
+                // Physical USB IrDA: drain at most ONE wake byte per real byte-time so leading 0xFF XBOFs
+                // trigger Stand-By light-detect IRQ (0x300287 bit 3) without discarding the 0xC0..0xC1 frame!
+                if (s.cycles < s.irRxNextAt) return
+                if (s.link.rxPending()) {
+                    s.link.rxByte()
+                    s.irRxDroppedIdle++
+                    s.irRxNextAt = s.cycles + irByteCycles()
+                    if (irSessionState() != 1) {
+                        setIob(0x300287, iob(0x300287) or 0x08)
+                        itcScan()
+                    }
+                }
+            } else {
+                // Virtual / Wi-Fi / BT / 3-Way link: match TamaCube periph.h:364-374 cleanly
+                while (s.link.rxPending()) {
+                    s.link.rxByte()
+                    s.irRxDroppedIdle++
+                    if (irSessionState() != 1) {
+                        setIob(0x300287, iob(0x300287) or 0x08)
+                        itcScan()
+                    }
                 }
             }
             return
         }
-        if (!s.irFast && s.cycles < s.irRxNextAt) return
+        val minRxPace = if (fast) (irByteCycles() ushr 2).coerceAtLeast(256L) else irByteCycles()
+        if (s.cycles < s.irRxNextAt) return
         if ((iob(irStat) and 0x01) != 0) {
             if (s.cycles < s.irRxNextAt + 64L * irByteCycles()) return
             s.irOverruns++
@@ -392,7 +419,7 @@ class S1C33Periph(private val s: S1C33State) {
         setIob(SIO_RX, b)
         setIob(irRxData, b)
         setIob(irStat, iob(irStat) or 0x01)
-        s.irRxNextAt = s.cycles + irByteCycles()
+        s.irRxNextAt = s.cycles + minRxPace
         irRaise(4)
     }
 
@@ -429,18 +456,12 @@ class S1C33Periph(private val s: S1C33State) {
             }
             return
         }
-        // Battery ADC conversion: healthy reading 0x0350 (with TamaNest 2048-cycle delay during solo 4U BUMP)
-        if (a == 0x300544 && (v and 0x06) != 0) {
+        // Battery ADC conversion (TamaCube 0.9.13 periph.h:408-454):
+        // A conversion takes ADC_CYCLES (5120) cycles and fires only when BOTH bit 2 (enable) and bit 1 (start)
+        // are written to 0x300544 so firmware that halts waiting for the ADC IRQ after a link never hangs!
+        if (a == 0x300544) {
             setIob(a, v)
-            setIob(0x300540, 0x50); setIob(0x300541, 0x03)
-            setIob(0x300548, 0x50); setIob(0x300549, 0x03)
-            if (s.dev.nfcPn512 && s.linkPeer == null && s.tn4u.bumpActive) {
-                tn4uAdcDue = s.cycles + 2048L
-            } else {
-                tn4uAdcDue = 0L
-                setIob(0x300287, iob(0x300287) or 2)
-                itcScan()
-            }
+            tn4uAdcDue = if ((v and 0x06) == 0x06) s.cycles + 5120L else 0L
             return
         }
         // GPIO-IR (Plus Color / Hexagontchi 20.0 MHz, plus backward-compatible TMGC+C mode on iD / iD L 18.432 MHz)
@@ -712,16 +733,38 @@ class S1C33Periph(private val s: S1C33State) {
         itcScan()
     }
 
-    // ---- Tamagotchi M!x (S1C33L27) Peripherals (ported from TamaNest tc_mix.inc) ----
+    // ---- Tamagotchi M!x (S1C33L27) Peripherals (upgraded to TamaCube inc/l27.h) ----
 
-    private fun mixIrEnabled(): Boolean =
-        (iob(0x301170) and 1) != 0 && (iob(0x30117A) and 2) != 0 && (iob(0x300E14) and 1) != 0
+    // Hardware 2-byte UART RX buffer + quick-refill (exact match to TamaCube l27.h:52-200)
+    private val mixRxBuf = IntArray(2)
+    private var mixRxN = 0
+    private var mixRxErr = 0
+
+    private fun mixIrEnabled(): Boolean = (iob(0x300E14) and 1) != 0
+
+    private fun mixUartRefill() {
+        while (mixRxN < 2 && s.link.rxPending()) {
+            val b = s.link.rxByte()
+            if (b < 0) break
+            mixRxBuf[mixRxN++] = b
+        }
+    }
+
+    private fun mixUartIrq(): Boolean {
+        val ctl = iob(0x300E14)
+        if ((ctl and 1) == 0) return false
+        if ((ctl and 0x10) != 0) return true // TIEN: transmit buffer is always ready
+        val threshold = if ((ctl and 2) != 0) 2 else 1
+        if ((ctl and 0x20) != 0 && mixRxN >= threshold) return true // RIEN + RBFI
+        if ((ctl and 0x40) != 0 && mixRxErr != 0) return true // REIEN
+        return false
+    }
 
     private fun mixIrqs() {
         if ((iob(0x30034A) and iob(0x300348) and 7) != 0) itcConsider(16, iob(0x300210) and 7)
         if ((iob(0x30116C) and iob(0x30116A) and 2) != 0) itcConsider(26, iob(0x30021A) and 7)
         if ((iob(0x30117C) and iob(0x30117A) and 2) != 0) itcConsider(27, iob(0x30021B) and 7)
-        if (mixIrEnabled() && (iob(0x300E10) and (iob(0x300E14) ushr 4) and 3) != 0) {
+        if (mixUartIrq()) {
             itcConsider(34, iob(0x300222) and 7)
         }
         for (i in 0 until 6) {
@@ -735,9 +778,17 @@ class S1C33Periph(private val s: S1C33State) {
     }
 
     private fun mixRead(a: Int): Int {
+        if (a == 0x300E10) {
+            return (mixRxErr or (if (mixRxN >= 2) 0x08 else 0) or (if (mixRxN > 0) 0x02 else 0) or 0x01) and 0xFF
+        }
         if (a == 0x300E12) {
-            setIob(0x300E10, iob(0x300E10) and 2.inv())
+            if (mixRxN == 0) return 0
+            val v = mixRxBuf[0]
+            mixRxBuf[0] = mixRxBuf[1]
+            mixRxN--
+            if (mixIrEnabled()) mixUartRefill()
             itcScan()
+            return v and 0xFF
         }
         if (a == 0x300306) return (iob(a) or 8) and 0xFF
         if (a == 0x300302) return ((iob(a) and 0x1C.inv()) or (((s.btnMask.inv()) and 7) shl 2)) and 0xFF
@@ -754,28 +805,41 @@ class S1C33Periph(private val s: S1C33State) {
             a = 0x301900 + 4 * (a - 0x300A00)
         }
         if (a == 0x300E10) {
-            setIob(a, (iob(a) and 3) or (v and 0xFC))
+            mixRxErr = mixRxErr and (v and 0x70).inv()
+            itcScan()
             return
         }
         if (a == 0x300E11) {
-            if (mixIrEnabled()) {
-                val peer = s.linkPeer
-                val extIr = externalIrBridge
-                if (peer != null || extIr != null) {
-                    s.link.bytesTx++
-                    val arr = byteArrayOf(v.toByte())
-                    peer?.receiveIrBytes(arr)
-                    extIr?.onEmulatedIrUartTx(arr, 115_200)
-                }
+            val peer = s.linkPeer
+            val extIr = externalIrBridge?.takeIf { it.isIrHardwareConnected() }
+            if (peer != null || extIr != null) {
+                s.link.bytesTx++
+                val arr = byteArrayOf(v.toByte())
+                peer?.receiveIrBytes(arr)
+                extIr?.onEmulatedIrUartTx(arr, 115_200)
             }
-            setIob(0x300E10, iob(0x300E10) and 1.inv())
-            s.mixTxLeft = 2600
+            itcScan()
+            return
+        }
+        if (a == 0x300E14) {
+            val wasOn = (iob(0x300E14) and 1) != 0
+            setIob(a, v)
+            if ((v and 1) == 0) {
+                mixRxN = 0
+                mixRxErr = 0
+            } else if (!wasOn) {
+                // Drop stale bytes from an earlier link when opening the IR port (TamaCube mix_ir_drop)
+                while (s.link.rxPending()) s.link.rxByte()
+                mixRxN = 0
+                mixRxErr = 0
+            }
+            itcScan()
+            return
         }
         if (a == 0x301170) {
             if ((v and 1) == 0 || (v and 2) != 0) {
                 s.mixIrTimerAcc = 0
                 s.mixTxLeft = 0
-                setIob(0x300E10, 1)
             }
             v = v and 2.inv()
         }
@@ -841,19 +905,12 @@ class S1C33Periph(private val s: S1C33State) {
 
     private fun mixTick(cycles: Int) {
         if (mixIrEnabled()) {
-            if (cycles >= s.mixTxLeft) {
-                s.mixTxLeft = 0
-                setIob(0x300E10, iob(0x300E10) or 1)
-            } else {
-                s.mixTxLeft -= cycles
+            if (mixRxN < 2 && s.link.rxPending()) {
+                mixUartRefill()
             }
-            if ((iob(0x300E14) and 0x20) != 0 && (iob(0x300E10) and 2) == 0 && s.link.rxPending()) {
-                val b = s.link.rxByte()
-                if (b >= 0) {
-                    setIob(0x300E12, b)
-                    setIob(0x300E10, iob(0x300E10) or 2)
-                }
-            }
+        } else if (s.link.rxPending()) {
+            // Receiver off: discard stray bytes cleanly like TamaCube l27.h:340
+            while (s.link.rxPending()) s.link.rxByte()
         }
         if (s.mixAdcLeft > 0) {
             s.mixAdcLeft = if (cycles >= s.mixAdcLeft) 0 else s.mixAdcLeft - cycles
@@ -1149,13 +1206,14 @@ class S1C33Periph(private val s: S1C33State) {
                 s.irgRxMarkUs = (s.irgEvt[2].toInt() and 0xFF) or ((s.irgEvt[3].toInt() and 0xFF) shl 8)
                 s.irgRxHave = 1
                 // Reconstruct exact inter-pulse spacing in real-time microseconds across clock domains:
-                // if this is the first mark of a new burst (gapUs == 65535 or stale vEnd), anchor to tUs;
-                // otherwise preserve the exact virtual gap from irgVEndUs without slice-boundary jitter.
-                val startUs = if (s.irgVEndUs < 0.0 || s.irgRxGapUs >= 65535) {
+                // - New burst (gapUs == 65535 or stale vEnd > 40ms behind): anchor cleanly to tUs
+                // - Intra-burst pulse (gapUs < 20ms, e.g. +C over Bluetooth RFCOMM): preserve exact
+                //   relative pulse-to-pulse cadence from irgVEndUs even if Bluetooth added latency!
+                val startUs = if (s.irgVEndUs < 0.0 || s.irgRxGapUs >= 65535 || (tUs - s.irgVEndUs) > 40_000.0) {
                     tUs
                 } else {
                     val scheduled = s.irgVEndUs + s.irgRxGapUs.toDouble()
-                    if (scheduled > tUs) scheduled else tUs
+                    if (scheduled >= tUs) scheduled else tUs
                 }
                 s.irgRxStartUs = startUs
                 s.irgRxUntilUs = startUs + s.irgRxMarkUs.toDouble() + IRG_DEMOD_STRETCH_US
@@ -1198,6 +1256,8 @@ class S1C33Periph(private val s: S1C33State) {
             }
             if (tn4uAdcDue != 0L && s.cycles >= tn4uAdcDue) {
                 tn4uAdcDue = 0L
+                setIob(0x300540, 0x50); setIob(0x300541, 0x03)
+                setIob(0x300548, 0x50); setIob(0x300549, 0x03)
                 setIob(0x300287, iob(0x300287) or 2)
             }
             if (s.irTxReadyAt != 0L && s.cycles >= s.irTxReadyAt) {

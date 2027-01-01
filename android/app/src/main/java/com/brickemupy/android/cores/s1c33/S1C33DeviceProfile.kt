@@ -292,8 +292,8 @@ object S1C33Devices {
         romBase = S1C33Consts.PS_ROM_BASE,
         romSize = S1C33Consts.PS_ROM_SIZE,
         flashTopBoot = true,
-        hasSleepFlag = false,
-        sleepFlag = 0,
+        hasSleepFlag = true,
+        sleepFlag = 0x00001B9D,
         ttbrReset = S1C33Consts.PS_ROM_BASE,
         osc3Hz = 30_000_000.0,
         isMix = true

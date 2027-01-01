@@ -217,12 +217,24 @@ class NijiiroMachine(
                         return true
                     }
                 }
+                val tx = cpu.r[1]
                 val txlen = cpu.r[2].toLong() and 0xFFFF_FFFFL
                 val rx = cpu.r[3]
                 val sp = cpu.r[13]
                 val lr = cpu.r[14]
                 val rxlen = min(sys.peek32(sp).toLong() and 0xFFFF_FFFFL, txlen).toInt()
-                if (rx != 0 && rxlen > 0) {
+                val bleCb = sys.onBleModuleByte
+                if (bleCb != null && txlen > 0L) {
+                    sys.onBleModuleSelect?.invoke()
+                    val count = txlen.coerceAtMost(256L).toInt()
+                    for (i in 0 until count) {
+                        val outByte = if (tx != 0) sys.peek8(tx + i) and 0xFF else 0
+                        val inByte = bleCb.invoke(outByte) and 0xFF
+                        if (rx != 0 && i < rxlen) {
+                            sys.pokeByte(rx + i, inByte)
+                        }
+                    }
+                } else if (rx != 0 && rxlen > 0) {
                     val idleByte = Gpbt03Sys.SPI2_IDLE and 0xFF
                     for (i in 0 until rxlen) {
                         sys.pokeByte(rx + i, idleByte)
@@ -1450,15 +1462,101 @@ class NijiiroColorCore private constructor(
         m.refreshClock()
     }
 
+    override val supportsLockstepSlices: Boolean = true
+    override val needsFineLockstepSlices: Boolean
+        get() = linkPeer != null && machine.sys.isIrPortOpen()
+
+    private var sliceFrameStartSec: Double = 0.0
+
+    override fun beginSlicedFrame() {
+        sliceFrameStartSec = machine.now()
+    }
+
+    override fun stepTimeSlice(
+        sliceSecs: Double,
+        btnMask: Int,
+        rtcMult: Int,
+        stayAwake: Boolean
+    ) {
+        val m = machine
+        m.neverSleep = stayAwake
+        m.sys.turbo = rtcMult.coerceIn(1, 10).toDouble()
+        val tStart = m.now()
+        applyButtons(btnMask, tStart)
+        val sliceInsns = (NijiiroMachine.CPU_HZ * sliceSecs).toLong().coerceAtLeast(10_000L)
+        val target = m.executed + sliceInsns
+        if (m.sys.poweredOff) {
+            val curNow = m.now()
+            if (m.neverSleep && m.sys.keyScript.none { it.first >= curNow }) {
+                m.press(curNow, NijiiroKey.B)
+            }
+            if (!m.powerCycle(target)) {
+                m.sys.gameTime += (target - m.executed).toDouble() / NijiiroMachine.CPU_HZ * m.sys.turbo
+                m.executed = target
+                m.sys.now = target.toDouble() / NijiiroMachine.CPU_HZ
+            }
+        } else {
+            when (m.run(target)) {
+                NijiiroOutcome.POWER_OFF -> {
+                    if (m.executed < target && !m.powerCycle(target)) {
+                        m.sys.gameTime += (target - m.executed).toDouble() / NijiiroMachine.CPU_HZ * m.sys.turbo
+                        m.executed = target
+                        m.sys.now = target.toDouble() / NijiiroMachine.CPU_HZ
+                    }
+                }
+                NijiiroOutcome.BLE_FAIL, NijiiroOutcome.CRASH, NijiiroOutcome.STUCK -> m.restart()
+                else -> {}
+            }
+        }
+    }
+
+    override fun finishSlicedFrame(wallRelSec: Double, outPixels: IntArray): ByteArray {
+        val m = machine
+        val endNow = m.now()
+        val tStart = sliceFrameStartSec
+        if (m.sys.keyScript.isNotEmpty()) {
+            m.sys.keyScript.removeAll { it.first + Gpbt03Sys.KEY_HOLD < endNow - 1.0 }
+        }
+        val events = m.sys.sound.events
+        pendingPcm = toneSynth.render(events, tStart, endNow.coerceAtLeast(tStart + 1e-6), 735)
+        if (events.isNotEmpty()) {
+            callDetector.feed(events)
+            for (i in events.indices) {
+                val ev = events[i]
+                val relDt = (ev.time - tStart).coerceIn(0.0, FRAME_SEC)
+                val goalSec = wallRelSec + relDt
+                if (ev.freq > 0.0 && ev.freq < 22050.0) {
+                    audioBuilder.emitTone(0, ev.freq, 0.65, goalSec, 0.0, noise = false, square = true)
+                } else {
+                    audioBuilder.emitStop(0, goalSec)
+                }
+            }
+            events.clear()
+        }
+        val asleepNow = m.sys.poweredOff
+        if (asleepNow && !wasAsleep && defaultSavPath.isNotEmpty()) {
+            flushSave(defaultSavPath)
+        }
+        wasAsleep = asleepNow
+        if (m.sys.poweredOff || m.alarmWake) {
+            System.arraycopy(SLEEP_SCREEN, 0, outPixels, 0, min(SLEEP_SCREEN.size, outPixels.size))
+        } else {
+            m.sys.lcd.copyArgb8888(outPixels)
+        }
+        return audioBuilder.drain()
+    }
+
     @Volatile
     private var linkPeer: KotlinColorCore? = null
     @Volatile
     private var externalIrBridge: com.brickemupy.android.cores.ExternalIrBridge? = null
 
     private fun updateIrCallback() {
-        val hasTarget = (linkPeer != null) || (externalIrBridge != null)
+        val hwConnected = externalIrBridge?.isIrHardwareConnected() == true
+        val hasTarget = (linkPeer != null) || hwConnected
         machine.sys.irLinkActive = hasTarget
-        machine.sys.irFast = (externalIrBridge != null)
+        machine.sys.irFast = hwConnected
+        machine.sys.irClockDiv = if (linkPeer != null && !hwConnected) 2 else 1
         if (hasTarget) {
             // Re-enable real UART MMIO if an older save state had previously called uartToRam()
             machine.sys.uartIsRam = false
@@ -1474,14 +1572,16 @@ class NijiiroColorCore private constructor(
         machine.sys.onIrTxByte = if (hasTarget) { b ->
             val arr = byteArrayOf(b)
             linkPeer?.receiveIrBytes(arr)
-            externalIrBridge?.onEmulatedIrUartTx(arr, machine.sys.currentUartBaud())
+            if (externalIrBridge?.isIrHardwareConnected() == true) {
+                externalIrBridge?.onEmulatedIrUartTx(arr, machine.sys.currentUartBaud())
+            }
         } else null
     }
 
     override fun setLinkPeer(peer: KotlinColorCore?) {
         linkPeer = peer
         updateIrCallback()
-        if (peer == null && externalIrBridge == null) {
+        if (peer == null && externalIrBridge?.isIrHardwareConnected() != true) {
             machine.sys.clearIrFifo()
         }
     }
@@ -1489,7 +1589,7 @@ class NijiiroColorCore private constructor(
     override fun setExternalIrBridge(bridge: com.brickemupy.android.cores.ExternalIrBridge?) {
         externalIrBridge = bridge
         updateIrCallback()
-        if (bridge == null && linkPeer == null) {
+        if (bridge?.isIrHardwareConnected() != true && linkPeer == null) {
             machine.sys.clearIrFifo()
         }
     }
@@ -1497,6 +1597,18 @@ class NijiiroColorCore private constructor(
     override fun receiveIrBytes(data: ByteArray) {
         machine.sys.enqueueIrRxBytes(data)
     }
+
+    internal fun attachBleModule(module: MeetsBleModule?) {
+        if (module != null) {
+            machine.sys.onBleModuleSelect = { module.select() }
+            machine.sys.onBleModuleByte = { out -> module.onByte(out) }
+        } else {
+            machine.sys.onBleModuleSelect = null
+            machine.sys.onBleModuleByte = null
+        }
+    }
+
+    internal fun getMachine(): NijiiroMachine = machine
 
     override fun exportStateBytes(): ByteArray? =
         runCatching { NijiiroSnapshot.exportBytes(machine) }.getOrNull()

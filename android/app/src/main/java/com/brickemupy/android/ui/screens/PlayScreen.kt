@@ -46,6 +46,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.CenterFocusWeak
@@ -150,6 +151,7 @@ fun PlayScreen(
     var showVdpSheet by remember { mutableStateOf(false) }
     var show4uNfcSheet by remember { mutableStateOf(false) }
     var showUsbIrdaSheet by remember { mutableStateOf(false) }
+    var showModsSheet by remember { mutableStateOf(false) }
     var controlsFabExpanded by remember { mutableStateOf(false) }
     val pick4uNfcLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -160,6 +162,16 @@ fun PlayScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.importAndAttachTamaGoFigure(uri)
+    }
+    val pickSmaCardLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.onAttachVdpFilesForActiveGame(listOf(uri))
+    }
+    val pickTmodLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.importCustomTmod(uri)
     }
 
     val bottomFabLift = if (hasBottomFloatingNav) 96.dp else 18.dp
@@ -452,16 +464,41 @@ fun PlayScreen(
                                     )
                                 }
                             }
-                            // Tamagotchi P's Virtual Deco Pierce (VDP) / Tama-Go Gotchi Figure button
-                            if ((uiState.activeGame?.isPsTama == true || uiState.activeGame?.isTamaGoTama == true) && !uiState.isStopped) {
+                            // Tamagotchi P's VDP / Tama-Go Gotchi Figure / Smart TamaSmaCard button
+                            if ((uiState.activeGame?.isPsTama == true ||
+                                    uiState.activeGame?.isTamaGoTama == true ||
+                                    uiState.activeGame?.isTouchScreenTama == true) && !uiState.isStopped
+                            ) {
                                 IconButton(
                                     onClick = { showVdpSheet = true },
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Extension,
-                                        contentDescription = if (uiState.activeGame?.isTamaGoTama == true) "Gotchi Figure" else "Virtual Deco Pierce (VDP)",
+                                        contentDescription = when {
+                                            uiState.activeGame?.isTamaGoTama == true -> "Gotchi Figure"
+                                            uiState.activeGame?.isTouchScreenTama == true -> "TamaSmaCard"
+                                            else -> "Virtual Deco Pierce (VDP)"
+                                        },
                                         tint = if (uiState.activeVdpName != null) colorScheme.primary else colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            // TamaCube Mods button (Ezgotchi, Tap to Pet, .tmod ROM patches)
+                            if ((uiState.ezgotchiSupported || uiState.tmodSupported || uiState.tapToPetSupported) && !uiState.isStopped) {
+                                val anyModActive = uiState.tapToPetEnabled || uiState.availableMods.any { it.isApplied }
+                                IconButton(
+                                    onClick = {
+                                        viewModel.refreshModsState()
+                                        showModsSheet = true
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoFixHigh,
+                                        contentDescription = "Mods (Ezgotchi / .tmod)",
+                                        tint = if (anyModActive) colorScheme.primary else colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1422,10 +1459,11 @@ fun PlayScreen(
         }
     }
 
-    // Tamagotchi P's Virtual Deco Pierce (VDP) / TamaTown Tama-Go Gotchi Figure Sheet
+    // Tamagotchi P's VDP / TamaTown Tama-Go Gotchi Figure / Smart TamaSmaCard Sheet
     if (showVdpSheet) {
         val vdpSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val isTamaGo = uiState.activeGame?.isTamaGoTama == true
+        val isSmart = uiState.activeGame?.isTouchScreenTama == true
         ModalBottomSheet(
             onDismissRequest = { showVdpSheet = false },
             sheetState = vdpSheetState
@@ -1437,7 +1475,45 @@ fun PlayScreen(
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (isTamaGo) {
+                if (isSmart) {
+                    Text("Tamagotchi Smart — TamaSmaCard", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        text = if (uiState.activeVdpName != null) {
+                            "Inserted Card: ${uiState.activeVdpName}\nOpen Connect -> TamaSmaCard on your Tamagotchi Smart to download content. Header writes stay in RAM so your card has unlimited uses!"
+                        } else {
+                            "No TamaSmaCard inserted. Select a TamaSmaCard .bin dump (128 KB–4 MB, e.g. 1996 Friends, NiziU, Sanrio, Marine Change, Kei-Tama, etc.) to insert into the SPI card slot."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                showVdpSheet = false
+                                pickSmaCardLauncher.launch(arrayOf("*/*"))
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (uiState.activeVdpName != null) "Swap TamaSmaCard" else "Insert TamaSmaCard (.bin)")
+                        }
+                        if (uiState.activeVdpName != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.ejectVdpForActiveGame()
+                                    showVdpSheet = false
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Eject Card")
+                            }
+                        }
+                    }
+                } else if (isTamaGo) {
                     Text("TamaTown Tama-Go Gotchi Figure", style = MaterialTheme.typography.titleLarge)
                     Text(
                         text = if (uiState.activeVdpName != null) {
@@ -1558,6 +1634,180 @@ fun PlayScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text("Eject / Clear")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // TamaCube Mods Sheet (Ezgotchi +9,999 GP, Tap to Pet, Bundled & Custom .tmod Patches)
+    if (showModsSheet) {
+        val modsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showModsSheet = false },
+            sheetState = modsSheetState
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Mods", style = MaterialTheme.typography.titleLarge)
+                    IconButton(onClick = { viewModel.refreshModsState() }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh mods")
+                    }
+                }
+
+                // 1. Ezgotchi (+9,999 Gotchi Points)
+                if (uiState.ezgotchiSupported) {
+                    val pts = uiState.ezgotchiPoints
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "Ezgotchi — Gotchi Points",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colorScheme.primary
+                            )
+                            Text(
+                                text = if (pts != null) {
+                                    "Current Balance: %,d / %,d GP".format(pts.current, pts.max)
+                                } else {
+                                    "Load into your Tamagotchi's room (past title/clock setup) to add Gotchi Points."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = { viewModel.giveEzgotchiPoints() },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Add +9,999 GP")
+                            }
+                        }
+                    }
+                }
+
+                // 2. Tap to Pet
+                if (uiState.tapToPetSupported) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Tap to Pet",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    "Enable interactive petting gestures on supported models (+C, Hexa, Tama-Go, Friends, Meets/ON).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = uiState.tapToPetEnabled,
+                                onCheckedChange = { viewModel.toggleTapToPet(it) }
+                            )
+                        }
+                    }
+                }
+
+                // 3. TamaCube `.tmod` ROM Patches (Bundled + User Imported)
+                if (uiState.tmodSupported) {
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "ROM Patches (.tmod)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colorScheme.primary
+                        )
+                        FilledTonalButton(
+                            onClick = { pickTmodLauncher.launch(arrayOf("*/*")) }
+                        ) {
+                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Import .tmod")
+                        }
+                    }
+                    if (uiState.availableMods.isEmpty()) {
+                        Text(
+                            "No .tmod files installed yet. Import any TamaCube .tmod patch above.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        for (mod in uiState.availableMods) {
+                            val compatible = mod.fit == com.brickemupy.android.cores.mods.TamaModsManager.ModFit.FITS || mod.isApplied
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (mod.isApplied) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${mod.name} ${if (mod.version.isNotBlank()) "v${mod.version}" else ""}".trim(),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (mod.about.isNotBlank()) {
+                                            Text(
+                                                text = mod.about,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            text = "${mod.author} • ${if (mod.isApplied) "Active" else mod.fit.label}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (compatible) colorScheme.primary else colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = mod.isApplied,
+                                        enabled = compatible,
+                                        onCheckedChange = { viewModel.toggleTmodPatch(mod.fileName) }
+                                    )
+                                }
                             }
                         }
                     }

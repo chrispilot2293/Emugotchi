@@ -197,6 +197,10 @@ class TamaColorSession {
         activeCore.get()?.receiveUartBytes(data)
     }
 
+    fun deliverRemoteSoundLinkTones(data: ByteArray) {
+        activeCore.get()?.receiveSoundLinkTones(data)
+    }
+
     fun setNfcTouch(on: Boolean) {
         synchronized(coreLock) {
             activeCore.get()?.setNfcTouch(on)

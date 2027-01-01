@@ -103,6 +103,8 @@ interface KotlinClassicCore {
  * (Irdroid-USB / USB IR Toy, MosChip MCS7780, USB-UIRT, FTDI/CP210x/CH340 SIR adapters).
  */
 interface ExternalIrBridge {
+    /** True ONLY while a physical USB IR / IrDA transceiver is actively opened and connected. */
+    fun isIrHardwareConnected(): Boolean = false
     /** Called when an emulated UART-IR core transmits raw bytes (iD, iD L, P's, M!x, ON/Meets/Some). */
     fun onEmulatedIrUartTx(bytes: ByteArray, baudRate: Int)
     /** Called when an emulated GPIO-IR core emits a 4-byte {gapUs, markUs} envelope (Plus Color, V3, Uratama). */
@@ -156,7 +158,7 @@ interface KotlinColorCore {
     val isCameraActive: Boolean get() = false
     fun updateCameraFrameYuyv(yuyv: ByteArray) {}
 
-    /** Tamagotchi P's Virtual Deco Pierce (VDP) ROM attachment (null to eject). */
+    /** Tamagotchi P's Virtual Deco Pierce (VDP) / Smart TamaSmaCard ROM attachment (null to eject). */
     fun attachVdp(vdpBytes: ByteArray?): Boolean = false
     fun hasVdpAttached(): Boolean = false
 
@@ -179,6 +181,7 @@ interface KotlinColorCore {
     fun receiveGpioIrBytes(data: ByteArray) {}
     fun receiveNfcPayload(data: ByteArray) {}
     fun receiveUartBytes(data: ByteArray) {}
+    fun receiveSoundLinkTones(data: ByteArray) {}
 
     /**
      * Optional sub-millisecond lockstep slice execution so two linked cores (e.g. 4U <-> 4U+ NFC,
@@ -194,4 +197,14 @@ interface KotlinColorCore {
     fun importStateBytes(stateBytes: ByteArray): Boolean
     fun flushSave(savPath: String?): Boolean
     fun destroy() {}
+}
+
+/**
+ * Callback interface plugged into [com.brickemupy.android.cores.capybara.CapybaraColorCore]
+ * so emulated Tamagotchi Paradise & Paradise My Lab can talk directly over USB-Serial UART
+ * to a real Tamagotchi Paradise / My Lab (matching `infinition/capybara`'s `uart_terminal.rs`).
+ */
+interface ExternalUartBridge {
+    fun isUartHardwareConnected(): Boolean = false
+    fun onEmulatedUartTx(bytes: ByteArray) {}
 }

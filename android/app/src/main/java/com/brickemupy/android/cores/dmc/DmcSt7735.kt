@@ -181,8 +181,8 @@ class DmcSt7735 {
     }
 
     /** Renders the visible 96x96 RGB565 area into ARGB8888 [outPixels]. */
-    fun renderToArgb(outPixels: IntArray) {
-        val screenOn = displayOn && !sleep
+    fun renderToArgb(outPixels: IntArray, keepAwake: Boolean = false) {
+        val screenOn = (displayOn && !sleep) || (keepAwake && pxWrites > 0)
         if (!screenOn) {
             outPixels.fill(0xFF000000.toInt(), 0, VISIBLE_W * VISIBLE_H)
             return

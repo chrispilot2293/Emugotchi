@@ -37,6 +37,8 @@ data class RemoteLinkUiState(
     val rttMs: Int = -1,
     val txPackets: Long = 0L,
     val rxPackets: Long = 0L,
+    val connectedPeerCount: Int = 0,
+    val connectedPeerNames: List<String> = emptyList(),
     val discoveredPeers: List<DiscoveredPeer> = emptyList(),
     val statusNote: String = ""
 ) {

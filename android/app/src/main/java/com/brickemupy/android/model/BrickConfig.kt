@@ -100,6 +100,9 @@ data class BrickGameEntry(
     val isTouchScreenTama: Boolean
         get() = core.equals("UNSP_SMART", ignoreCase = true)
 
+    val isMeetsOrOnTama: Boolean
+        get() = core.equals("GPBT03", ignoreCase = true)
+
     val isPixTama: Boolean
         get() = core.equals("SONIX_PIX", ignoreCase = true)
 

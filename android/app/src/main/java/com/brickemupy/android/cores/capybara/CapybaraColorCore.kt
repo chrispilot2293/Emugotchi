@@ -50,14 +50,17 @@ class CapybaraColorCore private constructor(
     private var dialPressed: Boolean = false
     private var prevBtnMask: Int = 0
 
-    // Peer-to-peer virtual UART linking
+    // Peer-to-peer virtual UART linking & real hardware USB-UART bridge
     @Volatile
     private var linkPeer: KotlinColorCore? = null
+    @Volatile
+    private var externalUartBridge: com.brickemupy.android.cores.ExternalUartBridge? = null
     private val uartRxLock = Any()
     private val pendingPeerRx = ArrayDeque<ByteArray>()
 
-    // Wall-clock baseline for syncClock delta catch-up
+    // Wall-clock + hardware-RTC baseline for syncClock offline-gap catch-up (prevents double-counting live ticks!)
     private var lastSyncEpochSec: Long = -1L
+    private var lastSyncSnsysSec: Long = -1L
 
     private fun finishInit(savPath: String?) {
         periph.fuses.deviceKey = loadReport.resolvedKey
@@ -109,6 +112,7 @@ class CapybaraColorCore private constructor(
         cpu.reset(bus, periph)
         periph.uart.reinitialiser()
         audio.reset(cpu.cycles)
+        lastSyncSnsysSec = periph.snsys.secondes.toLong() and 0xFFFF_FFFFL
         isRunning = loadReport.bootable
     }
 
@@ -154,7 +158,7 @@ class CapybaraColorCore private constructor(
         outPixels: IntArray
     ): ByteArray {
         applyInputs(btnMask)
-        val hasLink = linkPeer != null
+        val hasLink = linkPeer != null || externalUartBridge?.isUartHardwareConnected() == true
         if (hasLink) drainPendingPeerRx()
         if (stayAwake && (periph.pmu.deepSleepActive || periph.snsys.powerDownActive())) {
             periph.snsys.declencherReveil()
@@ -170,7 +174,7 @@ class CapybaraColorCore private constructor(
                 isMyLab -> MYLAB_CYCLES_PER_FRAME
                 else -> PARADISE_CYCLES_PER_FRAME
             }
-            // Keep 1 Hz hardware RTC accurate to real-world seconds even with Paradise/MyLab speed tuning
+            // Keep 1 Hz hardware RTC strictly accurate to real-world seconds regardless of CPU pacing
             periph.snsys.cyclesPerSecond = baseFrameCycles * 60L
             val targetCycles = baseFrameCycles * mult.toLong()
             val startCycles = cpu.cycles
@@ -246,12 +250,20 @@ class CapybaraColorCore private constructor(
         cal.clear()
         cal.set(year, (month - 1).coerceIn(0, 11), day.coerceIn(1, 31), hour24.coerceIn(0, 23), minute.coerceIn(0, 59), second.coerceIn(0, 59))
         val nowEpoch = cal.timeInMillis / 1000L
+        val curSnsys = periph.snsys.secondes.toLong() and 0xFFFF_FFFFL
         if (lastSyncEpochSec >= 0L) {
-            val delta = nowEpoch - lastSyncEpochSec
-            // Catch up positive wall-clock elapsed time (resume / save-state reload) or clamp small backward skew
-            if (delta in 1L..(5L * 365L * 86400L)) {
-                val secU = (periph.snsys.secondes.toLong() and 0xFFFF_FFFFL) + delta
-                periph.snsys.secondes = secU.coerceAtMost(0xFFFF_FFFFL).toInt()
+            val wallDelta = nowEpoch - lastSyncEpochSec
+            // Subtract seconds already ticked live by periph.snsys so we NEVER double-count live play time!
+            val alreadyTicked = if (lastSyncSnsysSec >= 0L && curSnsys >= lastSyncSnsysSec) {
+                curSnsys - lastSyncSnsysSec
+            } else {
+                0L
+            }
+            val offlineGap = wallDelta - alreadyTicked
+            // Only apply genuine offline / pause / save-reload gaps (>5s forward or >30s backward)
+            if (offlineGap in 6L..(5L * 365L * 86400L)) {
+                val secU = (curSnsys + offlineGap).coerceAtMost(0xFFFF_FFFFL)
+                periph.snsys.secondes = secU.toInt()
                 periph.snsys.reste = 0L
                 val alarm = periph.snsys.readReg(SnSysRegisters.ALARME)
                 val status = periph.snsys.readReg(SnSysRegisters.STATUT_ALARME)
@@ -259,13 +271,13 @@ class CapybaraColorCore private constructor(
                 if (armed && alarm != 0 && secU > (alarm.toLong() and 0xFFFF_FFFFL)) {
                     periph.snsys.declencherReveil()
                 }
-            } else if (delta < 0L && delta >= -86400L) {
-                val secU = ((periph.snsys.secondes.toLong() and 0xFFFF_FFFFL) + delta).coerceAtLeast(0L)
+            } else if (offlineGap < -30L && offlineGap >= -86400L) {
+                val secU = (curSnsys + offlineGap).coerceAtLeast(0L)
                 periph.snsys.secondes = secU.toInt()
                 periph.snsys.reste = 0L
             }
         }
-        // Align Paradise's 12-byte u16[6] SRAM calendar struct (year, month, day, hour, minute, second)
+        // Align Paradise's 12-byte u16[6] SRAM calendar struct on initial sync / resume
         val patchedSram = syncParadiseSramCalendar(year, month, day, hour24, minute, second)
         if (lastSyncEpochSec < 0L && patchedSram == 0 && periph.snsys.secondes == 0) {
             // Cold boot before SRAM calendar is populated: seed hardware seconds to time-of-day
@@ -274,6 +286,7 @@ class CapybaraColorCore private constructor(
             periph.snsys.reste = 0L
         }
         lastSyncEpochSec = nowEpoch
+        lastSyncSnsysSec = periph.snsys.secondes.toLong() and 0xFFFF_FFFFL
     }
 
     override fun needsCalendarResync(
@@ -284,33 +297,9 @@ class CapybaraColorCore private constructor(
         minute: Int,
         second: Int
     ): Boolean {
-        if (isPix) return false
-        val ram = bus.sram.data
-        if (ram.size < 12 || cpu.cycles < 1_000_000L) return false
-        val hostTod = hour24.coerceIn(0, 23) * 3600 + minute.coerceIn(0, 59) * 60 + second.coerceIn(0, 59)
-        var i = 0
-        val lim = ram.size - 12
-        while (i <= lim) {
-            val ry = readU16Le(ram, i)
-            if (ry in 2020..2099) {
-                val rmo = readU16Le(ram, i + 2)
-                val rdy = readU16Le(ram, i + 4)
-                val rhr = readU16Le(ram, i + 6)
-                val rmn = readU16Le(ram, i + 8)
-                val rsc = readU16Le(ram, i + 10)
-                if (rmo in 1..12 && rdy in 1..31 && rhr in 0..23 && rmn in 0..59 && rsc in 0..59) {
-                    if (ry != year || rmo != month.coerceIn(1, 12) || rdy != day.coerceIn(1, 31)) {
-                        return true
-                    }
-                    val gameTod = rhr * 3600 + rmn * 60 + rsc
-                    if (abs(hostTod - gameTod) > 90) {
-                        return true
-                    }
-                }
-            }
-            i += 2
-        }
-        return false
+        // Once synced on boot/resume/load, let hardware snsys.secondes tick naturally at 1 Hz.
+        // Never scan SRAM for static hatch/birthday dates every 10s (that previously triggered rapid clock jumps!).
+        return !isPix && lastSyncEpochSec < 0L && cpu.cycles >= 1_000_000L
     }
 
     private fun readU16Le(ram: ByteArray, offset: Int): Int =
@@ -406,6 +395,13 @@ class CapybaraColorCore private constructor(
         }
     }
 
+    fun setExternalUartBridge(bridge: com.brickemupy.android.cores.ExternalUartBridge?) {
+        externalUartBridge = bridge
+        if (bridge != null && bridge.isUartHardwareConnected()) {
+            periph.uart.viderLaLigne()
+        }
+    }
+
     override fun receiveUartBytes(data: ByteArray) {
         if (data.isEmpty()) return
         synchronized(uartRxLock) {
@@ -452,6 +448,7 @@ class CapybaraColorCore private constructor(
             cpu.readState(inp, includeExtendedNvic = (version >= 2))
             bus.readState(inp)
             periph.readState(inp)
+            lastSyncSnsysSec = periph.snsys.secondes.toLong() and 0xFFFF_FFFFL
             if (inp.available() >= 1) {
                 val savedPix = inp.readBoolean()
                 if (savedPix && isPix) {
@@ -852,11 +849,14 @@ class CapybaraColorCore private constructor(
     }
 
     private fun forwardPeerUart() {
-        val peer = linkPeer ?: return
+        val peer = linkPeer
+        val hw = externalUartBridge?.takeIf { it.isUartHardwareConnected() }
+        if (peer == null && hw == null) return
         if (periph.uart.hasTxOut()) {
             val bytes = periph.uart.drainHost()
             if (bytes.isNotEmpty()) {
-                peer.receiveUartBytes(bytes)
+                peer?.receiveUartBytes(bytes)
+                hw?.onEmulatedUartTx(bytes)
             }
         }
     }
@@ -996,6 +996,7 @@ class CapybaraColorCore private constructor(
             }
         }
         bus.flash.revision++
+        lastSyncSnsysSec = periph.snsys.secondes.toLong() and 0xFFFF_FFFFL
         return true
     }
 
@@ -1014,17 +1015,17 @@ class CapybaraColorCore private constructor(
         private const val DRAPEAU_PILE_FAIBLE: Int = 1 shl 3
 
         private const val CYCLES_PER_FRAME: Long = 1_600_000L // 96 MHz / 60 Hz baseline (Watch / reference)
-        const val PARADISE_CYCLES_PER_FRAME: Long = 1_680_000L // +5% real-device pacing boost for Base Paradise (unchanged)
-        const val MYLAB_CYCLES_PER_FRAME: Long = 2_560_000L // High-throughput real-device pacing for Paradise My Lab
-        private const val CYCLES_PER_CHUNK: Long = 168_000L // 10 audio slices per 60 Hz frame
-        private const val MYLAB_CYCLES_PER_CHUNK: Long = 640_000L // 4 high-throughput slices per My Lab frame
+        const val PARADISE_CYCLES_PER_FRAME: Long = 1_720_000L // Crisp 1.00x real-device pacing & pitch for Base Paradise
+        const val MYLAB_CYCLES_PER_FRAME: Long = 1_840_000L // Tuned down from 2.56M (slightly fast) to authentic 1.00x My Lab pacing
+        private const val CYCLES_PER_CHUNK: Long = 172_000L // 10 clean audio slices per 60 Hz frame
+        private const val MYLAB_CYCLES_PER_CHUNK: Long = 460_000L // 4 clean audio slices per My Lab frame
         private const val WATCH_CYCLES_PER_CHUNK: Long = 800_000L // 2 slices/frame on Snapdragon Wear OS
-        private const val INSTRUCTIONS_PER_CHUNK: Int = 16_000
-        private const val MYLAB_INSTRUCTIONS_PER_CHUNK: Int = 160_000
+        private const val INSTRUCTIONS_PER_CHUNK: Int = 48_000 // Prevents premature chunk exits that caused slight Base Paradise slowdown
+        private const val MYLAB_INSTRUCTIONS_PER_CHUNK: Int = 128_000
         private const val WATCH_INSTRUCTIONS_PER_CHUNK: Int = 60_000
         private const val MAX_CHUNKS_PER_FRAME: Int = 128
-        private const val FRAME_BUDGET_NS: Long = 25_000_000L // 25 ms headroom for full +5% Paradise target
-        private const val MYLAB_FRAME_BUDGET_NS: Long = 34_000_000L // Smoother frame cadence paired with 2x/3x MyLab cycle scaling
+        private const val FRAME_BUDGET_NS: Long = 28_000_000L // Clean headroom so Base Paradise hits 100% target every frame
+        private const val MYLAB_FRAME_BUDGET_NS: Long = 30_000_000L
         private const val WATCH_FRAME_BUDGET_NS: Long = 28_000_000L // Clean watch frame pacing on Cortex-A53
         private const val PLAFOND_ATTENTE: Int = 65_536
         private const val WFI_OPCODE: Int = 0xBF30

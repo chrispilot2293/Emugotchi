@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,15 +26,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Nfc
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,6 +48,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -60,19 +66,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.brickemupy.android.model.BrickGameEntry
 import com.brickemupy.android.multiplayer.BluetoothLinkTransport
+import com.brickemupy.android.multiplayer.EmbeddedRelayServer
 import com.brickemupy.android.multiplayer.MultiplayerTransportKind
 import com.brickemupy.android.multiplayer.RemoteLinkPhase
 import com.brickemupy.android.multiplayer.RemoteLinkUiState
+import com.brickemupy.android.uart.UsbSerialUartManager
 import com.brickemupy.android.ui.EmulatorUiState
 import com.brickemupy.android.ui.EmulatorViewModel
 
 /**
  * Unified Play-tab Link Sheet combining:
- *  0. Dual-Screen (This Phone) — existing concurrent local linking
- *  1. Nearby Phone (Wi-Fi LAN / Bluetooth RFCOMM — Experimental Trial)
- *  2. Online Room (Room Code WebSocket Relay — Experimental Trial)
+ *  0. Dual-Screen (This Phone) — concurrent local linking
+ *  1. Nearby Phone / Hardware (Wi-Fi LAN, Bluetooth RFCOMM, P's 3-Way, MyMeets/Mixing Meets BLE, Paradise USB-UART)
+ *  2. Online Room (Local On-Device Server + Invite Codes & Custom WebSocket Relay)
  */
 @Composable
 fun UnifiedLinkBottomSheet(
@@ -85,12 +92,17 @@ fun UnifiedLinkBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val active = uiState.activeGame
     val remote = uiState.remoteLinkState
+    val embeddedSrv = uiState.embeddedRelayState
+    val meetsBle = uiState.meetsBleState
+    val usbUart = uiState.usbUartState
 
     var selectedTab by rememberSaveable {
         mutableIntStateOf(
-            when (remote.transportKind) {
-                MultiplayerTransportKind.WIFI_LAN, MultiplayerTransportKind.BLUETOOTH -> 1
-                MultiplayerTransportKind.ONLINE_RELAY -> 2
+            when {
+                remote.transportKind == MultiplayerTransportKind.ONLINE_RELAY || embeddedSrv.isRunning -> 2
+                remote.transportKind == MultiplayerTransportKind.WIFI_LAN ||
+                    remote.transportKind == MultiplayerTransportKind.BLUETOOTH ||
+                    meetsBle.enabled || usbUart.isConnected -> 1
                 else -> 0
             }
         )
@@ -108,6 +120,12 @@ fun UnifiedLinkBottomSheet(
         mutableStateOf(uiState.prefs.onlineRelayUrl)
     }
     var roomCodeInput by rememberSaveable { mutableStateOf(remote.roomCode) }
+    var inviteCodeInput by rememberSaveable { mutableStateOf("") }
+    var publicHostInput by rememberSaveable(embeddedSrv.publicHostOverride) {
+        mutableStateOf(embeddedSrv.publicHostOverride)
+    }
+    var localServerPortInput by rememberSaveable { mutableStateOf(EmbeddedRelayServer.DEFAULT_PORT.toString()) }
+    var showMeetsSteps by rememberSaveable { mutableStateOf(false) }
     var btPermissionHint by remember { mutableStateOf<String?>(null) }
 
     val btPermLauncher = rememberLauncherForActivityResult(
@@ -118,30 +136,56 @@ fun UnifiedLinkBottomSheet(
             btPermissionHint = null
             viewModel.refreshBluetoothMultiplayerPeers()
         } else {
-            btPermissionHint = "Nearby Devices permission is needed for Bluetooth linking."
+            btPermissionHint = "Nearby Devices permission is needed for Bluetooth / BLE linking."
         }
     }
 
-    fun requestBluetoothPermissionsIfNeeded(onGranted: () -> Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            (!BluetoothLinkTransport.hasBluetoothConnectPermission(context) ||
-                !BluetoothLinkTransport.hasBluetoothScanPermission(context))
-        ) {
-            btPermLauncher.launch(
-                arrayOf(
-                    Manifest.permission.BLUETOOTH_CONNECT,
-                    Manifest.permission.BLUETOOTH_SCAN
-                )
-            )
-        } else {
-            onGranted()
+    fun requestBluetoothPermissionsIfNeeded(needAdvertise: Boolean = false, onGranted: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val needed = mutableListOf<String>()
+            if (!BluetoothLinkTransport.hasBluetoothConnectPermission(context)) {
+                needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+            if (!BluetoothLinkTransport.hasBluetoothScanPermission(context)) {
+                needed.add(Manifest.permission.BLUETOOTH_SCAN)
+            }
+            if (needAdvertise &&
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.BLUETOOTH_ADVERTISE
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                needed.add(Manifest.permission.BLUETOOTH_ADVERTISE)
+            }
+            if (needed.isNotEmpty()) {
+                btPermLauncher.launch(needed.toTypedArray())
+                return
+            }
         }
+        onGranted()
+    }
+
+    fun copyToClipboard(label: String, text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+
+    fun shareText(subject: String, text: String) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        runCatching { context.startActivity(Intent.createChooser(intent, subject)) }
     }
 
     // Start Wi-Fi mDNS discovery & paired BT refresh while the Nearby tab is open
     DisposableEffect(selectedTab) {
         if (selectedTab == 1) {
             viewModel.startMultiplayerDiscovery()
+            if (active?.isParadiseTama == true) {
+                viewModel.scanUsbUartDevices()
+            }
         }
         onDispose {
             viewModel.stopMultiplayerDiscovery()
@@ -190,10 +234,7 @@ fun UnifiedLinkBottomSheet(
                 RemoteLinkStatusCard(
                     remote = remote,
                     showBumpButton = remote.isConnected && isNfcBumpModel,
-                    onCopyHint = { hint ->
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("Emugotchi Link", hint))
-                    },
+                    onCopyHint = { hint -> copyToClipboard("Emugotchi Link", hint) },
                     onTriggerBump = { viewModel.triggerRemoteMultiplayerBump() },
                     onDisconnect = { viewModel.disconnectRemoteMultiplayer() }
                 )
@@ -209,7 +250,7 @@ fun UnifiedLinkBottomSheet(
                         text = if (uiState.linkedPeerGame != null) {
                             "Linked with ${uiState.linkedPeerGame.displayName} — both devices are running live on this phone."
                         } else {
-                            "Run a second emulated handheld concurrently on this phone via virtual IR, NFC, UART, or 2-Pin link."
+                            "Run a second emulated handheld concurrently on this phone via virtual IR, NFC, UART, Sound Link, or 2-Pin link."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colorScheme.onSurfaceVariant
@@ -278,19 +319,186 @@ fun UnifiedLinkBottomSheet(
                 }
 
                 // ---------------------------------------------------------
-                // TAB 1: Nearby Phone (Wi-Fi LAN + Bluetooth RFCOMM Trial)
+                // TAB 1: Nearby Phone (Wi-Fi LAN, Bluetooth RFCOMM, P's 3-Way)
+                //        + MyMeets / Mixing Meets BLE + Paradise USB-UART
                 // ---------------------------------------------------------
                 1 -> {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(340.dp)
+                            .height(380.dp)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         ExperimentalTrialBadge(
-                            text = "Experimental Trial — Test connecting two phones over Wi-Fi LAN / Hotspot or Bluetooth."
+                            text = if (active?.isPsTama == true) {
+                                "Tamagotchi P's 3-Way Ready — Host on one phone and up to 2 friends can join over Wi-Fi, Bluetooth, or Online Room for 3-way play!"
+                            } else {
+                                "Experimental Trial — Connect nearby phones over Wi-Fi LAN / Hotspot or Bluetooth."
+                            }
                         )
+
+                        // --- MyMeets (PC) / Mixing Meets (Android) BLE Peripheral Section ---
+                        if (active?.isMeetsOrOnTama == true) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (meetsBle.centralConnected) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "MyMeets / Mixing Meets (BLE)",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colorScheme.primary
+                                            )
+                                            Text(
+                                                text = meetsBle.statusNote,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Switch(
+                                            checked = meetsBle.enabled,
+                                            onCheckedChange = { wantOn ->
+                                                if (wantOn) {
+                                                    requestBluetoothPermissionsIfNeeded(needAdvertise = true) {
+                                                        viewModel.toggleMeetsBleServer(true)
+                                                    }
+                                                } else {
+                                                    viewModel.toggleMeetsBleServer(false)
+                                                }
+                                            }
+                                        )
+                                    }
+                                    if (meetsBle.enabled) {
+                                        Text(
+                                            text = "Advertised: ${meetsBle.advertisedName} (0xFFF0) • TX: ${meetsBle.txCount} • RX: ${meetsBle.rxCount}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showMeetsSteps = !showMeetsSteps },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(if (showMeetsSteps) "Hide Step-by-Step Instructions" else "Step-by-Step: Connect to MyMeets / Mixing Meets")
+                                    }
+                                    if (showMeetsSteps) {
+                                        Text(
+                                            text = """
+1. Enable Bluetooth on this phone and turn ON the "MyMeets / Mixing Meets (BLE)" switch above (grant Nearby Devices / Bluetooth Advertise permission when prompted).
+2. On your emulated Tamagotchi ON / Meets, open the Connect (heart) icon -> App -> Visit or Download. Your phone will begin advertising as "TMGC_meets" (BLE service 0xFFF0).
+3. For MyMeets (Windows PC):
+   • Turn on Bluetooth on your Windows PC (do NOT pair in Windows Settings).
+   • Open MyMeets, select the item/food/wallpaper/character you want to send, and click "Send" / "Get".
+   • On your emulated Tamagotchi, press B when prompted to start receiving.
+4. For Mixing Meets (Android App):
+   • Install Mixing Meets on a second Android device (recommended — Android cannot reliably scan its own BLE peripheral on the same phone).
+   • Open Mixing Meets -> Connect -> follow the prompts while your emulated ON/Meets is on the App -> Visit / Download screen.
+5. Keep Emugotchi in the foreground during the transfer (downloads take ~45–90 seconds). When finished, toggle the switch off to restore your phone's Bluetooth name.
+                                            """.trimIndent(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+
+                        // --- Real Hardware USB-UART Bridge for Paradise & My Lab ---
+                        if (active?.isParadiseTama == true) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (usbUart.isConnected) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Usb, contentDescription = null, tint = colorScheme.primary)
+                                        Text(
+                                            "Real Paradise Hardware Link (USB-UART)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colorScheme.primary
+                                        )
+                                    }
+                                    Text(
+                                        text = usbUart.statusNote,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colorScheme.onSurfaceVariant
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Baud:", style = MaterialTheme.typography.labelMedium)
+                                        FilterChip(
+                                            selected = usbUart.baudRate == UsbSerialUartManager.DEFAULT_BAUD,
+                                            onClick = { viewModel.setUsbUartBaud(UsbSerialUartManager.DEFAULT_BAUD) },
+                                            label = { Text("460800 (Default)") }
+                                        )
+                                        FilterChip(
+                                            selected = usbUart.baudRate == UsbSerialUartManager.ALT_BAUD,
+                                            onClick = { viewModel.setUsbUartBaud(UsbSerialUartManager.ALT_BAUD) },
+                                            label = { Text("115200") }
+                                        )
+                                    }
+                                    if (usbUart.isConnected) {
+                                        Text(
+                                            text = "UART TX: ${usbUart.txBytes} B • RX: ${usbUart.rxBytes} B",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (usbUart.isConnected) {
+                                            Button(
+                                                onClick = { viewModel.disconnectUsbUart() },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = colorScheme.error,
+                                                    contentColor = colorScheme.onError
+                                                ),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text("Disconnect UART")
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = { viewModel.connectUsbUart() },
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text("Connect USB-UART")
+                                            }
+                                            FilledTonalButton(onClick = { viewModel.scanUsbUartDevices() }) {
+                                                Icon(Icons.Rounded.Refresh, contentDescription = "Scan", modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider()
+                        }
 
                         // Wi-Fi LAN Section
                         Text("Wi-Fi LAN / Hotspot", style = MaterialTheme.typography.titleSmall, color = colorScheme.primary)
@@ -446,20 +654,164 @@ fun UnifiedLinkBottomSheet(
                 }
 
                 // ---------------------------------------------------------
-                // TAB 2: Online Room Code Relay (Experimental Trial)
+                // TAB 2: Online Room (On-Device Local Server + Invite Codes & Relay)
                 // ---------------------------------------------------------
                 2 -> {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(340.dp)
+                            .height(380.dp)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         ExperimentalTrialBadge(
-                            text = "Experimental Online Trial — E2E room-encrypted WebSocket relay. Both players enter the same Relay URL and 6-character Room Code."
+                            text = "Experimental Online Trial — Host a relay server right on this phone and share a 1-tap EMUG1 Invite Code, or use any external WebSocket relay."
                         )
 
+                        // --- Experimental On-Device Local Server + Invite Code ---
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (embeddedSrv.isRunning) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.Dns, contentDescription = null, tint = colorScheme.primary)
+                                        Text(
+                                            "Host Server on This Phone",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colorScheme.primary
+                                        )
+                                    }
+                                    Switch(
+                                        checked = embeddedSrv.isRunning,
+                                        onCheckedChange = { on ->
+                                            if (on) {
+                                                val portNum = localServerPortInput.toIntOrNull() ?: EmbeddedRelayServer.DEFAULT_PORT
+                                                viewModel.startEmbeddedRelayServer(portNum, publicHostInput)
+                                            } else {
+                                                viewModel.stopEmbeddedRelayServer()
+                                            }
+                                        }
+                                    )
+                                }
+                                Text(
+                                    text = embeddedSrv.statusNote,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colorScheme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = localServerPortInput,
+                                        onValueChange = { localServerPortInput = it.filter(Char::isDigit).take(5) },
+                                        label = { Text("Port") },
+                                        singleLine = true,
+                                        enabled = !embeddedSrv.isRunning,
+                                        modifier = Modifier.width(96.dp)
+                                    )
+                                    OutlinedTextField(
+                                        value = publicHostInput,
+                                        onValueChange = {
+                                            publicHostInput = it
+                                            if (embeddedSrv.isRunning) viewModel.updateEmbeddedRelayHost(it)
+                                        },
+                                        label = { Text("Public Host / DDNS (Optional)") },
+                                        placeholder = { Text("auto LAN IP or myhost.ddns.net") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (embeddedSrv.isRunning && embeddedSrv.inviteCode.isNotBlank()) {
+                                    Text(
+                                        text = "Room ${embeddedSrv.activeRoomCode} • Clients: ${embeddedSrv.connectedClients} (up to 4 for P's 3-way)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colorScheme.surface.copy(alpha = 0.7f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = embeddedSrv.inviteCode,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontFamily = FontFamily.Monospace,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        FilledTonalButton(
+                                            onClick = { copyToClipboard("Emugotchi Invite Code", embeddedSrv.inviteCode) },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Copy Invite")
+                                        }
+                                        Button(
+                                            onClick = {
+                                                shareText(
+                                                    "Emugotchi Link Invite",
+                                                    "Join my Emugotchi link room!\nOpen Device Link -> Online -> Paste Invite Code:\n${embeddedSrv.inviteCode}"
+                                                )
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Share Invite")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // --- Join with 1-Paste Invite Code ---
+                        Text("Join Friend via Invite Code", style = MaterialTheme.typography.titleSmall, color = colorScheme.primary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = inviteCodeInput,
+                                onValueChange = { inviteCodeInput = it.trim() },
+                                label = { Text("Paste Invite Code") },
+                                placeholder = { Text("EMUG1-...") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = { viewModel.joinWithInviteCode(inviteCodeInput) },
+                                enabled = inviteCodeInput.startsWith("EMUG1-", ignoreCase = true)
+                            ) {
+                                Text("Join")
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        // --- External WebSocket Relay Server (Cloudflare Worker / Custom) ---
+                        Text("External Relay Server", style = MaterialTheme.typography.titleSmall, color = colorScheme.primary)
                         OutlinedTextField(
                             value = relayUrlInput,
                             onValueChange = { relayUrlInput = it },
@@ -513,12 +865,6 @@ fun UnifiedLinkBottomSheet(
                                 Text("Join Room")
                             }
                         }
-
-                        Text(
-                            text = "Tip: Deploy the included tools/multiplayer-relay/cloudflare-worker.js (free Cloudflare Workers tier) or run node tools/multiplayer-relay/node-relay.mjs to test online rooms.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
@@ -582,7 +928,8 @@ private fun RemoteLinkStatusCard(
                     val headline = when {
                         remote.isConnected -> {
                             val pingStr = if (remote.rttMs >= 0) " • ${remote.rttMs} ms" else ""
-                            "${remote.transportKind.label}$pingStr"
+                            val multiStr = if (remote.connectedPeerCount >= 2) " • ${remote.connectedPeerCount} peers" else ""
+                            "${remote.transportKind.label}$multiStr$pingStr"
                         }
                         remote.phase == RemoteLinkPhase.HOSTING -> "Hosting (${remote.transportKind.label})"
                         remote.phase == RemoteLinkPhase.CONNECTING -> "Connecting (${remote.transportKind.label})"

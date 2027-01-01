@@ -1110,6 +1110,47 @@ class BrickSvgScene(
 
             val segments = mutableListOf<LcdSegment>()
             val buttonRects = mutableMapOf<String, RectF>()
+            val candidateShapes = ArrayList<Pair<String, RectF>>(64)
+            val screenCandidateRects = ArrayList<RectF>(8)
+
+            // Build flexible case-insensitive alias table mapping common SVG button IDs/labels
+            // (e.g. btnA/btnB/btnC on Digimon Color SVGs or user-imported shells) onto the device's
+            // declared button IDs (e.g. btnTop/btnCenter/btnBottom or btnLeft/btnMiddle/btnRight).
+            val lowerButtonIds = buttonIds.associateBy { it.lowercase() }
+            fun resolveDeclaredButtonId(rawId: String, labelAttr: String?): String? {
+                if (rawId in buttonIds) return rawId
+                lowerButtonIds[rawId.lowercase()]?.let { return it }
+                val norm = (rawId.ifBlank { labelAttr.orEmpty() })
+                    .trim()
+                    .lowercase()
+                    .replace(Regex("[^a-z0-9]"), "")
+                if (norm.isEmpty()) return null
+                // Exact normalized match
+                buttonIds.firstOrNull { it.lowercase().replace(Regex("[^a-z0-9]"), "") == norm }?.let { return it }
+                // Ignore decorative reset/screw/led/frame nodes unless explicitly declared
+                if (norm.contains("reset") || norm.contains("screw") || norm.contains("grad") ||
+                    norm.contains("shadow") || norm.contains("clip") || norm.contains("bg") ||
+                    norm.contains("body") || norm.contains("frame") || norm.contains("bezel") ||
+                    norm.contains("bay") || norm.contains("buttons")
+                ) {
+                    return null
+                }
+                fun firstDeclared(vararg names: String): String? =
+                    names.firstNotNullOfOrNull { lowerButtonIds[it.lowercase()] }
+                return when {
+                    norm in setOf("btna", "buttona", "keya", "a", "btn1", "button1", "btnleft", "buttonleft", "btntop", "buttontop", "select", "btnhome", "home") ->
+                        firstDeclared("btnA", "btnTop", "btnLeft", "btnHome", "btn1", "A")
+                    norm in setOf("btnb", "buttonb", "keyb", "b", "btn2", "button2", "btncenter", "buttoncenter", "btnmiddle", "buttonmiddle", "confirm", "ok") ->
+                        firstDeclared("btnB", "btnCenter", "btnMiddle", "btn2", "B")
+                    norm in setOf("btnc", "buttonc", "keyc", "c", "btn3", "button3", "btnright", "buttonright", "btnbottom", "buttonbottom", "cancel", "back") ->
+                        firstDeclared("btnC", "btnBottom", "btnRight", "btn3", "C")
+                    norm in setOf("btnd", "buttond", "keyd", "d", "btn4", "button4", "topcap", "btnshutter", "shutter", "camera") ->
+                        firstDeclared("topCap", "btnShutter", "btnD", "btn4", "btnNfc")
+                    norm in setOf("btnnfc", "nfc", "shake", "btnshake", "pendulum") ->
+                        firstDeclared("btnNfc", "btnShake")
+                    else -> null
+                }
+            }
 
             // Track active capture scopes
             var activeSegmentDepth = -1
@@ -1155,6 +1196,7 @@ class BrickSvgScene(
                             attrs[parser.getAttributeName(i)] = parser.getAttributeValue(i)
                         }
                         val id = attrs["id"] ?: ""
+                        val labelAttr = attrs["inkscape:label"] ?: attrs["data-name"]
 
                         if (depth == 1 && tagName == "svg") {
                             val vb = attrs["viewBox"]?.trim()?.split(Regex("[\\s,]+"))
@@ -1168,7 +1210,8 @@ class BrickSvgScene(
                             svgOpenTagAttrs = buildAttrString(attrs)
                         }
 
-                        if (id == "reflector") {
+                        val lowerId = id.lowercase()
+                        if (lowerId == "reflector" || (!hasReflector && lowerId in setOf("screen", "lcd", "lcdscreen", "lcd_screen", "display", "screenarea", "screen_area"))) {
                             hasReflector = true
                             if (activeReflectorDepth == -1) activeReflectorDepth = depth
                             attrs["fill"]?.let { fillHex ->
@@ -1222,22 +1265,30 @@ class BrickSvgScene(
                             if (skipBodyDepth == -1) skipBodyDepth = depth
                         }
 
-                        // Detect button element start
-                        if (id in buttonIds && activeButtonDepth == -1) {
-                            activeButtonDepth = depth
-                            activeButtonId = id
+                        // Detect button element start (exact ID or smart alias/label match)
+                        if (activeButtonDepth == -1 && defsDepth == -1 && activeSegmentDepth == -1) {
+                            val resolvedBtn = resolveDeclaredButtonId(id, labelAttr)
+                            if (resolvedBtn != null) {
+                                activeButtonDepth = depth
+                                activeButtonId = resolvedBtn
+                            }
                         }
 
                         // Detect Paradise rotary zoomDial group/element start
-                        if (id.equals("zoomDial", ignoreCase = true) && activeZoomDialDepth == -1) {
+                        if ((lowerId == "zoomdial" || lowerId == "zoom_dial" || lowerId == "dial") && activeZoomDialDepth == -1) {
                             activeZoomDialDepth = depth
                         }
 
-                        // Extract geometric primitives if inside a segment, button, reflector, or zoomDial
+                        // Extract geometric primitives if inside a segment, button, reflector, zoomDial,
+                        // OR if it's a compact circle/ellipse/rect outside <defs> for Smart Auto-Button fallback
+                        val isAutoScanCandidate = defsDepth == -1 && activeSegmentDepth == -1 &&
+                            activeReflectorDepth == -1 && overlayDepth == -1 &&
+                            (tagName == "circle" || tagName == "ellipse" || tagName == "rect")
                         val needsGeometry = (activeSegmentDepth != -1) ||
                             (activeButtonDepth != -1) ||
                             (activeReflectorDepth != -1) ||
-                            (activeZoomDialDepth != -1)
+                            (activeZoomDialDepth != -1) ||
+                            isAutoScanCandidate
                         if (needsGeometry && (tagName in SHAPE_TAGS || tagName == "use")) {
                             val resolvedPath: Path?
                             val effectiveAttrs: Map<String, String>
@@ -1273,6 +1324,26 @@ class BrickSvgScene(
                             }
 
                             if (resolvedPath != null) {
+                                if (isAutoScanCandidate && candidateShapes.size < 256) {
+                                    val cr = RectF()
+                                    resolvedPath.computeBounds(cr, true)
+                                    val cw = cr.width()
+                                    val ch = cr.height()
+                                    val minDim = min(viewBoxW, viewBoxH).coerceAtLeast(1f)
+                                    if (cw > minDim * 0.035f && ch > minDim * 0.035f &&
+                                        cw < minDim * 0.28f && ch < minDim * 0.28f &&
+                                        (cw / ch) in 0.45f..2.2f
+                                    ) {
+                                        candidateShapes.add(tagName to cr)
+                                    } else if (tagName == "rect" &&
+                                        cw >= viewBoxW * 0.20f && cw <= viewBoxW * 0.78f &&
+                                        ch >= viewBoxH * 0.18f && ch <= viewBoxH * 0.65f &&
+                                        (cw / ch) in 0.55f..1.8f &&
+                                        screenCandidateRects.size < 16
+                                    ) {
+                                        screenCandidateRects.add(cr)
+                                    }
+                                }
                                 if (activeReflectorDepth != -1) {
                                     val r = RectF()
                                     resolvedPath.computeBounds(r, true)
@@ -1468,10 +1539,6 @@ class BrickSvgScene(
                 "<svg$svgOpenTagAttrs>$defsXml$sb</svg>"
             }
 
-            val btnBoundsList = buttonRects.entries.map { (id, rect) ->
-                FaceplateButtonBounds(id, rect)
-            }
-
             // Separate Yasashii-style external port lamp overlays (VRAM bytes >= 160 whose bounds sit directly
             // on top of interactive shell buttons, e.g. 160_0..166_0) from monochrome LCD segments so they
             // never paint solid black circles over buttons or distort lcdDisplayBounds / ghost bitmaps.
@@ -1498,8 +1565,17 @@ class BrickSvgScene(
                 }
             }
 
-            // Determine clean LCD display bounding box for Full-Screen LCD Mode
+            // Determine clean LCD display bounding box (with smart centered-rect fallback for custom SVGs without #reflector)
             val effectiveSegBounds = if (!filteredSegmentsBounds.isEmpty) filteredSegmentsBounds else allSegmentsBounds
+            val autoScreenRect = if (reflectorBounds.isEmpty && effectiveSegBounds.isEmpty && screenCandidateRects.isNotEmpty()) {
+                screenCandidateRects.minByOrNull { r ->
+                    val dx = r.centerX() - viewBoxW * 0.45f
+                    val dy = r.centerY() - viewBoxH * 0.45f
+                    dx * dx + dy * dy
+                }
+            } else {
+                null
+            }
             val lcdBounds = when {
                 !reflectorBounds.isEmpty -> {
                     val merged = RectF(reflectorBounds)
@@ -1518,7 +1594,24 @@ class BrickSvgScene(
                         (effectiveSegBounds.bottom + padY).coerceAtMost(viewBoxH)
                     )
                 }
-                else -> RectF(0f, 0f, viewBoxW, viewBoxH)
+                autoScreenRect != null -> RectF(autoScreenRect)
+                else -> RectF(viewBoxW * 0.22f, viewBoxH * 0.26f, viewBoxW * 0.78f, viewBoxH * 0.64f)
+            }
+
+            // Smart SVG Auto-Button Scanner: if an imported/custom SVG is missing primary A/B/C buttons,
+            // cluster concentric/adjacent vector button circles/rects outside the LCD and auto-map them
+            // (supporting both portrait bottom-row Tamagotchi shells AND landscape right-column Digimon shells).
+            autoMapMissingButtons(
+                buttonIds = buttonIds,
+                buttonRects = buttonRects,
+                candidateShapes = candidateShapes,
+                lcdBounds = lcdBounds,
+                viewBoxW = viewBoxW,
+                viewBoxH = viewBoxH
+            )
+
+            val btnBoundsList = buttonRects.entries.map { (id, rect) ->
+                FaceplateButtonBounds(id, rect)
             }
 
             val circularLayout = detectCircularLcdLayout(lcdSegments)
@@ -1539,6 +1632,173 @@ class BrickSvgScene(
                 circularLayout = circularLayout,
                 zoomDialBounds = zoomDialBounds.takeIf { !it.isEmpty }
             )
+        }
+
+        /**
+         * Smart SVG Scanner for user-imported SVGs lacking standard `btnA`/`btnB`/`btnC` IDs:
+         * clusters distinct circular/rounded button shapes outside [lcdBounds] into either a
+         * vertical column (Digimon / landscape shells) or horizontal row (Tamagotchi / portrait
+         * shells), and synthesizes clean fallback hitboxes if the SVG contains only raster art.
+         */
+        private fun autoMapMissingButtons(
+            buttonIds: Set<String>,
+            buttonRects: MutableMap<String, RectF>,
+            candidateShapes: List<Pair<String, RectF>>,
+            lcdBounds: RectF,
+            viewBoxW: Float,
+            viewBoxH: Float
+        ) {
+            if (buttonIds.isEmpty()) return
+            val lowerMap = buttonIds.associateBy { it.lowercase() }
+            val primaryTargets = listOfNotNull(
+                listOf("btna", "btntop", "btnleft", "btnhome", "btn1").firstNotNullOfOrNull { lowerMap[it] },
+                listOf("btnb", "btncenter", "btnmiddle", "btn2").firstNotNullOfOrNull { lowerMap[it] },
+                listOf("btnc", "btnbottom", "btnright", "btn3").firstNotNullOfOrNull { lowerMap[it] }
+            ).distinct()
+            if (primaryTargets.isEmpty()) return
+            if (primaryTargets.all { it in buttonRects }) return
+
+            val isLandscapeShell = viewBoxW > viewBoxH * 1.05f ||
+                primaryTargets.any { it.equals("btnTop", true) || it.equals("btnBottom", true) }
+
+            // 1. Cluster concentric shapes (e.g., button well + cap + highlight) outside the LCD
+            val clusters = ArrayList<RectF>()
+            val mergeDist = min(viewBoxW, viewBoxH) * 0.055f
+            for ((tag, r) in candidateShapes) {
+                if (RectF.intersects(r, lcdBounds)) continue
+                // Skip tiny corner rivets/screws near the very edge
+                if (r.centerX() < viewBoxW * 0.07f || r.centerX() > viewBoxW * 0.94f ||
+                    r.centerY() < viewBoxH * 0.06f || r.centerY() > viewBoxH * 0.95f
+                ) continue
+                // Prefer circles/ellipses; accept compact rects too
+                if (tag == "rect" && (r.width() > viewBoxW * 0.22f || r.height() > viewBoxH * 0.22f)) continue
+                var merged = false
+                for (c in clusters) {
+                    val dx = c.centerX() - r.centerX()
+                    val dy = c.centerY() - r.centerY()
+                    if (sqrt(dx * dx + dy * dy) <= mergeDist) {
+                        c.union(r)
+                        merged = true
+                        break
+                    }
+                }
+                if (!merged) clusters.add(RectF(r))
+            }
+
+            val detectedButtons: List<RectF> = if (primaryTargets.size == 1) {
+                // Single-button device (e.g. Tamagotchi Smart home button below LCD)
+                clusters.filter { it.centerY() > lcdBounds.bottom }
+                    .minByOrNull { kotlin.math.abs(it.centerX() - lcdBounds.centerX()) }
+                    ?.let { listOf(it) } ?: emptyList()
+            } else if (isLandscapeShell) {
+                // Digimon / horizontal shell: look for 3 vertically-aligned buttons on the right (or left) of LCD
+                val rightSide = clusters.filter { it.centerX() > lcdBounds.right }
+                val pool = if (rightSide.size >= 3) rightSide else clusters
+                pickBestAlignedTriplet(pool, vertical = true)
+            } else {
+                // Classic / Color Tamagotchi portrait shell: look for 3 horizontally-aligned buttons below LCD
+                val belowLcd = clusters.filter { it.centerY() > lcdBounds.bottom }
+                val pool = if (belowLcd.size >= 3) belowLcd else clusters
+                pickBestAlignedTriplet(pool, vertical = false)
+            }
+
+            if (detectedButtons.size >= primaryTargets.size) {
+                for (i in primaryTargets.indices) {
+                    val id = primaryTargets[i]
+                    if (id !in buttonRects) {
+                        buttonRects[id] = RectF(detectedButtons[i])
+                    }
+                }
+                return
+            }
+
+            // 2. Fallback ergonomic hitboxes if an imported SVG has no vector button shapes (e.g. raster image)
+            val btnR = min(viewBoxW, viewBoxH) * 0.065f
+            if (primaryTargets.size == 1) {
+                val id = primaryTargets[0]
+                if (id !in buttonRects) {
+                    val cx = lcdBounds.centerX()
+                    val cy = (lcdBounds.bottom + (viewBoxH - lcdBounds.bottom) * 0.45f).coerceAtMost(viewBoxH - btnR)
+                    buttonRects[id] = RectF(cx - btnR, cy - btnR, cx + btnR, cy + btnR)
+                }
+            } else if (isLandscapeShell) {
+                val cx = (lcdBounds.right + (viewBoxW - lcdBounds.right) * 0.55f).coerceAtMost(viewBoxW - btnR * 1.2f)
+                val ys = floatArrayOf(
+                    lcdBounds.top + lcdBounds.height() * 0.16f,
+                    lcdBounds.centerY(),
+                    lcdBounds.bottom - lcdBounds.height() * 0.16f
+                )
+                for (i in primaryTargets.indices) {
+                    val id = primaryTargets[i]
+                    if (id !in buttonRects) {
+                        val cy = ys[i.coerceAtMost(2)]
+                        buttonRects[id] = RectF(cx - btnR, cy - btnR, cx + btnR, cy + btnR)
+                    }
+                }
+            } else {
+                val cy = (lcdBounds.bottom + (viewBoxH - lcdBounds.bottom) * 0.42f).coerceAtMost(viewBoxH - btnR * 1.2f)
+                val span = lcdBounds.width() * 0.38f
+                val xs = floatArrayOf(lcdBounds.centerX() - span, lcdBounds.centerX(), lcdBounds.centerX() + span)
+                for (i in primaryTargets.indices) {
+                    val id = primaryTargets[i]
+                    if (id !in buttonRects) {
+                        val cx = xs[i.coerceAtMost(2)]
+                        val dip = if (i == 1) btnR * 0.25f else 0f
+                        buttonRects[id] = RectF(cx - btnR, cy + dip - btnR, cx + btnR, cy + dip + btnR)
+                    }
+                }
+            }
+        }
+
+        private fun pickBestAlignedTriplet(pool: List<RectF>, vertical: Boolean): List<RectF> {
+            if (pool.size < 3) return emptyList()
+            val sorted = if (vertical) pool.sortedBy { it.centerY() } else pool.sortedBy { it.centerX() }
+            val cap = sorted.take(18)
+            var bestScore = Float.MAX_VALUE
+            var best: List<RectF> = emptyList()
+            for (i in 0 until cap.size - 2) {
+                for (j in i + 1 until cap.size - 1) {
+                    for (k in j + 1 until cap.size) {
+                        val a = cap[i]; val b = cap[j]; val c = cap[k]
+                        val szA = (a.width() + a.height()) * 0.5f
+                        val szB = (b.width() + b.height()) * 0.5f
+                        val szC = (c.width() + c.height()) * 0.5f
+                        val avgSz = ((szA + szB + szC) / 3f).coerceAtLeast(1f)
+                        val sizeVar = (kotlin.math.abs(szA - avgSz) + kotlin.math.abs(szB - avgSz) + kotlin.math.abs(szC - avgSz)) / avgSz
+                        if (sizeVar > 0.85f) continue
+                        val alignErr: Float
+                        val spacingErr: Float
+                        val span: Float
+                        if (vertical) {
+                            val meanX = (a.centerX() + b.centerX() + c.centerX()) / 3f
+                            alignErr = (kotlin.math.abs(a.centerX() - meanX) + kotlin.math.abs(b.centerX() - meanX) + kotlin.math.abs(c.centerX() - meanX)) / avgSz
+                            val d1 = b.centerY() - a.centerY()
+                            val d2 = c.centerY() - b.centerY()
+                            if (d1 < avgSz * 0.7f || d2 < avgSz * 0.7f) continue
+                            spacingErr = kotlin.math.abs(d1 - d2) / ((d1 + d2) * 0.5f)
+                            span = c.centerY() - a.centerY()
+                        } else {
+                            // Allow classic Tamagotchi curved smile (middle B slightly lower than A and C)
+                            val meanY = (a.centerY() + c.centerY()) * 0.5f
+                            val acDiff = kotlin.math.abs(a.centerY() - c.centerY())
+                            val bOff = kotlin.math.abs(b.centerY() - meanY)
+                            alignErr = (acDiff * 2f + (bOff - avgSz * 0.35f).coerceAtLeast(0f)) / avgSz
+                            val d1 = b.centerX() - a.centerX()
+                            val d2 = c.centerX() - b.centerX()
+                            if (d1 < avgSz * 0.7f || d2 < avgSz * 0.7f) continue
+                            spacingErr = kotlin.math.abs(d1 - d2) / ((d1 + d2) * 0.5f)
+                            span = c.centerX() - a.centerX()
+                        }
+                        if (span <= 0f) continue
+                        val score = alignErr * 2.2f + spacingErr * 2.5f + sizeVar * 1.5f
+                        if (score < bestScore) {
+                            bestScore = score
+                            best = listOf(a, b, c)
+                        }
+                    }
+                }
+            }
+            return best
         }
 
         /**

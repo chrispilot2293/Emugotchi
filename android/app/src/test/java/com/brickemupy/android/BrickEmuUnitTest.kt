@@ -385,7 +385,7 @@ class BrickEmuUnitTest {
                 uniquePaths.add(ap)
             }
         }
-        assertEquals("Expected all 155 unique custom shells registered", 155, uniquePaths.size)
+        assertEquals("Expected all 178 unique custom shells registered", 178, uniquePaths.size)
     }
 
     @Test
@@ -1669,8 +1669,8 @@ class BrickEmuUnitTest {
         assertEquals(0xFFFF0000.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0xF800])
         assertEquals(0xFF00FF00.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0x07E0])
         assertEquals(0xFF0000FF.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0x001F])
-        assertEquals(1_680_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
-        assertEquals(2_560_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
+        assertEquals(1_720_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
+        assertEquals(1_840_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
 
         // 7. S1C33 (+C / iD / iD L / 4U / M!x) Date & Time Sync + BCD leap-year + needsCalendarResync
         val idState = com.brickemupy.android.cores.s1c33.S1C33State(
@@ -1814,8 +1814,9 @@ class BrickEmuUnitTest {
         val xid = byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xC0.toByte(), 0xFF.toByte(), 0x3F, 0x01, 0xC1.toByte())
         for (i in 0 until xid.size - 1) {
             idPeriph.write8(idState.dev.irBase, xid[i].toInt() and 0xFF)
-            assertEquals("Pre-EOF byte $i must stream immediately", 0L, idState.irTxReadyAt)
-            assertTrue("TX_EMPTY must stay high before EOF", (idPeriph.read8(idState.dev.irBase + 2) and 0x02) != 0)
+            assertEquals("Pre-EOF byte $i must pace safely (256 cycles) to prevent iD ISR re-entrancy freeze", idState.cycles + 256L, idState.irTxReadyAt)
+            idState.cycles = idState.irTxReadyAt
+            assertTrue("TX_EMPTY must rise once safe 256-cycle pacing completes", (idPeriph.read8(idState.dev.irBase + 2) and 0x02) != 0)
         }
         idPeriph.write8(idState.dev.irBase, 0xC1) // SIR EOF
         assertTrue(
@@ -1903,9 +1904,9 @@ class BrickEmuUnitTest {
         gp.write32(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE + 0x08, 0x004D)
         assertTrue("GPBT03 UART divisor write must emit register diagnostic line", diagLines.any { it.contains("GPBT03 UART") })
 
-        // 3. MyLab high-throughput pacing leaves Base Paradise untouched
-        assertEquals(1_680_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
-        assertEquals(2_560_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
+        // 3. MyLab high-throughput pacing & Base Paradise v3.7.0 tuning
+        assertEquals(1_720_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
+        assertEquals(1_840_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
         assertEquals(2048, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
     }
 
@@ -1980,11 +1981,11 @@ class BrickEmuUnitTest {
         assertEquals("192.168.1.42" to 49152, parsed)
         org.junit.Assert.assertNull(com.brickemupy.android.multiplayer.LanLinkTransport.parseHostAndPort("invalid"))
 
-        // 4. Base Paradise unchanged & MyLab cycle scaling active
+        // 4. Base Paradise tuned & MyLab cycle scaling active
         val cpu = com.brickemupy.android.cores.capybara.CortexM3Cpu()
         cpu.myLabFastMode = true
         assertEquals(2048, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
-        assertEquals(1_680_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
+        assertEquals(1_720_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
 
         // 5. AppUpdateManager parses standard GitHub Releases API JSON (releases/latest)
         val releaseJson = """
@@ -2008,6 +2009,145 @@ class BrickEmuUnitTest {
         assertEquals("Emugotchi-Android-v3.6.9-signed.apk", ghParsed.first.apkFileName)
         assertTrue(ghParsed.first.downloadUrl.contains("/releases/download/v3.6.9/"))
         assertEquals("https://github.com/chrispilot2293/Emugotchi/releases/download/v3.6.9/SHA256SUMS.txt", ghParsed.second)
+    }
+
+    @Test
+    fun v370_releaseVerification() {
+        // 1. All 23 Digimon Color / Pendulum Color SVGs exist in repo assets/shells & map btnTop/btnCenter/btnBottom cleanly
+        val repoRoot = java.io.File("../..").canonicalFile
+        val shellsDir = java.io.File(repoRoot, "assets/shells")
+        val dmcSvgs = listOf(
+            "Digimon_Color_Godzilla_70th_Black.svg",
+            "Digimon_Color_Godzilla_70th_White.svg",
+            "Digimon_Color_MonsterHunter_Rathalos.svg",
+            "Digimon_Color_MonsterHunter_Zinogre.svg",
+            "Digimon_Color_Ver1_Brown.svg",
+            "Digimon_Color_Ver1_Gray.svg",
+            "Digimon_Color_Ver2_Black.svg",
+            "Digimon_Color_Ver2_White.svg",
+            "Digimon_Color_Ver3_Purple.svg",
+            "Digimon_Color_Ver4_Clear_Red.svg",
+            "Digimon_Color_Ver5_Clear_Green.svg",
+            "Digimon_Pendulum_Color_CobaltBlue_Cream.svg",
+            "Digimon_Pendulum_Color_Godzilla_70th_Black.svg",
+            "Digimon_Pendulum_Color_Godzilla_70th_Blue.svg",
+            "Digimon_Pendulum_Color_Mint_Cream.svg",
+            "Digimon_Pendulum_Color_Red_Gold.svg",
+            "Digimon_Pendulum_Color_Ver1_Silver_Blue.svg",
+            "Digimon_Pendulum_Color_Ver2_Blue_Orange.svg",
+            "Digimon_Pendulum_Color_Ver3_Red_Black.svg",
+            "Digimon_Pendulum_Color_Ver4_Green_Brown.svg",
+            "Digimon_Pendulum_Color_Ver5_Black_Red.svg",
+            "Digimon_Pendulum_Color_VerZero_PearlWhite_Gold.svg",
+            "Digimon_Pendulum_Color_White_Red.svg"
+        )
+        for (name in dmcSvgs) {
+            val f = java.io.File(shellsDir, name)
+            assertTrue("Missing Digimon SVG: ${f.absolutePath}", f.isFile && f.length() > 100L)
+        }
+
+        // 2. Invite Code encode / decode round-trip & TYPE_SOUND_LINK_TONES frame round-trip
+        val invite = com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.encodeInviteCode(
+            "ws://192.168.1.99:8765",
+            "A7B-9CD"
+        )
+        assertTrue("Invite code must start with EMUG1-", invite.startsWith("EMUG1-"))
+        val decoded = com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.decodeInviteCode(invite)
+        org.junit.Assert.assertNotNull(decoded)
+        assertEquals("ws://192.168.1.99:8765", decoded!!.relayUrl)
+        assertEquals("A7B9CD", decoded.roomCode)
+
+        val toneFrame = com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.encodeFrame(
+            com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.TYPE_SOUND_LINK_TONES,
+            byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
+        )
+        val parsedTone = com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.decodeFrame(toneFrame)
+        org.junit.Assert.assertNotNull(parsedTone)
+        assertEquals(com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.TYPE_SOUND_LINK_TONES, parsedTone!!.type)
+
+        // 3. EmbeddedRelayServer live localhost 3-way WebSocket broadcast (Tamagotchi P's 3-way!)
+        val srv = com.brickemupy.android.multiplayer.EmbeddedRelayServer()
+        assertTrue("EmbeddedRelayServer failed to start", srv.start(port = 0, roomCode = "P3WAY1"))
+        try {
+            val wsUrl = "ws://127.0.0.1:${srv.boundPort}"
+            val latchB = java.util.concurrent.CountDownLatch(1)
+            val latchC = java.util.concurrent.CountDownLatch(1)
+            var rxB: ByteArray? = null
+            var rxC: ByteArray? = null
+            val readyA = java.util.concurrent.CountDownLatch(1)
+            val readyB = java.util.concurrent.CountDownLatch(1)
+            val readyC = java.util.concurrent.CountDownLatch(1)
+
+            fun mkListener(ready: java.util.concurrent.CountDownLatch, onIr: (ByteArray) -> Unit) =
+                object : com.brickemupy.android.multiplayer.RemoteLinkTransportListener {
+                    override fun onTransportConnected(remoteLabel: String) { ready.countDown() }
+                    override fun onPacketReceived(packet: com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.LinkPacket) {
+                        if (packet.type == com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.TYPE_IR_UART) {
+                            onIr(packet.payload)
+                        }
+                    }
+                    override fun onTransportClosed(reason: String) {}
+                    override fun onTransportError(message: String) {}
+                }
+
+            val peerA = com.brickemupy.android.multiplayer.OnlineRelayTransport.connect(wsUrl, "P3WAY1", mkListener(readyA) {})
+            val peerB = com.brickemupy.android.multiplayer.OnlineRelayTransport.connect(wsUrl, "P3WAY1", mkListener(readyB) { rxB = it; latchB.countDown() })
+            val peerC = com.brickemupy.android.multiplayer.OnlineRelayTransport.connect(wsUrl, "P3WAY1", mkListener(readyC) { rxC = it; latchC.countDown() })
+            try {
+                assertTrue(readyA.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                assertTrue(readyB.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                assertTrue(readyC.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                val testIr = byteArrayOf(0xC0.toByte(), 0x55, 0xAA.toByte(), 0xC1.toByte())
+                assertTrue(peerA.sendPacket(com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.TYPE_IR_UART, testIr))
+                assertTrue("Peer B must receive 3-way broadcast", latchB.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                assertTrue("Peer C must receive 3-way broadcast", latchC.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                assertTrue(rxB!!.contentEquals(testIr))
+                assertTrue(rxC!!.contentEquals(testIr))
+            } finally {
+                peerA.close(); peerB.close(); peerC.close()
+            }
+        } finally {
+            srv.stop()
+        }
+
+        // 4. MeetsBleModule SPI2 startup (0x8040 -> 0x8400) & central connect bit (0x0004)
+        val bleMod = com.brickemupy.android.cores.nijiiro.MeetsBleModule()
+        assertEquals(0x8040, bleMod.status)
+        // Send 55 01 00 00 84 03 20 00 01 00 00 00 (12-byte message: 0xA0 | 12 = 0xAC)
+        val startupCmd = intArrayOf(0xAC, 0x55, 0x01, 0x00, 0x00, 0x84, 0x03, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00)
+        for (b in startupCmd) bleMod.onByte(b)
+        assertEquals(0x8400, bleMod.status)
+        assertTrue(bleMod.queueMessage(com.brickemupy.android.cores.nijiiro.MeetsBleModule.EVENT_CONNECTED))
+        assertEquals(0x8404, bleMod.status)
+
+        // 5. TamaModsManager parses bundled verified 4U/4U+ Meal Skip .tmod & 6502 BCD points scanner
+        val bundledModFile = java.io.File(repoRoot, "assets/mods/4U-4U-Meal-Skip.tmod")
+        assertTrue("Bundled 4U Meal Skip .tmod must exist", bundledModFile.isFile)
+        val parsedMod = com.brickemupy.android.cores.mods.TamaModsManager.parseTmod(
+            bundledModFile.readBytes(),
+            bundledModFile.name,
+            isBundled = true
+        )
+        org.junit.Assert.assertNotNull("Bundled .tmod must parse cleanly", parsedMod)
+        assertTrue(parsedMod!!.supportedDevices.contains("4u"))
+
+        // Synthetic 6502 ROM with LDA #$99; STA $0320; STA $0321; STA $0322; STA $0323; LDA #$09; STA $0324
+        val fake6502 = ByteArray(128)
+        val seq = intArrayOf(
+            0xA9, 0x99,
+            0x8D, 0x20, 0x03,
+            0x8D, 0x21, 0x03,
+            0x8D, 0x22, 0x03,
+            0x8D, 0x23, 0x03,
+            0xA9, 0x09,
+            0x8D, 0x24, 0x03
+        )
+        for (i in seq.indices) fake6502[16 + i] = seq[i].toByte()
+        val foundPts = com.brickemupy.android.cores.mods.TamaModsManager.findDecimalPoints6502(fake6502)
+        assertEquals(Triple(0x0320, 5, 999_999_999L), foundPts)
+
+        // 6. MyLab slowed from 2.56M to 1.84M for authentic 1.00x speed
+        assertEquals(1_840_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
     }
 }
 

@@ -1315,6 +1315,8 @@ class UsbIrdaManager(
 
     // ---- ExternalIrBridge TX Hooks (called from emulated cores) ----
 
+    override fun isIrHardwareConnected(): Boolean = isConnected
+
     override fun onEmulatedIrUartTx(bytes: ByteArray, baudRate: Int) {
         if (bytes.isEmpty() || !isConnected) return
         val effectiveRate = manualBaudOverride ?: if (activeProtocolKey == "IR_MIX_MEETS") {

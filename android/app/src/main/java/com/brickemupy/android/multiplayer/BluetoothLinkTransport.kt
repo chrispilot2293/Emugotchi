@@ -28,17 +28,32 @@ class BluetoothLinkTransport private constructor(
 
     override val kind: MultiplayerTransportKind = MultiplayerTransportKind.BLUETOOTH
 
+    private class PeerConn(
+        val socket: BluetoothSocket,
+        val label: String,
+        val writeLock: Any = Any()
+    ) {
+        val out = socket.outputStream
+        fun sendFrame(frame: ByteArray): Boolean = synchronized(writeLock) {
+            try {
+                out.write(frame)
+                out.flush()
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+        fun closeQuietly() {
+            runCatching { out.close() }
+            runCatching { socket.close() }
+        }
+    }
+
     private val closed = AtomicBoolean(false)
-    private val writeLock = Any()
+    private val peers = java.util.concurrent.CopyOnWriteArrayList<PeerConn>()
 
     @Volatile
     private var serverSocket: BluetoothServerSocket? = null
-
-    @Volatile
-    private var socket: BluetoothSocket? = null
-
-    @Volatile
-    private var outStream: DataOutputStream? = null
 
     private var workerThread: Thread? = null
 
@@ -61,18 +76,32 @@ class BluetoothLinkTransport private constructor(
                     ?: LanLinkTransport.localDeviceLabel()
                 listener.onTransportReady("Bluetooth: $adapterName")
 
-                val sock = ss.accept()
-                runCatching { ss.close() }
-                serverSocket = null
-                if (closed.get()) {
-                    runCatching { sock.close() }
-                    return@Thread
+                // Accept up to 3 simultaneous RFCOMM peers (supports 2-player AND Tamagotchi P's 3-way link!)
+                while (!closed.get()) {
+                    val sock = try {
+                        ss.accept()
+                    } catch (_: Exception) {
+                        break
+                    }
+                    if (closed.get()) {
+                        runCatching { sock.close() }
+                        break
+                    }
+                    if (peers.size >= MAX_PEERS) {
+                        runCatching { sock.close() }
+                        continue
+                    }
+                    val remoteName = runCatching { sock.remoteDevice?.name }.getOrNull() ?: "Bluetooth Peer"
+                    val conn = PeerConn(sock, remoteName)
+                    peers.add(conn)
+                    listener.onTransportConnected(remoteName)
+                    Thread({ readLoop(conn, isHostHub = true) }, "Emugotchi-BT-Peer-${peers.size}").apply {
+                        isDaemon = true
+                        start()
+                    }
                 }
-                val remoteName = runCatching { sock.remoteDevice?.name }.getOrNull() ?: "Bluetooth Peer"
-                attachSocket(sock, remoteName)
-                readLoop(sock)
             } catch (e: Exception) {
-                if (!closed.get()) {
+                if (!closed.get() && peers.isEmpty()) {
                     listener.onTransportError("Bluetooth host stopped: ${e.message ?: e::class.java.simpleName}")
                 }
             }
@@ -97,7 +126,6 @@ class BluetoothLinkTransport private constructor(
                 }
                 val device = adapter.getRemoteDevice(deviceAddress)
                 val sock = device.createRfcommSocketToServiceRecord(SERVICE_UUID)
-                socket = sock
                 runCatching {
                     if (hasBluetoothScanPermission(context)) {
                         adapter.cancelDiscovery()
@@ -109,8 +137,10 @@ class BluetoothLinkTransport private constructor(
                     return@Thread
                 }
                 val remoteName = runCatching { device.name }.getOrNull() ?: deviceAddress
-                attachSocket(sock, remoteName)
-                readLoop(sock)
+                val conn = PeerConn(sock, remoteName)
+                peers.add(conn)
+                listener.onTransportConnected(remoteName)
+                readLoop(conn, isHostHub = false)
             } catch (e: Exception) {
                 if (!closed.get()) {
                     listener.onTransportError("Bluetooth connect failed: ${e.message ?: "Ensure host is listening on the other phone"}")
@@ -122,59 +152,61 @@ class BluetoothLinkTransport private constructor(
         }
     }
 
-    private fun attachSocket(sock: BluetoothSocket, remoteLabel: String) {
-        socket = sock
-        synchronized(writeLock) {
-            outStream = DataOutputStream(BufferedOutputStream(sock.outputStream, 4096))
-        }
-        listener.onTransportConnected(remoteLabel)
-    }
-
-    private fun readLoop(sock: BluetoothSocket) {
+    private fun readLoop(conn: PeerConn, isHostHub: Boolean) {
         try {
-            val inp = DataInputStream(BufferedInputStream(sock.inputStream, 8192))
+            val inp = DataInputStream(BufferedInputStream(conn.socket.inputStream, 4096))
             while (!closed.get()) {
                 val pkt = EmugotchiLinkProtocol.readFrameFromStream(inp) ?: break
+                // Multi-peer hub relay (P's 3-way): broadcast link traffic to all other connected peers!
+                if (isHostHub && peers.size > 1 && isBroadcastTraffic(pkt.type)) {
+                    val frame = EmugotchiLinkProtocol.encodeFrame(pkt.type, pkt.payload)
+                    for (other in peers) {
+                        if (other !== conn) other.sendFrame(frame)
+                    }
+                }
                 listener.onPacketReceived(pkt)
             }
-            if (!closed.get()) {
-                listener.onTransportClosed("Bluetooth peer disconnected")
-            }
-        } catch (e: Exception) {
-            if (!closed.get()) {
-                listener.onTransportClosed("Bluetooth connection closed: ${e.message ?: "EOF"}")
-            }
+        } catch (_: Exception) {
         } finally {
-            close()
+            peers.remove(conn)
+            conn.closeQuietly()
+            if (!closed.get() && peers.isEmpty()) {
+                listener.onTransportClosed("Bluetooth peer disconnected")
+                close()
+            }
         }
     }
 
+    private fun isBroadcastTraffic(type: Int): Boolean =
+        type == EmugotchiLinkProtocol.TYPE_IR_UART ||
+            type == EmugotchiLinkProtocol.TYPE_IR_GPIO ||
+            type == EmugotchiLinkProtocol.TYPE_NFC_BUMP ||
+            type == EmugotchiLinkProtocol.TYPE_UART_RAW ||
+            type == EmugotchiLinkProtocol.TYPE_CLASSIC_IR ||
+            type == EmugotchiLinkProtocol.TYPE_CLASSIC_PIN ||
+            type == EmugotchiLinkProtocol.TYPE_SOUND_LINK_TONES ||
+            type == EmugotchiLinkProtocol.TYPE_HELLO
+
     override fun sendPacket(type: Int, payload: ByteArray): Boolean {
-        if (closed.get()) return false
-        return synchronized(writeLock) {
-            val out = outStream ?: return@synchronized false
-            try {
-                EmugotchiLinkProtocol.writeFrameToStream(out, type, payload)
-                true
-            } catch (_: Exception) {
-                false
-            }
+        if (closed.get() || peers.isEmpty()) return false
+        val frame = EmugotchiLinkProtocol.encodeFrame(type, payload)
+        var anySent = false
+        for (p in peers) {
+            if (p.sendFrame(frame)) anySent = true
         }
+        return anySent
     }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        synchronized(writeLock) {
-            runCatching { outStream?.close() }
-            outStream = null
-        }
-        runCatching { socket?.close() }
-        socket = null
+        for (p in peers) p.closeQuietly()
+        peers.clear()
         runCatching { serverSocket?.close() }
         serverSocket = null
     }
 
     companion object {
+        private const val MAX_PEERS = 3
         private const val SDP_NAME = "EmugotchiLink"
         val SERVICE_UUID: UUID = UUID.fromString("7e4a8c10-5b2e-4f91-9a3d-6c1b8e2f4a01")
 

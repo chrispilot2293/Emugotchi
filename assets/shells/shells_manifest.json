@@ -1023,5 +1023,124 @@
       "name": "MyLab White",
       "assetPath": "shells/Tamagotchi_Paradise_MyLab_White.svg"
     }
+  ],
+  "c0700001-d3c0-4a01-b001-000000000001": [
+    {
+      "id": "Digimon_Color_Ver1_Brown",
+      "name": "Ver.1 Original Brown",
+      "assetPath": "shells/Digimon_Color_Ver1_Brown.svg"
+    },
+    {
+      "id": "Digimon_Color_Ver1_Gray",
+      "name": "Ver.1 Original Gray",
+      "assetPath": "shells/Digimon_Color_Ver1_Gray.svg"
+    },
+    {
+      "id": "Digimon_Color_Ver2_Black",
+      "name": "Ver.2 Original Black",
+      "assetPath": "shells/Digimon_Color_Ver2_Black.svg"
+    },
+    {
+      "id": "Digimon_Color_Ver2_White",
+      "name": "Ver.2 Original White",
+      "assetPath": "shells/Digimon_Color_Ver2_White.svg"
+    },
+    {
+      "id": "Digimon_Color_Ver3_Purple",
+      "name": "Ver.3 Original Purple",
+      "assetPath": "shells/Digimon_Color_Ver3_Purple.svg"
+    },
+    {
+      "id": "Digimon_Color_Ver4_Clear_Red",
+      "name": "Ver.4 Original Clear Red",
+      "assetPath": "shells/Digimon_Color_Ver4_Clear_Red.svg"
+    },
+    {
+      "id": "Digimon_Color_Ver5_Clear_Green",
+      "name": "Ver.5 Original Clear Green",
+      "assetPath": "shells/Digimon_Color_Ver5_Clear_Green.svg"
+    },
+    {
+      "id": "Digimon_Color_MonsterHunter_Rathalos",
+      "name": "Monster Hunter Rathalos",
+      "assetPath": "shells/Digimon_Color_MonsterHunter_Rathalos.svg"
+    },
+    {
+      "id": "Digimon_Color_MonsterHunter_Zinogre",
+      "name": "Monster Hunter Zinogre",
+      "assetPath": "shells/Digimon_Color_MonsterHunter_Zinogre.svg"
+    },
+    {
+      "id": "Digimon_Color_Godzilla_70th_Black",
+      "name": "Godzilla 70th Black",
+      "assetPath": "shells/Digimon_Color_Godzilla_70th_Black.svg"
+    },
+    {
+      "id": "Digimon_Color_Godzilla_70th_White",
+      "name": "Godzilla 70th White",
+      "assetPath": "shells/Digimon_Color_Godzilla_70th_White.svg"
+    }
+  ],
+  "c0700002-d3c0-4a02-b002-000000000002": [
+    {
+      "id": "Digimon_Pendulum_Color_Ver1_Silver_Blue",
+      "name": "Ver.1 Nature Spirits (Silver Blue)",
+      "assetPath": "shells/Digimon_Pendulum_Color_Ver1_Silver_Blue.svg"
+    },
+    {
+      "id": "Digimon_Pendulum_Color_Ver2_Blue_Orange",
+      "name": "Ver.2 Deep Savers (Blue Orange)",
+      "assetPath": "shells/Digimon_Pendulum_Color_Ver2_Blue_Orange.svg"
+    },
+    {
+      "id": "Digimon_Pendulum_Color_Ver3_Red_Black",
+      "name": "Ver.3 Nightmare Soldiers (Red Black)",
+      "assetPath": "shells/Digimon_Pendulum_Color_Ver3_Red_Black.svg"
+    },
+    {
+      "id": "Digimon_Pendulum_Color_Ver4_Green_Brown",
+      "name": "Ver.4 Wind Guardians (Green Brown)",
+      "assetPath": "shells/Digimon_Pendulum_Color_Ver4_Green_Brown.svg"
+    },
+    {
+      "id": "Digimon_Pendulum_Color_Ver5_Black_Red",
+      "name": "Ver.5 Metal Empire (Black Red)",
+      "assetPath": "shells/Digimon_Pendulum_Color_Ver5_Black_Red.svg"
+    },
+    {
+      "id": "Digimon_Pendulum_Color_VerZero_PearlWhite_Gold",
+      "name": "Ver.Zero Virus Busters (Pearl White Gold)",
+      "assetPath": "shells/Digimon_Pendulum_Color_VerZero_PearlWhite_Gold.svg"
+    },
+    {
+      "id": "Digimon_Pendulum_Color_CobaltBlue_Cream",
+      "name": "Cobalt Blue / Cream",
+      "assetPath": "shells/Digimon_Pendulum_Color_CobaltBlue_Cream.svg"
+    },
+    {
+      "id": "Digimon_Pendulum_Color_Mint_Cream",
+      "name": "Mint / Cream",
+      "assetPath": "shells/Digimon_Pendulum_Color_Mint_Cream.svg"
+    },
+    {
+      "id": "Digimon_Pendulum_Color_Red_Gold",
+      "name": "Red / Gold",
+      "assetPath": "shells/Digimon_Pendulum_Color_Red_Gold.svg"
+    },
+    {
+      "id": "Digimon_Pendulum_Color_White_Red",
+      "name": "White / Red",
+      "assetPath": "shells/Digimon_Pendulum_Color_White_Red.svg"
+    },
+    {
+      "id": "Digimon_Pendulum_Color_Godzilla_70th_Blue",
+      "name": "Godzilla 70th Blue",
+      "assetPath": "shells/Digimon_Pendulum_Color_Godzilla_70th_Blue.svg"
+    },
+    {
+      "id": "Digimon_Pendulum_Color_Godzilla_70th_Black",
+      "name": "Godzilla 70th Black",
+      "assetPath": "shells/Digimon_Pendulum_Color_Godzilla_70th_Black.svg"
+    }
   ]
 }

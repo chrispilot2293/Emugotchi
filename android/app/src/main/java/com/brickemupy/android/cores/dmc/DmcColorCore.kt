@@ -196,11 +196,21 @@ class DmcColorCore private constructor(
     private var linkPeer: KotlinColorCore? = null
     private val pendingLinkPackets = ConcurrentLinkedQueue<ByteArray>()
     private var linkTxCooldown = 0
+    private var lastTxWords = IntArray(8)
+    private var lastTxCycle = 0L
+    private var stayAwakeWakePulseFrames = 0
+
+    override val supportsLockstepSlices: Boolean = true
+    override val needsFineLockstepSlices: Boolean
+        get() = linkPeer != null && currentLinkService() != 0
 
     // Audio synthesis (44.1 kHz square-wave from GPCE4 buzzerHz)
     private val pcmFrame = ShortArray(SAMPLES_PER_FRAME)
     private var audioPhase = 0.0
     private var lastBuzzerHz = 0
+    private var sliceSampleCursor = 0
+    private var sliceFrameStartNow = 0L
+    private var sliceFrameTargetCycles = CYCLES_PER_FRAME
 
     init {
         loadNvSave()
@@ -260,6 +270,9 @@ class DmcColorCore private constructor(
         deadline = 0L
         audioPhase = 0.0
         lastBuzzerHz = 0
+        lastTxWords.fill(0)
+        lastTxCycle = 0L
+        stayAwakeWakePulseFrames = 0
         soc.updateInterrupts()
     }
 
@@ -285,7 +298,6 @@ class DmcColorCore private constructor(
     }
 
     private fun currentLinkService(): Int {
-        if ((soc.iobDirection and 8) != 0) return 0
         if ((soc.interruptCtrl and 0x2000) == 0 || !soc.lcd.displayOn || soc.lcd.sleep) return 0
         val base = contactBase()
         val st = soc.ram[base].toInt() and 0xFFFF
@@ -326,26 +338,34 @@ class DmcColorCore private constructor(
         val peer = linkPeer ?: return
         val service = currentLinkService()
         val base = contactBase()
-        // Deliver any received peer packet when guest RX is ready (ram[base] == 2)
-        if (service != 0 && (soc.ram[base].toInt() and 0xFFFF) == 2) {
-            val pkt = pendingLinkPackets.poll()
-            if (pkt != null && pkt.size >= 17 && (pkt[0].toInt() and 0xFF) == service) {
-                val words = IntArray(8)
-                for (i in 0 until 8) {
-                    words[i] = (pkt[1 + 2 * i].toInt() and 0xFF) or ((pkt[2 + 2 * i].toInt() and 0xFF) shl 8)
-                }
-                if (contactValid(words, service)) {
-                    for (i in 0 until 8) soc.ram[base + 2 + i] = words[i].toShort()
-                    soc.ram[base] = 6
+        if (service == 0) {
+            // Pull COM pin (IOB3) high when idle; clear stale contact packets when battle ends
+            soc.portIn[1] = soc.portIn[1] or 0x0008
+            lastTxWords.fill(0)
+            return
+        }
+        // Pull COM contact-detect line (IOB3) low when peer is attached and ready in battle link mode
+        val st = soc.ram[base].toInt() and 0xFFFF
+        if ((soc.iobDirection and 8) == 0 && (st == 1 || st == 2)) {
+            soc.portIn[1] = soc.portIn[1] and 0xFFF7
+        } else {
+            soc.portIn[1] = soc.portIn[1] or 0x0008
+        }
+
+        // 1. Check if guest prepared an outgoing 8-word contact packet at base + 20.
+        // Transmit immediately whenever packet words change (or re-advertise every ~45 ms while waiting).
+        val words = IntArray(8) { i -> soc.ram[base + 20 + i].toInt() and 0xFFFF }
+        if (contactValid(words, service)) {
+            var changed = false
+            for (i in 0 until 8) {
+                if (words[i] != lastTxWords[i]) {
+                    changed = true
+                    break
                 }
             }
-        }
-        // Check if guest prepared an outgoing 8-word contact packet at base + 20
-        if (linkTxCooldown > 0) {
-            linkTxCooldown--
-        } else if (service != 0) {
-            val words = IntArray(8) { i -> soc.ram[base + 20 + i].toInt() and 0xFFFF }
-            if (contactValid(words, service)) {
+            if (changed || (soc.now - lastTxCycle) >= 4_200_000L) {
+                for (i in 0 until 8) lastTxWords[i] = words[i]
+                lastTxCycle = soc.now
                 val pkt = ByteArray(17)
                 pkt[0] = service.toByte()
                 for (i in 0 until 8) {
@@ -353,9 +373,110 @@ class DmcColorCore private constructor(
                     pkt[2 + 2 * i] = ((words[i] ushr 8) and 0xFF).toByte()
                 }
                 peer.receiveNfcPayload(pkt)
-                linkTxCooldown = 4
             }
         }
+
+        // 2. Deliver received peer packet as soon as guest is listening (ram[base] == 2 or 1)
+        if (st == 2 || st == 1) {
+            val pkt = pendingLinkPackets.poll()
+            if (pkt != null && pkt.size >= 17) {
+                val pktSvc = pkt[0].toInt() and 0xFF
+                if (pktSvc == service) {
+                    val rxWords = IntArray(8)
+                    for (i in 0 until 8) {
+                        rxWords[i] = (pkt[1 + 2 * i].toInt() and 0xFF) or ((pkt[2 + 2 * i].toInt() and 0xFF) shl 8)
+                    }
+                    if (contactValid(rxWords, service)) {
+                        for (i in 0 until 8) soc.ram[base + 2 + i] = rxWords[i].toShort()
+                        soc.ram[base] = 6
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyInputsAndStayAwake(btnMask: Int, stayAwake: Boolean) {
+        // Keep Display On: if the firmware put the LCD or GPCE4 to sleep after idle timeout,
+        // clear asleep and gently tap C (cancel/wake key) for 2 frames so the LCD wakes cleanly
+        // without opening menus or triggering battle/feed actions.
+        var effMask = btnMask and 7
+        if (stayAwake && soc.lcd.pxWrites > 256) {
+            if (soc.asleep || !soc.lcd.displayOn || soc.lcd.sleep) {
+                soc.asleep = false
+                if (stayAwakeWakePulseFrames == 0) {
+                    stayAwakeWakePulseFrames = 2
+                }
+            }
+            // Keep screen-off countdown reset on known DMC/PenC idle counters when in idle screen
+            if (stayAwakeWakePulseFrames > 0) {
+                effMask = effMask or 4 // C button wakes LCD safely without selecting an icon
+                stayAwakeWakePulseFrames--
+            }
+        } else {
+            stayAwakeWakePulseFrames = 0
+        }
+
+        // Active-low keys A=bit0->IOA3, B=bit1->IOA4, C=bit2->IOA5
+        var ioa = ((effMask shl 3).inv()) and 0xFFFF
+        val wantShake = shakeActive || ((btnMask and 8) != 0)
+        // IOA1 is active HIGH for PenC shake sensor; stay LOW at rest!
+        if (edition.pendulum && (!wantShake || !isMotionListening())) {
+            ioa = ioa and 0xFFFD
+        }
+        soc.setPort(0, ioa)
+    }
+
+    private fun runCycles(targetCycles: Long, audioFrameCycles: Long, audioStartNow: Long) {
+        val sliceDeadline = soc.now + targetCycles
+        var curHz = soc.buzzerHz()
+        var nextLinkCheck = soc.now + 120_000L // ~1.25 ms battle-link polling cadence
+
+        while (soc.now < sliceDeadline && !cpu.fault) {
+            val remaining = (sliceDeadline - soc.now).coerceAtMost(48_000L).toInt()
+            val cyc = soc.cyclesToNextEvent(remaining).coerceAtLeast(1)
+            val consumed = cpu.executeRun(cyc)
+            soc.tick(consumed.coerceAtLeast(1))
+
+            if (linkPeer != null && soc.now >= nextLinkCheck) {
+                serviceVirtualLink()
+                nextLinkCheck = soc.now + 120_000L
+            }
+
+            val nextHz = soc.buzzerHz()
+            if (nextHz != curHz) {
+                val progress = ((soc.now - audioStartNow).coerceIn(0L, audioFrameCycles).toDouble() / audioFrameCycles.toDouble())
+                val targetIdx = (progress * SAMPLES_PER_FRAME).toInt().coerceIn(sliceSampleCursor, SAMPLES_PER_FRAME)
+                fillSquareWave(sliceSampleCursor, targetIdx, curHz)
+                sliceSampleCursor = targetIdx
+                curHz = nextHz
+            }
+        }
+        lastBuzzerHz = curHz
+    }
+
+    private var lastStayAwake: Boolean = false
+
+    override fun beginSlicedFrame() {
+        sliceSampleCursor = 0
+        sliceFrameStartNow = soc.now
+        sliceFrameTargetCycles = CYCLES_PER_FRAME
+    }
+
+    override fun stepTimeSlice(sliceSecs: Double, btnMask: Int, rtcMult: Int, stayAwake: Boolean) {
+        lastStayAwake = stayAwake
+        applyInputsAndStayAwake(btnMask, stayAwake)
+        val mult = rtcMult.coerceIn(1, 8).toLong()
+        sliceFrameTargetCycles = CYCLES_PER_FRAME * mult
+        val cyc = (DmcGpce4.CPU_CLOCK.toDouble() * sliceSecs * mult.toDouble()).toLong().coerceAtLeast(10_000L)
+        runCycles(cyc, sliceFrameTargetCycles, sliceFrameStartNow)
+        serviceVirtualLink()
+    }
+
+    override fun finishSlicedFrame(wallRelSec: Double, outPixels: IntArray): ByteArray {
+        fillSquareWave(sliceSampleCursor, SAMPLES_PER_FRAME, lastBuzzerHz)
+        deadline = soc.now
+        soc.lcd.renderToArgb(outPixels, keepAwake = lastStayAwake)
+        return ByteArray(0)
     }
 
     override fun stepFrame(
@@ -365,43 +486,18 @@ class DmcColorCore private constructor(
         wallRelSec: Double,
         outPixels: IntArray
     ): ByteArray {
-        // Active-low keys A=bit0->IOA3, B=bit1->IOA4, C=bit2->IOA5
-        val keys = btnMask and 7
-        var ioa = ((keys shl 3).inv()) and 0xFFFF
-        val wantShake = shakeActive || ((btnMask and 8) != 0)
-        // IOA1 is active HIGH for PenC shake sensor; stay LOW at rest!
-        if (edition.pendulum && (!wantShake || !isMotionListening())) {
-            ioa = ioa and 0xFFFD
-        }
-        soc.setPort(0, ioa)
+        applyInputsAndStayAwake(btnMask, stayAwake)
 
         val frameCycles = CYCLES_PER_FRAME * rtcMult.coerceIn(1, 8).toLong()
         val startNow = soc.now
-        deadline += frameCycles
+        deadline = startNow + frameCycles
+        sliceSampleCursor = 0
 
-        var sampleCursor = 0
-        var curHz = soc.buzzerHz()
-
-        while (soc.now < deadline && !cpu.fault) {
-            val remaining = (deadline - soc.now).coerceAtMost(48_000L).toInt()
-            val cyc = soc.cyclesToNextEvent(remaining).coerceAtLeast(1)
-            val consumed = cpu.executeRun(cyc)
-            soc.tick(consumed.coerceAtLeast(1))
-
-            val nextHz = soc.buzzerHz()
-            if (nextHz != curHz) {
-                val progress = ((soc.now - startNow).coerceIn(0L, frameCycles).toDouble() / frameCycles.toDouble())
-                val targetIdx = (progress * SAMPLES_PER_FRAME).toInt().coerceIn(sampleCursor, SAMPLES_PER_FRAME)
-                fillSquareWave(sampleCursor, targetIdx, curHz)
-                sampleCursor = targetIdx
-                curHz = nextHz
-            }
-        }
-        fillSquareWave(sampleCursor, SAMPLES_PER_FRAME, curHz)
-        lastBuzzerHz = curHz
+        runCycles(frameCycles, frameCycles, startNow)
+        fillSquareWave(sliceSampleCursor, SAMPLES_PER_FRAME, lastBuzzerHz)
 
         serviceVirtualLink()
-        soc.lcd.renderToArgb(outPixels)
+        soc.lcd.renderToArgb(outPixels, keepAwake = stayAwake)
         return ByteArray(0)
     }
 
@@ -444,6 +540,11 @@ class DmcColorCore private constructor(
         linkPeer = peer
         pendingLinkPackets.clear()
         linkTxCooldown = 0
+        lastTxWords.fill(0)
+        lastTxCycle = 0L
+        if (peer == null) {
+            soc.portIn[1] = soc.portIn[1] or 0x0008
+        }
     }
 
     override fun receiveNfcPayload(data: ByteArray) {

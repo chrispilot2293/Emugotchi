@@ -1,0 +1,204 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 400" width="560" height="400">
+  <defs>
+    <clipPath id="bodyClip">
+      <path d="M 138,42 L 416,42 L 512,70 Q 520,73 520,82 L 520,322 Q 520,331 512,334 L 416,362 L 138,362 L 48,334 Q 40,331 40,322 L 40,82 Q 40,73 48,70 Z" />
+    </clipPath>
+
+    <!-- Main octagonal Pendulum shell gradient -->
+    <linearGradient id="bodyGrad" x1="12%" y1="4%" x2="88%" y2="96%">
+      <stop offset="0%" stop-color="#dcdfe6" />
+      <stop offset="42%" stop-color="#c0c3cb" />
+      <stop offset="78%" stop-color="#a7abb5" />
+      <stop offset="100%" stop-color="#8a8f9b" />
+    </linearGradient>
+
+    <!-- Recessed D-shaped right button bay gradient -->
+    <linearGradient id="bayGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#b2b6bf" />
+      <stop offset="100%" stop-color="#c5c9d1" />
+    </linearGradient>
+
+    <!-- Subtle matte V-Pet micro-texture -->
+    <pattern id="mattePebble" width="6" height="6" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="0.65" fill="#ffffff" fill-opacity="0.05" />
+      <circle cx="4.5" cy="4.2" r="0.65" fill="#000000" fill-opacity="0.055" />
+    </pattern>
+
+    <!-- Raised scalloped Pendulum bezel gradients -->
+    <linearGradient id="bezelOuterGrad" x1="12%" y1="6%" x2="88%" y2="94%">
+      <stop offset="0%" stop-color="#2473bd" />
+      <stop offset="48%" stop-color="#08488c" />
+      <stop offset="100%" stop-color="#032b59" />
+    </linearGradient>
+    <linearGradient id="bezelSlopeGrad" x1="100%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#2473bd" />
+      <stop offset="50%" stop-color="#08488c" />
+      <stop offset="100%" stop-color="#032b59" />
+    </linearGradient>
+    <linearGradient id="bezelLugGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2473bd" />
+      <stop offset="55%" stop-color="#08488c" />
+      <stop offset="100%" stop-color="#032b59" />
+    </linearGradient>
+
+    <!-- Off-state glossy color LCD screen -->
+    <linearGradient id="screenOffGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4e5256" />
+      <stop offset="50%" stop-color="#414549" />
+      <stop offset="100%" stop-color="#35383c" />
+    </linearGradient>
+
+    <!-- Button, reset & recessed well gradients -->
+    <radialGradient id="wellGrad" cx="35%" cy="30%" r="70%">
+      <stop offset="38%" stop-color="#153052" />
+      <stop offset="100%" stop-color="#071629" />
+    </radialGradient>
+    <radialGradient id="btnGrad" cx="34%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#2a86db" />
+      <stop offset="55%" stop-color="#085fb3" />
+      <stop offset="100%" stop-color="#033b75" />
+    </radialGradient>
+    <radialGradient id="rstGrad" cx="34%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#2a86db" />
+      <stop offset="55%" stop-color="#085fb3" />
+      <stop offset="100%" stop-color="#033b75" />
+    </radialGradient>
+
+    <filter id="dropShadow" x="-8%" y="-10%" width="118%" height="122%">
+      <feDropShadow dx="0" dy="7" stdDeviation="7" flood-color="#000000" flood-opacity="0.22" />
+    </filter>
+    <filter id="bezelShadow" x="-8%" y="-8%" width="116%" height="116%">
+      <feDropShadow dx="1.5" dy="2.5" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.38" />
+    </filter>
+    <filter id="screenInset" x="-5%" y="-5%" width="110%" height="110%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.4" flood-color="#000000" flood-opacity="0.58" />
+    </filter>
+  </defs>
+
+  <!-- ==================== 1. DIGIMON PENDULUM COLOR OCTAGONAL HOUSING ==================== -->
+  <g id="pendulumBody" filter="url(#dropShadow)">
+    <!-- Top Battle-Connector Prong & Dock Tabs -->
+    <g id="topConnectorHardware">
+      <rect x="167" y="30" width="16" height="15" rx="3.5" fill="url(#bodyGrad)" stroke="#7b808c" stroke-width="1.3" />
+      <rect x="169.5" y="32" width="4" height="9.5" rx="1.5" fill="#ffffff" fill-opacity="0.32" />
+      <rect x="238" y="37" width="72" height="8" rx="3" fill="url(#bodyGrad)" stroke="#7b808c" stroke-width="1.2" />
+      <ellipse cx="274" cy="37" rx="6.5" ry="2.4" fill="#cfd4dc" stroke="#6d737d" stroke-width="0.9" />
+      <rect x="362" y="39" width="32" height="6" rx="2.5" fill="url(#bodyGrad)" stroke="#7b808c" stroke-width="1.1" />
+    </g>
+
+    <!-- Main Octagonal Shell Body -->
+    <path d="M 138,42 L 416,42 L 512,70 Q 520,73 520,82 L 520,322 Q 520,331 512,334 L 416,362 L 138,362 L 48,334 Q 40,331 40,322 L 40,82 Q 40,73 48,70 Z" fill="url(#bodyGrad)" stroke="#7b808c" stroke-width="1.6" stroke-linejoin="round" />
+    <!-- Subtle pearlescent metallic shimmer -->
+    <g clip-path="url(#bodyClip)" opacity="0.28">
+      <ellipse cx="130" cy="110" rx="140" ry="70" fill="#ffffff" transform="rotate(-18 130 110)" />
+      <ellipse cx="380" cy="270" rx="150" ry="65" fill="#ffffff" transform="rotate(-22 380 270)" />
+      <path d="M 40,260 C 160,210 340,180 520,120 L 520,175 C 340,235 160,265 40,315 Z" fill="#ffffff" fill-opacity="0.55" />
+    </g>
+
+    <!-- Subtle Molded Outer Facet Bevel Rim -->
+    <path d="M 140,48.5 L 414,48.5 L 507,75 Q 513.5,77.5 513.5,85 L 513.5,319 Q 513.5,326.5 507,329 L 414,355.5 L 140,355.5 L 53,329 Q 46.5,326.5 46.5,319 L 46.5,85 Q 46.5,77.5 53,75 Z" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="2.0" stroke-linejoin="round" />
+    <path d="M 520,82 L 520,322 Q 520,331 512,334 L 416,362 L 138,362" fill="none" stroke="#000000" stroke-opacity="0.24" stroke-width="2.6" stroke-linejoin="round" />
+
+    <!-- 7 Top & 7 Bottom Recessed Grip Notches -->
+    <g id="gripNotches" clip-path="url(#bodyClip)">
+      <rect x="178.8" y="42" width="18.4" height="10.5" rx="3.2" fill="#6e7380" fill-opacity="0.72" stroke="#eef0f5" stroke-opacity="0.28" stroke-width="0.9" />
+      <rect x="208.8" y="42" width="18.4" height="10.5" rx="3.2" fill="#6e7380" fill-opacity="0.72" stroke="#eef0f5" stroke-opacity="0.28" stroke-width="0.9" />
+      <rect x="238.8" y="42" width="18.4" height="10.5" rx="3.2" fill="#6e7380" fill-opacity="0.72" stroke="#eef0f5" stroke-opacity="0.28" stroke-width="0.9" />
+      <rect x="268.8" y="42" width="18.4" height="10.5" rx="3.2" fill="#6e7380" fill-opacity="0.72" stroke="#eef0f5" stroke-opacity="0.28" stroke-width="0.9" />
+      <rect x="298.8" y="42" width="18.4" height="10.5" rx="3.2" fill="#6e7380" fill-opacity="0.72" stroke="#eef0f5" stroke-opacity="0.28" stroke-width="0.9" />
+      <rect x="328.8" y="42" width="18.4" height="10.5" rx="3.2" fill="#6e7380" fill-opacity="0.72" stroke="#eef0f5" stroke-opacity="0.28" stroke-width="0.9" />
+      <rect x="358.8" y="42" width="18.4" height="10.5" rx="3.2" fill="#6e7380" fill-opacity="0.72" stroke="#eef0f5" stroke-opacity="0.28" stroke-width="0.9" />
+      <rect x="178.8" y="351.5" width="18.4" height="10.5" rx="3.2" fill="#6e7380" fill-opacity="0.72" stroke="#eef0f5" stroke-opacity="0.28" stroke-width="0.9" />
+      <rect x="208.8" y="351.5" width="18.4" height="10.5" rx="3.2" fill="#6e7380" fill-opacity="0.72" stroke="#eef0f5" stroke-opacity="0.28" stroke-width="0.9" />
+      <rect x="238.8" y="351.5" width="18.4" height="10.5" rx="3.2" fill="#6e7380" fill-opacity="0.72" stroke="#eef0f5" stroke-opacity="0.28" stroke-width="0.9" />
+      <rect x="268.8" y="351.5" width="18.4" height="10.5" rx="3.2" fill="#6e7380" fill-opacity="0.72" stroke="#eef0f5" stroke-opacity="0.28" stroke-width="0.9" />
+      <rect x="298.8" y="351.5" width="18.4" height="10.5" rx="3.2" fill="#6e7380" fill-opacity="0.72" stroke="#eef0f5" stroke-opacity="0.28" stroke-width="0.9" />
+      <rect x="328.8" y="351.5" width="18.4" height="10.5" rx="3.2" fill="#6e7380" fill-opacity="0.72" stroke="#eef0f5" stroke-opacity="0.28" stroke-width="0.9" />
+      <rect x="358.8" y="351.5" width="18.4" height="10.5" rx="3.2" fill="#6e7380" fill-opacity="0.72" stroke="#eef0f5" stroke-opacity="0.28" stroke-width="0.9" />
+    </g>
+
+    <!-- Molded D-Shaped Recessed Button Bay on Right Side -->
+    <g id="buttonBay" clip-path="url(#bodyClip)">
+      <path d="M 418,86 L 512,77 L 512,327 L 418,318 C 390,315 373,298 373,270 L 373,134 C 373,106 390,89 418,86 Z" fill="url(#bayGrad)" stroke="#7f8491" stroke-width="1.6" stroke-linejoin="round" />
+      <!-- Crisp inner bright bevel along right/bottom curve of button bay -->
+      <path d="M 374.5,134 L 374.5,270 C 374.5,297 391,313.5 418,316.5 L 510,325.5"
+            fill="none" stroke="#ffffff" stroke-opacity="0.34" stroke-width="1.5" stroke-linecap="round" />
+      <!-- Subtle top inner shadow inside button bay -->
+      <path d="M 510,78.5 L 418,87.5 C 391,90.5 374.5,107 374.5,134"
+            fill="none" stroke="#000000" stroke-opacity="0.24" stroke-width="1.6" stroke-linecap="round" />
+      <!-- Subtle diagonal facet crease lines to top-right & bottom-right body corners -->
+      <line x1="418" y1="86" x2="416" y2="43" stroke="#7f8491" stroke-opacity="0.35" stroke-width="1.2" />
+      <line x1="418" y1="318" x2="416" y2="361" stroke="#7f8491" stroke-opacity="0.35" stroke-width="1.2" />
+    </g>
+  </g>
+
+  <!-- ==================== 2. ICONIC SCALLOPED PENDULUM BEZEL & 4 LUGS ==================== -->
+  <g id="bezelFrame" filter="url(#bezelShadow)">
+    <!-- Main Scalloped Outer Bezel Body -->
+    <path d="M 116,86 L 280,86 C 302,86 316,100 316,120 L 316,133 C 316,141 307,145 307,156 L 307,168 C 307,179 316,183 316,192 L 316,208 C 316,217 307,221 307,232 L 307,244 C 307,255 316,259 316,267 L 316,280 C 316,300 302,314 280,314 L 116,314 C 94,314 80,300 80,280 L 80,267 C 80,259 89,255 89,244 L 89,232 C 89,221 80,217 80,208 L 80,192 C 80,183 89,179 89,168 L 89,156 C 89,145 80,141 80,133 L 80,120 C 80,100 94,86 116,86 Z" fill="url(#bezelOuterGrad)" stroke="#021f42" stroke-width="1.6" stroke-linejoin="round" />
+
+    <!-- Specular Curved Highlight along Outer Bezel Top-Left Rim -->
+    <path d="M 85,120 C 85,103 97,91 116,91 L 280,91 C 296,91 307,99 310,113"
+          fill="none" stroke="#6eb4f5" stroke-opacity="0.52" stroke-width="3.2" stroke-linecap="round" />
+
+    <!-- 4 Raised Bezel Lugs (2 Top, 2 Bottom) -->
+    <g id="bezelLugs">
+      <rect x="136" y="70.5" width="22" height="23.5" rx="5.5" fill="url(#bezelLugGrad)" stroke="#021f42" stroke-width="1.4" />
+      <rect x="139" y="73" width="16" height="4.5" rx="2" fill="#6eb4f5" fill-opacity="0.52" />
+      <rect x="238" y="70.5" width="22" height="23.5" rx="5.5" fill="url(#bezelLugGrad)" stroke="#021f42" stroke-width="1.4" />
+      <rect x="241" y="73" width="16" height="4.5" rx="2" fill="#6eb4f5" fill-opacity="0.52" />
+
+      <rect x="136" y="306" width="22" height="23.5" rx="5.5" fill="url(#bezelLugGrad)" stroke="#021f42" stroke-width="1.4" />
+      <rect x="139" y="308.5" width="16" height="4.5" rx="2" fill="#6eb4f5" fill-opacity="0.38" />
+      <rect x="238" y="306" width="22" height="23.5" rx="5.5" fill="url(#bezelLugGrad)" stroke="#021f42" stroke-width="1.4" />
+      <rect x="241" y="308.5" width="16" height="4.5" rx="2" fill="#6eb4f5" fill-opacity="0.38" />
+    </g>
+
+    <!-- Deep 3D Sloped Inner Bezel Funnel framing the Color LCD -->
+    <path d="M 122,99 L 274,99 C 290,99 299,108 299,124 L 299,276 C 299,292 290,301 274,301 L 122,301 C 106,301 97,292 97,276 L 97,124 C 97,108 106,99 122,99 Z" fill="url(#bezelSlopeGrad)" stroke="#6eb4f5" stroke-opacity="0.38" stroke-width="1.4" />
+    <path d="M 122,99 L 274,99 C 290,99 299,108 299,124 L 299,276 C 299,292 290,301 274,301 L 122,301 C 106,301 97,292 97,276 L 97,124 C 97,108 106,99 122,99 Z" fill="none" stroke="#000000" stroke-opacity="0.22" stroke-width="1.2" transform="translate(0, 1.0)" />
+  </g>
+
+  <!-- ==================== 3. RECESSED SQUARE COLOR LCD SCREEN (OFF STATE) ==================== -->
+  <rect x="114.5" y="116" width="167" height="168" rx="10" ry="10" fill="#000000" fill-opacity="0.38" />
+  <g filter="url(#screenInset)">
+    <rect id="reflector" x="118.5" y="120" width="159" height="160" rx="7.5" ry="7.5" fill="url(#screenOffGrad)" stroke="#1a1c20" stroke-width="1.8" />
+  </g>
+  <!-- Subtle glossy screen reflection -->
+  <path d="M 125,121 H 271 Q 276.5,121 276.5,126.5 V 178 L 119.5,222 V 126.5 Q 119.5,121 125,121 Z" fill="#ffffff" fill-opacity="0.055" />
+
+  <!-- ==================== 4. THREE VERTICAL BUTTONS & RESET BUTTON ==================== -->
+  <g id="buttons">
+    <g id="btnA" transform="translate(434, 123)">
+      <!-- Deep circular beveled button well -->
+      <circle cx="0" cy="0" r="29.0" fill="url(#wellGrad)" stroke="#888d99" stroke-opacity="0.55" stroke-width="1.2" />
+      <circle cx="0" cy="0" r="25.5" fill="#000000" fill-opacity="0.32" />
+      <!-- Tactile domed Pendulum button -->
+      <circle cx="0" cy="0" r="22.0" fill="url(#btnGrad)" stroke="#02264d" stroke-width="1.3" />
+      <ellipse cx="-5.5" cy="-6.5" rx="7.8" ry="3.8" fill="#ffffff" fill-opacity="0.42" transform="rotate(-28 -5.5 -6.5)" />
+    </g>
+    <g id="btnB" transform="translate(434, 200)">
+      <!-- Deep circular beveled button well -->
+      <circle cx="0" cy="0" r="29.0" fill="url(#wellGrad)" stroke="#888d99" stroke-opacity="0.55" stroke-width="1.2" />
+      <circle cx="0" cy="0" r="25.5" fill="#000000" fill-opacity="0.32" />
+      <!-- Tactile domed Pendulum button -->
+      <circle cx="0" cy="0" r="22.0" fill="url(#btnGrad)" stroke="#02264d" stroke-width="1.3" />
+      <ellipse cx="-5.5" cy="-6.5" rx="7.8" ry="3.8" fill="#ffffff" fill-opacity="0.42" transform="rotate(-28 -5.5 -6.5)" />
+    </g>
+    <g id="btnC" transform="translate(434, 277)">
+      <!-- Deep circular beveled button well -->
+      <circle cx="0" cy="0" r="29.0" fill="url(#wellGrad)" stroke="#888d99" stroke-opacity="0.55" stroke-width="1.2" />
+      <circle cx="0" cy="0" r="25.5" fill="#000000" fill-opacity="0.32" />
+      <!-- Tactile domed Pendulum button -->
+      <circle cx="0" cy="0" r="22.0" fill="url(#btnGrad)" stroke="#02264d" stroke-width="1.3" />
+      <ellipse cx="-5.5" cy="-6.5" rx="7.8" ry="3.8" fill="#ffffff" fill-opacity="0.42" transform="rotate(-28 -5.5 -6.5)" />
+    </g>
+    <!-- Smaller Recessed Reset Button between B and C -->
+    <g id="btnReset" transform="translate(398, 238)">
+      <circle cx="0" cy="0" r="13.5" fill="url(#wellGrad)" stroke="#888d99" stroke-opacity="0.55" stroke-width="1.0" />
+      <circle cx="0" cy="0" r="11.4" fill="#000000" fill-opacity="0.30" />
+      <circle cx="0" cy="0" r="9.2" fill="url(#rstGrad)" stroke="#02264d" stroke-width="1.1" />
+      <ellipse cx="-2.4" cy="-2.8" rx="3.2" ry="1.6" fill="#ffffff" fill-opacity="0.45" transform="rotate(-28 -2.4 -2.8)" />
+    </g>
+  </g>
+</svg>

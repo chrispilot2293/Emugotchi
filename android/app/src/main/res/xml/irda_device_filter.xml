@@ -14,7 +14,9 @@
     <usb-device vendor-id="1027" product-id="24596" /> <!-- 0403:6014 FTDI FT232H -->
     <usb-device vendor-id="1027" product-id="24597" /> <!-- 0403:6015 FTDI FT230X -->
     <usb-device vendor-id="4292" product-id="60000" /> <!-- 10C4:EA60 Silicon Labs CP210x -->
+    <usb-device vendor-id="4292" product-id="60016" /> <!-- 10C4:EA70 Silicon Labs CP2105 -->
     <usb-device vendor-id="6790" product-id="29987" /> <!-- 1A86:7523 WCH CH340 -->
+    <usb-device vendor-id="6790" product-id="21795" /> <!-- 1A86:5523 WCH CH341 -->
     <usb-device vendor-id="6790" product-id="21972" /> <!-- 1A86:55D4 WCH CH9102 -->
     <usb-device vendor-id="1659" product-id="8963" />  <!-- 067B:2303 Prolific PL2303 -->
 

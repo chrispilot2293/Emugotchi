@@ -30,7 +30,8 @@ class RemoteLinkManager(
     private val onDeliverClassicIr: (ByteArray) -> Unit,
     private val onDeliverClassicPin: (Int) -> Unit,
     private val onRemoteNfcTouchTriggered: () -> Unit,
-    private val onPeerAttachedStateChanged: (Boolean) -> Unit
+    private val onPeerAttachedStateChanged: (Boolean) -> Unit,
+    private val onDeliverColorSoundLink: (ByteArray) -> Unit = {}
 ) {
     private val _state = MutableStateFlow(RemoteLinkUiState())
     val state: StateFlow<RemoteLinkUiState> = _state.asStateFlow()
@@ -50,11 +51,16 @@ class RemoteLinkManager(
     private val txCounter = AtomicLong(0L)
     private val rxCounter = AtomicLong(0L)
 
-    // Coalescing scratch buffers for bursty IR UART / GPIO envelopes (accessed only on txExecutor)
+    // Multi-peer map for P's 3-way (keyed by deviceName + modelId)
+    private val connectedPeersMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    // Coalescing scratch buffers for bursty IR UART / GPIO / Classic IR envelopes (accessed only on txExecutor)
     private val irUartBuf = java.io.ByteArrayOutputStream(256)
     private var irUartFlushTask: ScheduledFuture<*>? = null
     private val gpioIrBuf = java.io.ByteArrayOutputStream(256)
     private var gpioIrFlushTask: ScheduledFuture<*>? = null
+    private val classicIrBuf = java.io.ByteArrayOutputStream(128)
+    private var classicIrFlushTask: ScheduledFuture<*>? = null
 
     /**
      * Virtual [KotlinColorCore] proxy peer passed to `activeColorCore.setLinkPeer(remoteColorPeer)`.
@@ -101,6 +107,12 @@ class RemoteLinkManager(
             val copy = data.copyOf()
             sendAsync(EmugotchiLinkProtocol.TYPE_UART_RAW, copy)
         }
+
+        override fun receiveSoundLinkTones(data: ByteArray) {
+            if (data.isEmpty()) return
+            val copy = data.copyOf()
+            sendAsync(EmugotchiLinkProtocol.TYPE_SOUND_LINK_TONES, copy)
+        }
     }
 
     /**
@@ -128,7 +140,7 @@ class RemoteLinkManager(
         override fun onPeerIrBytes(data: ByteArray) {
             if (data.isEmpty()) return
             val copy = data.copyOf()
-            sendAsync(EmugotchiLinkProtocol.TYPE_CLASSIC_IR, copy)
+            enqueueCoalescedClassicIr(copy)
         }
 
         override fun onPeerPinState(pinLevel: Int) {
@@ -403,7 +415,16 @@ class RemoteLinkManager(
             EmugotchiLinkProtocol.TYPE_HELLO -> {
                 val info = EmugotchiLinkProtocol.decodeHello(packet.payload) ?: return
                 val wasFirstHello = peerHelloReceived.compareAndSet(false, true)
+                val peerKey = "${info.deviceName}|${info.modelId}"
+                val peerLabel = if (info.displayName.isNotBlank()) "${info.deviceName.ifBlank { "Friend" }} (${info.displayName})" else info.deviceName.ifBlank { "Friend" }
+                connectedPeersMap[peerKey] = peerLabel
+                val peerNames = connectedPeersMap.values.toList()
                 val (compat, note) = compatibilityChecker(info)
+                val multiNote = if (peerNames.size >= 2) {
+                    "Linked with ${peerNames.size} peers: ${peerNames.joinToString(", ")}"
+                } else {
+                    note
+                }
                 _state.update {
                     it.copy(
                         phase = RemoteLinkPhase.CONNECTED,
@@ -411,7 +432,9 @@ class RemoteLinkManager(
                         peerModelName = info.displayName,
                         peerModelId = info.modelId,
                         isPeerCompatible = compat,
-                        statusNote = note
+                        connectedPeerCount = peerNames.size,
+                        connectedPeerNames = peerNames,
+                        statusNote = multiNote
                     )
                 }
                 if (wasFirstHello) {
@@ -432,6 +455,7 @@ class RemoteLinkManager(
             }
             EmugotchiLinkProtocol.TYPE_BYE -> {
                 val msg = if (packet.payload.isNotEmpty()) String(packet.payload, Charsets.UTF_8) else "Friend disconnected"
+                connectedPeersMap.clear()
                 cleanupTransportOnly()
                 onPeerAttachedStateChanged(false)
                 _state.update {
@@ -442,6 +466,8 @@ class RemoteLinkManager(
                         peerDeviceName = "",
                         peerModelName = "",
                         peerModelId = "",
+                        connectedPeerCount = 0,
+                        connectedPeerNames = emptyList(),
                         rttMs = -1,
                         statusNote = msg
                     )
@@ -449,7 +475,20 @@ class RemoteLinkManager(
             }
             EmugotchiLinkProtocol.TYPE_IR_UART -> {
                 bumpRxCount()
-                onDeliverColorIrUart(packet.payload)
+                val curState = _state.value
+                val localKey = localHelloProvider()?.colorDeviceKey?.lowercase().orEmpty()
+                val isMeetsLink = localKey == "on_meets" || localKey == "on" || localKey == "meets" ||
+                    curState.peerModelId.contains("meets", ignoreCase = true) ||
+                    curState.peerModelId.contains("tamagotchi_on", ignoreCase = true) ||
+                    curState.peerModelId.contains("some", ignoreCase = true)
+                if (curState.transportKind == MultiplayerTransportKind.WIFI_LAN && isMeetsLink) {
+                    // Meets/ON GPBT03 IR stack takes ~6-8 ms to switch from TX to RX after sending a frame;
+                    // sub-millisecond Wi-Fi LAN replies can otherwise arrive while the receiver is still closed!
+                    val payloadCopy = packet.payload.copyOf()
+                    txExecutor.schedule({ onDeliverColorIrUart(payloadCopy) }, 8L, TimeUnit.MILLISECONDS)
+                } else {
+                    onDeliverColorIrUart(packet.payload)
+                }
             }
             EmugotchiLinkProtocol.TYPE_IR_GPIO -> {
                 bumpRxCount()
@@ -481,6 +520,10 @@ class RemoteLinkManager(
             EmugotchiLinkProtocol.TYPE_NFC_TOUCH_TRIGGER -> {
                 bumpRxCount()
                 onRemoteNfcTouchTriggered()
+            }
+            EmugotchiLinkProtocol.TYPE_SOUND_LINK_TONES -> {
+                bumpRxCount()
+                onDeliverColorSoundLink(packet.payload)
             }
         }
     }
@@ -520,7 +563,8 @@ class RemoteLinkManager(
             if (endsFrame || irUartBuf.size() >= 128) {
                 flushIrUartLocked()
             } else if (irUartFlushTask == null) {
-                irUartFlushTask = txExecutor.schedule({ flushIrUartLocked() }, 3L, TimeUnit.MILLISECONDS)
+                val delayMs = if (activeTransport?.kind == MultiplayerTransportKind.BLUETOOTH) 2L else 3L
+                irUartFlushTask = txExecutor.schedule({ flushIrUartLocked() }, delayMs, TimeUnit.MILLISECONDS)
             }
         }
     }
@@ -539,10 +583,13 @@ class RemoteLinkManager(
     private fun enqueueCoalescedGpioIr(data: ByteArray) {
         txExecutor.execute {
             gpioIrBuf.write(data)
-            if (gpioIrBuf.size() >= 128) {
+            val isBt = activeTransport?.kind == MultiplayerTransportKind.BLUETOOTH
+            val maxBatch = if (isBt) 64 else 128
+            if (gpioIrBuf.size() >= maxBatch) {
                 flushGpioIrLocked()
             } else if (gpioIrFlushTask == null) {
-                gpioIrFlushTask = txExecutor.schedule({ flushGpioIrLocked() }, 4L, TimeUnit.MILLISECONDS)
+                val delayMs = if (isBt) 2L else 4L
+                gpioIrFlushTask = txExecutor.schedule({ flushGpioIrLocked() }, delayMs, TimeUnit.MILLISECONDS)
             }
         }
     }
@@ -554,6 +601,30 @@ class RemoteLinkManager(
         val out = gpioIrBuf.toByteArray()
         gpioIrBuf.reset()
         if (activeTransport?.sendPacket(EmugotchiLinkProtocol.TYPE_IR_GPIO, out) == true) {
+            bumpTxCount()
+        }
+    }
+
+    private fun enqueueCoalescedClassicIr(data: ByteArray) {
+        txExecutor.execute {
+            classicIrBuf.write(data)
+            if (classicIrBuf.size() >= 48) {
+                flushClassicIrLocked()
+            } else if (classicIrFlushTask == null) {
+                // Coalesce 1-byte SPLB32 IR bursts into a single RFCOMM/TCP frame so V3/Uratama never
+                // fragments mid-packet across Bluetooth radio intervals!
+                classicIrFlushTask = txExecutor.schedule({ flushClassicIrLocked() }, 4L, TimeUnit.MILLISECONDS)
+            }
+        }
+    }
+
+    private fun flushClassicIrLocked() {
+        classicIrFlushTask?.cancel(false)
+        classicIrFlushTask = null
+        if (classicIrBuf.size() <= 0) return
+        val out = classicIrBuf.toByteArray()
+        classicIrBuf.reset()
+        if (activeTransport?.sendPacket(EmugotchiLinkProtocol.TYPE_CLASSIC_IR, out) == true) {
             bumpTxCount()
         }
     }
@@ -584,6 +655,7 @@ class RemoteLinkManager(
         heartbeatTask?.cancel(false)
         heartbeatTask = null
         peerHelloReceived.set(false)
+        connectedPeersMap.clear()
         val t = activeTransport
         activeTransport = null
         t?.close()

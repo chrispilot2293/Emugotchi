@@ -27,7 +27,7 @@ import kotlin.math.abs
  *   (`JSR $A548` / `JSR $A606`) via [setLinkPeer]
  */
 class T7ColorCore private constructor(
-    private val rom: ByteArray,
+    internal val rom: ByteArray,
     val isFriends: Boolean,
     private val defaultSavPath: String?
 ) : KotlinColorCore {

@@ -36,11 +36,18 @@ object EmugotchiLinkProtocol {
     const val TYPE_PING: Int = 0x09
     const val TYPE_PONG: Int = 0x0A
     const val TYPE_BYE: Int = 0x0B
+    const val TYPE_SOUND_LINK_TONES: Int = 0x0C
 
     private const val ROOM_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+    private const val INVITE_PREFIX = "EMUG1-"
     private val rng = SecureRandom()
 
     data class LinkPacket(val type: Int, val payload: ByteArray)
+
+    data class InviteInfo(
+        val relayUrl: String,
+        val roomCode: String
+    )
 
     data class HelloInfo(
         val modelId: String,
@@ -65,6 +72,30 @@ object EmugotchiLinkProtocol {
     fun formatRoomCode(code: String): String {
         val norm = normalizeRoomCode(code)
         return if (norm.length == 6) "${norm.substring(0, 3)}-${norm.substring(3)}" else norm
+    }
+
+    /** Encodes a relay server URL + room code into a compact single-paste invite code (`EMUG1-...`). */
+    fun encodeInviteCode(relayUrl: String, roomCode: String): String {
+        val raw = "${relayUrl.trim()}|${normalizeRoomCode(roomCode)}".toByteArray(Charsets.UTF_8)
+        val b64 = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(raw)
+        return "$INVITE_PREFIX$b64"
+    }
+
+    /** Decodes an `EMUG1-...` invite code back into `(relayUrl, roomCode)`, or returns null if invalid. */
+    fun decodeInviteCode(rawInput: String): InviteInfo? {
+        val cleaned = rawInput.trim()
+        if (!cleaned.startsWith(INVITE_PREFIX, ignoreCase = true)) return null
+        val body = cleaned.substring(INVITE_PREFIX.length).trim()
+        if (body.isEmpty()) return null
+        val decoded = runCatching {
+            String(java.util.Base64.getUrlDecoder().decode(body), Charsets.UTF_8)
+        }.getOrNull() ?: return null
+        val sep = decoded.lastIndexOf('|')
+        if (sep <= 0 || sep >= decoded.length - 1) return null
+        val url = decoded.substring(0, sep).trim()
+        val room = normalizeRoomCode(decoded.substring(sep + 1))
+        if (url.isEmpty() || room.length < 4) return null
+        return InviteInfo(relayUrl = url, roomCode = room)
     }
 
     fun encodeFrame(type: Int, payload: ByteArray): ByteArray {

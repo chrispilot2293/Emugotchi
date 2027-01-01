@@ -336,8 +336,12 @@ class S1C33ColorCore private constructor(
 
     override fun setExternalIrBridge(bridge: com.brickemupy.android.cores.ExternalIrBridge?) {
         periph.externalIrBridge = bridge
-        state.irFast = (bridge != null && !state.dev.irGpio && !state.dev.nfcPn512)
+        state.irFast = (bridge?.isIrHardwareConnected() == true && !state.dev.irGpio && !state.dev.nfcPn512)
     }
+
+    /** Internal access for TamaModsManager (Ezgotchi +9,999 GP / Tap to Pet / .tmod patches). */
+    internal fun getS1C33State(): S1C33State = state
+    internal fun getS1C33Mem(): S1C33Mem = mem
 
     override fun receiveIrBytes(data: ByteArray) {
         state.link.enqueueRxBytes(data)

@@ -33,14 +33,23 @@ import com.brickemupy.android.renderer.BrickHandheldView
 import com.brickemupy.android.renderer.BrickSvgScene
 import android.hardware.usb.UsbDevice
 import com.brickemupy.android.BuildConfig
+import com.brickemupy.android.cores.capybara.CapybaraColorCore
+import com.brickemupy.android.cores.mods.TamaModsManager
+import com.brickemupy.android.cores.nijiiro.MeetsBleGattServer
+import com.brickemupy.android.cores.nijiiro.MeetsBleUiState
+import com.brickemupy.android.cores.nijiiro.NijiiroColorCore
 import com.brickemupy.android.irda.UsbIrdaDeviceInfo
 import com.brickemupy.android.irda.UsbIrdaManager
 import com.brickemupy.android.irda.UsbIrdaState
 import com.brickemupy.android.multiplayer.DiscoveredPeer
+import com.brickemupy.android.multiplayer.EmbeddedRelayServer
+import com.brickemupy.android.multiplayer.EmbeddedRelayUiState
 import com.brickemupy.android.multiplayer.EmugotchiLinkProtocol
 import com.brickemupy.android.multiplayer.LanLinkTransport
 import com.brickemupy.android.multiplayer.RemoteLinkManager
 import com.brickemupy.android.multiplayer.RemoteLinkUiState
+import com.brickemupy.android.uart.UsbSerialUartManager
+import com.brickemupy.android.uart.UsbUartUiState
 import com.brickemupy.android.util.AppUpdateManager
 import com.brickemupy.android.util.AppUpdateUiState
 import com.brickemupy.android.util.PhoneAttentionNotifier
@@ -108,6 +117,15 @@ data class EmulatorUiState(
     val linkedPeerGame: BrickGameEntry? = null,
     val linkedPeerScene: BrickSvgScene? = null,
     val remoteLinkState: RemoteLinkUiState = RemoteLinkUiState(),
+    val embeddedRelayState: EmbeddedRelayUiState = EmbeddedRelayUiState(),
+    val meetsBleState: MeetsBleUiState = MeetsBleUiState(),
+    val usbUartState: UsbUartUiState = UsbUartUiState(),
+    val availableMods: List<TamaModsManager.ModCatalogEntry> = emptyList(),
+    val ezgotchiPoints: TamaModsManager.PointsSnapshot? = null,
+    val ezgotchiSupported: Boolean = false,
+    val tapToPetSupported: Boolean = false,
+    val tapToPetEnabled: Boolean = false,
+    val tmodSupported: Boolean = false,
     val pixCameraLive: Boolean = false,
     val pixCameraPermissionGranted: Boolean = false,
     val pixCameraStatus: String? = null,
@@ -264,8 +282,20 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
+        },
+        onDeliverColorSoundLink = { bytes ->
+            if (isColorSessionActive) colorSession.deliverRemoteSoundLinkTones(bytes)
         }
     )
+
+    private val embeddedRelayServer = EmbeddedRelayServer()
+    private val meetsBleServer = MeetsBleGattServer(appContext)
+    private val usbSerialUartManager = UsbSerialUartManager(appContext) { rxBytes ->
+        if (isColorSessionActive) {
+            colorSession.deliverRemoteUartBytes(rxBytes)
+        }
+    }
+    private val appliedTmodBackups = LinkedHashMap<String, TamaModsManager.AppliedModBackup>()
 
     private val attentionDetector = AttentionCallDetector { reason ->
         val active = _uiState.value.activeGame ?: return@AttentionCallDetector
@@ -318,6 +348,21 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             remoteLinkManager.state.collect { rState ->
                 _uiState.update { it.copy(remoteLinkState = rState) }
+            }
+        }
+        viewModelScope.launch {
+            embeddedRelayServer.state.collect { srvState ->
+                _uiState.update { it.copy(embeddedRelayState = srvState) }
+            }
+        }
+        viewModelScope.launch {
+            meetsBleServer.state.collect { bleState ->
+                _uiState.update { it.copy(meetsBleState = bleState) }
+            }
+        }
+        viewModelScope.launch {
+            usbSerialUartManager.state.collect { uartState ->
+                _uiState.update { it.copy(usbUartState = uartState) }
             }
         }
         _uiState.update {
@@ -601,13 +646,13 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     val savedState = withContext(Dispatchers.IO) { repository.loadStateBytes(entry.id) }
                     val shells = repository.listShellOptionsForGame(entry)
                     val activeShellSpec = prefs.deviceShellOverrides[entry.id] ?: ""
-                    val vdpFiles = if (entry.isPsTama || entry.isTamaGoTama) {
+                    val vdpFiles = if (entry.isPsTama || entry.isTamaGoTama || entry.isTouchScreenTama) {
                         prefs.vdpPathsFor(entry.id).map { File(it) }.filter { it.exists() && it.length() > 0L }
                     } else emptyList()
                     val vdpByteList = vdpFiles.mapNotNull { f ->
                         withContext(Dispatchers.IO) { runCatching { f.readBytes() }.getOrNull() }
                     }
-                    val activeVdpName = if (entry.isTamaGoTama) {
+                    val activeVdpName = if (entry.isTamaGoTama || entry.isTouchScreenTama) {
                         vdpFiles.firstOrNull()?.nameWithoutExtension
                     } else {
                         formatVdpSummary(vdpFiles)
@@ -616,6 +661,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                         withContext(Dispatchers.IO) { repository.listTamaGoFigures() }
                     } else emptyList()
 
+                    appliedTmodBackups.clear()
                     attentionDetector.resetForSession(
                         prepared.svgScene,
                         hasDedicatedAttentionIcon = !entry.usesFramebufferEngine
@@ -672,6 +718,14 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                                 }
                                 colorSession.setSpeed(prefs.emulationSpeed)
                                 colorSession.setExternalIrBridge(usbIrdaManager)
+                                // Wire MyMeets / Mixing Meets BLE module if enabled & running Meets/ON/Some
+                                (colorSession.getActiveCore() as? NijiiroColorCore)?.let { nij ->
+                                    nij.attachBleModule(if (meetsBleServer.state.value.enabled) meetsBleServer.module else null)
+                                }
+                                // Wire real hardware USB-UART bridge for Paradise & My Lab
+                                (colorSession.getActiveCore() as? CapybaraColorCore)?.let { capy ->
+                                    capy.setExternalUartBridge(usbSerialUartManager)
+                                }
                                 if (remoteLinkManager.state.value.isConnected) {
                                     colorSession.setRemoteLinkPeer(remoteLinkManager.remoteColorPeer)
                                 }
@@ -702,6 +756,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                             loadingStatusText = "Powering up handheld…"
                         )
                     }
+                    refreshModsState()
 
                     // If a Wear OS watch is actively mirroring or Watch Face is subscribed, push the newly selected handheld live!
                     if (PhoneWearMirrorHub.hasAnyWearConsumers()) {
@@ -1218,13 +1273,55 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     fun triggerHaptic(strength: HapticStrength) {
         if (strength == HapticStrength.OFF) return
-        val vib = vibrator ?: return
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vib.vibrate(VibrationEffect.createOneShot(strength.durationMs, strength.amplitude))
-            } else {
+        val vib = vibrator
+        var vibrated = false
+        if (vib != null && vib.hasVibrator()) {
+            runCatching {
+                when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                        val attrs = android.os.VibrationAttributes.Builder()
+                            .setUsage(android.os.VibrationAttributes.USAGE_TOUCH)
+                            .build()
+                        vib.vibrate(
+                            VibrationEffect.createOneShot(strength.durationMs, strength.amplitude),
+                            attrs
+                        )
+                        vibrated = true
+                    }
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
+                        @Suppress("DEPRECATION")
+                        val audioAttrs = android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                        @Suppress("DEPRECATION")
+                        vib.vibrate(
+                            VibrationEffect.createOneShot(strength.durationMs, strength.amplitude),
+                            audioAttrs
+                        )
+                        vibrated = true
+                    }
+                    else -> {
+                        @Suppress("DEPRECATION")
+                        vib.vibrate(strength.durationMs)
+                        vibrated = true
+                    }
+                }
+            }
+        }
+        if (!vibrated) {
+            handheldViewRef?.get()?.post {
+                val flag = if (strength == HapticStrength.STRONG) {
+                    android.view.HapticFeedbackConstants.LONG_PRESS
+                } else {
+                    android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                }
                 @Suppress("DEPRECATION")
-                vib.vibrate(strength.durationMs)
+                handheldViewRef?.get()?.performHapticFeedback(
+                    flag,
+                    android.view.HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING or
+                        android.view.HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+                )
             }
         }
     }
@@ -1507,6 +1604,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     activeScene = newScene ?: it.activeScene,
                     availableShells = shells,
                     activeShellSpec = spec,
+                    pressedButtonIds = emptySet(),
                     statusMessage = "Shell switched to $label"
                 )
             }
@@ -1542,11 +1640,39 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     fun onAttachVdpFilesForActiveGame(uris: List<Uri>) {
         val active = _uiState.value.activeGame ?: return
-        if (!active.isPsTama) {
-            _uiState.update { it.copy(statusMessage = "Virtual Deco Pierce is only supported on Tamagotchi P's") }
+        if (!active.isPsTama && !active.isTouchScreenTama) {
+            _uiState.update { it.copy(statusMessage = "Virtual Deco Pierce / TamaSmaCard is only supported on Tamagotchi P's and Smart") }
             return
         }
         if (uris.isEmpty()) return
+        if (active.isTouchScreenTama) {
+            viewModelScope.launch {
+                try {
+                    val uri = uris.first()
+                    val path = repository.importVdpFileForGame(active.id, uri)
+                    val bytes = withContext(Dispatchers.IO) { File(path).readBytes() }
+                    val ok = withContext(Dispatchers.IO) { colorSession.attachVdp(bytes) }
+                    if (ok) {
+                        settingsStore.setDeviceVdpPaths(active.id, listOf(path))
+                        val label = path.substringAfterLast('/').substringAfter('_').substringBeforeLast('.')
+                        _uiState.update {
+                            it.copy(
+                                activeVdpName = label,
+                                statusMessage = "Inserted TamaSmaCard: $label (unlimited uses!)"
+                            )
+                        }
+                    } else {
+                        withContext(Dispatchers.IO) { runCatching { File(path).delete() } }
+                        _uiState.update {
+                            it.copy(errorMessage = "Not a valid TamaSmaCard .bin file (must be 128 KB–4 MB power-of-2 dump with BANDAINTPD header).")
+                        }
+                    }
+                } catch (e: Exception) {
+                    _uiState.update { it.copy(errorMessage = "Could not insert TamaSmaCard: ${e.message}") }
+                }
+            }
+            return
+        }
         viewModelScope.launch {
             try {
                 val attachedPaths = mutableListOf<String>()
@@ -1598,7 +1724,11 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
             _uiState.update {
                 it.copy(
                     activeVdpName = null,
-                    statusMessage = if (active.isTamaGoTama) "Removed Gotchi Figure" else "Ejected Virtual Deco Pierce"
+                    statusMessage = when {
+                        active.isTamaGoTama -> "Removed Gotchi Figure"
+                        active.isTouchScreenTama -> "Ejected TamaSmaCard"
+                        else -> "Ejected Virtual Deco Pierce"
+                    }
                 )
             }
         }
@@ -2623,10 +2753,237 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         remoteLinkManager.disconnect(silent = false)
     }
 
+    // -------------------------------------------------------------------------
+    // Experimental On-Device Local Online Relay Server & Shareable Invite Codes
+    // -------------------------------------------------------------------------
+
+    fun startEmbeddedRelayServer(port: Int = EmbeddedRelayServer.DEFAULT_PORT, publicHostOverride: String = "") {
+        viewModelScope.launch(Dispatchers.IO) {
+            val room = EmugotchiLinkProtocol.generateRoomCode()
+            val ok = embeddedRelayServer.start(port = port, roomCode = room, publicHostOverride = publicHostOverride)
+            if (ok) {
+                val localUrl = "ws://127.0.0.1:${embeddedRelayServer.boundPort}"
+                withContext(Dispatchers.Main) {
+                    joinOnlineRoom(localUrl, room)
+                    _uiState.update {
+                        it.copy(statusMessage = "Local relay server started on port ${embeddedRelayServer.boundPort} — share your Invite Code!")
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopEmbeddedRelayServer() {
+        viewModelScope.launch(Dispatchers.IO) {
+            embeddedRelayServer.stop()
+        }
+        if (_uiState.value.remoteLinkState.transportKind == com.brickemupy.android.multiplayer.MultiplayerTransportKind.ONLINE_RELAY) {
+            remoteLinkManager.disconnect(silent = false)
+        }
+    }
+
+    fun updateEmbeddedRelayHost(publicHostOverride: String) {
+        embeddedRelayServer.updatePublicHost(publicHostOverride)
+    }
+
+    fun joinWithInviteCode(rawInvite: String): Boolean {
+        val decoded = EmugotchiLinkProtocol.decodeInviteCode(rawInvite)
+        if (decoded == null) {
+            _uiState.update { it.copy(errorMessage = "Invalid Invite Code. Paste a full EMUG1-... code shared by the host.") }
+            return false
+        }
+        val (url, room) = decoded
+        joinOnlineRoom(url, room)
+        _uiState.update { it.copy(statusMessage = "Joining invited room ${EmugotchiLinkProtocol.formatRoomCode(room)}...") }
+        return true
+    }
+
+    // -------------------------------------------------------------------------
+    // MyMeets / Mixing Meets BLE Peripheral Bridge (ON / Meets / Some)
+    // -------------------------------------------------------------------------
+
+    fun toggleMeetsBleServer(enable: Boolean) {
+        val core = colorSession.getActiveCore() as? NijiiroColorCore
+        if (enable) {
+            val started = meetsBleServer.start()
+            if (started) {
+                core?.attachBleModule(meetsBleServer.module)
+                _uiState.update { it.copy(statusMessage = "MyMeets / Mixing Meets BLE ready — open App on your Meets/ON!") }
+            }
+        } else {
+            core?.attachBleModule(null)
+            meetsBleServer.stop()
+            _uiState.update { it.copy(statusMessage = "MyMeets / Mixing Meets BLE turned off") }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Real Hardware USB-UART Bridge (Paradise & Paradise My Lab)
+    // -------------------------------------------------------------------------
+
+    fun scanUsbUartDevices() {
+        usbSerialUartManager.scanDevices()
+    }
+
+    fun connectUsbUart() {
+        val ok = usbSerialUartManager.connect()
+        if (ok) {
+            (colorSession.getActiveCore() as? CapybaraColorCore)?.setExternalUartBridge(usbSerialUartManager)
+            _uiState.update { it.copy(statusMessage = "Connected USB-UART at ${usbSerialUartManager.state.value.baudRate} baud") }
+        }
+    }
+
+    fun disconnectUsbUart() {
+        usbSerialUartManager.disconnect()
+        _uiState.update { it.copy(statusMessage = "Disconnected USB-UART hardware link") }
+    }
+
+    fun setUsbUartBaud(baud: Int) {
+        usbSerialUartManager.setBaudRate(baud)
+    }
+
+    // -------------------------------------------------------------------------
+    // TamaCube Mods (Ezgotchi +9,999 GP, Tap to Pet, Bundled & Custom .tmod)
+    // -------------------------------------------------------------------------
+
+    fun refreshModsState() {
+        val active = _uiState.value.activeGame
+        val core = if (isColorSessionActive) colorSession.getActiveCore() else null
+        viewModelScope.launch(Dispatchers.IO) {
+            val ezSup = TamaModsManager.supportsEzgotchi(core)
+            val petSup = TamaModsManager.supportsTapToPet(core, active?.colorDeviceKeyOverride)
+            val tmodSup = TamaModsManager.supportsTmodPatches(core)
+            val pts = if (ezSup) runCatching { TamaModsManager.readPoints(core) }.getOrNull() else null
+            val allowedDevs = if (active != null) {
+                TamaModsManager.tamaCubeModDeviceKeys(core, active.id, active.colorDeviceKeyOverride)
+            } else emptyList()
+            val allMods = TamaModsManager.loadAvailableTmods(appContext)
+            val catalogEntries = allMods.map { mod ->
+                val applied = appliedTmodBackups.containsKey(mod.fileName)
+                val fit = when {
+                    applied -> TamaModsManager.ModFit.FITS
+                    core == null || !tmodSup -> TamaModsManager.ModFit.OTHER_GAME
+                    else -> {
+                        val romArr = when (core) {
+                            is com.brickemupy.android.cores.s1c33.S1C33ColorCore -> core.getS1C33State().rom
+                            is NijiiroColorCore -> core.getMachine().sys.ram
+                            else -> null
+                        }
+                        val romLen = when (core) {
+                            is com.brickemupy.android.cores.s1c33.S1C33ColorCore -> core.getS1C33State().rom.size
+                            is NijiiroColorCore -> com.brickemupy.android.cores.nijiiro.NijiiroConst.FLASH_SIZE
+                            else -> 0
+                        }
+                        if (romArr != null && romLen > 0) {
+                            TamaModsManager.matchTmod(mod, romArr, romLen, allowedDevs).first
+                        } else TamaModsManager.ModFit.OTHER_GAME
+                    }
+                }
+                TamaModsManager.ModCatalogEntry(
+                    fileName = mod.fileName,
+                    name = mod.name,
+                    author = mod.author,
+                    about = mod.about,
+                    version = mod.version,
+                    supportedDevices = mod.supportedDevices,
+                    isBundled = mod.isBundled,
+                    fit = fit,
+                    isApplied = applied
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    availableMods = catalogEntries,
+                    ezgotchiPoints = pts,
+                    ezgotchiSupported = ezSup,
+                    tapToPetSupported = petSup,
+                    tmodSupported = tmodSup
+                )
+            }
+        }
+    }
+
+    fun giveEzgotchiPoints() {
+        val core = if (isColorSessionActive) colorSession.getActiveCore() else null
+        viewModelScope.launch(Dispatchers.IO) {
+            val (ok, msg) = TamaModsManager.addEzgotchiPoints(core)
+            val updatedPts = runCatching { TamaModsManager.readPoints(core) }.getOrNull()
+            _uiState.update {
+                it.copy(
+                    ezgotchiPoints = updatedPts,
+                    statusMessage = if (ok) msg else null,
+                    errorMessage = if (!ok) msg else null
+                )
+            }
+        }
+    }
+
+    fun toggleTapToPet(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                tapToPetEnabled = enabled,
+                statusMessage = if (enabled) "Tap to Pet enabled — tap the Tamagotchi screen while in its room" else "Tap to Pet disabled"
+            )
+        }
+    }
+
+    fun toggleTmodPatch(fileName: String) {
+        val active = _uiState.value.activeGame ?: return
+        val core = if (isColorSessionActive) colorSession.getActiveCore() else null
+        if (core == null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = appliedTmodBackups.remove(fileName)
+            if (existing != null) {
+                TamaModsManager.revertTmodFromCore(existing, core)
+                _uiState.update { it.copy(statusMessage = "Disabled mod: ${existing.modName}") }
+            } else {
+                val mod = TamaModsManager.loadAvailableTmods(appContext).firstOrNull { it.fileName == fileName }
+                if (mod == null) {
+                    _uiState.update { it.copy(errorMessage = "Mod file not found: $fileName") }
+                    return@launch
+                }
+                val allowed = TamaModsManager.tamaCubeModDeviceKeys(core, active.id, active.colorDeviceKeyOverride)
+                val (backup, msg) = TamaModsManager.applyTmodToCore(mod, core, allowed)
+                if (backup != null) {
+                    appliedTmodBackups[fileName] = backup
+                    _uiState.update { it.copy(statusMessage = msg) }
+                } else {
+                    _uiState.update { it.copy(errorMessage = msg) }
+                }
+            }
+            refreshModsState()
+        }
+    }
+
+    fun importCustomTmod(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("Unable to read selected file")
+                val rawName = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "custom_mod.tmod"
+                val safeName = if (rawName.endsWith(".tmod", ignoreCase = true)) rawName else "$rawName.tmod"
+                val parsed = TamaModsManager.parseTmod(bytes, safeName, isBundled = false)
+                if (parsed == null) {
+                    _uiState.update { it.copy(errorMessage = "Selected file is not a valid TamaCube .tmod package.") }
+                    return@launch
+                }
+                val dest = File(TamaModsManager.userModsDir(appContext), safeName)
+                dest.writeBytes(bytes)
+                _uiState.update { it.copy(statusMessage = "Imported mod: ${parsed.name} (${parsed.version})") }
+                refreshModsState()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = "Could not import .tmod: ${e.message}") }
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         pixCameraController.stop()
         usbIrdaManager.unregister()
+        usbSerialUartManager.shutdown()
+        meetsBleServer.stop()
+        embeddedRelayServer.stop()
         remoteLinkManager.shutdown()
         PhoneWearMirrorHub.setMainAppForeground(false)
         PhoneWearMirrorHub.setKeepAliveEngineActive(false)

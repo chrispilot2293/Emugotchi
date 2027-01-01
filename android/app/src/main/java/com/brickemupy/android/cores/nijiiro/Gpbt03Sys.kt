@@ -989,7 +989,11 @@ class Gpbt03Sys(flashImage: ByteArray) : ArmBus {
 
     private fun timerRate(n: Int): Double {
         val clk = sysclk()
-        return if ((reg(timers[n].base) and 1) != 0) clk / 256.0 else clk / 2.0
+        val base = if ((reg(timers[n].base) and 1) != 0) clk / 256.0 else clk / 2.0
+        // TamaCube meets_link.cpp STACK_CLOCK_DIVIDER = 2:
+        // Timer 5 is the IrDA stack's 1 kHz timeout clock. Dividing by 2 during active virtual/network
+        // IR links lets 66 ms discovery windows reliably tolerate Wi-Fi, Bluetooth, and M!x turnaround!
+        return if (n == 5 && irLinkActive && !irFast && irClockDiv > 1) base / irClockDiv.toDouble() else base
     }
 
     fun timerPeriod(n: Int): Long {
@@ -1268,11 +1272,21 @@ class Gpbt03Sys(flashImage: ByteArray) : ArmBus {
     @Volatile
     var irFast: Boolean = false
     @Volatile
+    var irClockDiv: Int = 1
+    @Volatile
     var onIrTxByte: ((Byte) -> Unit)? = null
     @Volatile
     var onIrBaudChanged: ((Int) -> Unit)? = null
     @Volatile
     var onIrDiag: ((String) -> Unit)? = null
+    // ---- BLE Module SPI2 (0xC008_0000) for MyMeets / Mixing Meets (TamaCube meets_module.h) ----
+    @Volatile
+    var onBleModuleByte: ((Int) -> Int)? = null
+    @Volatile
+    var onBleModuleSelect: (() -> Unit)? = null
+
+    fun isIrPortOpen(): Boolean = (reg(UART_BASE + 0x08) and 0x1000) != 0
+
     private var lastNotifiedUartBaud: Int = -1
     private var lastIrDiagLine: String = ""
     private val uartRxLock = Any()
@@ -1624,7 +1638,8 @@ class Gpbt03Sys(flashImage: ByteArray) : ArmBus {
             0xC015_0000.toInt() -> flashSelect((nw and 0x40) != 0)
             0xC015_0008.toInt() -> flashXfer(nw and 0xFF)
             0xC008_0008.toInt() -> {
-                regs.put(SPI2_BASE + 0x10, SPI2_IDLE)
+                val reply = onBleModuleByte?.invoke(nw and 0xFF) ?: SPI2_IDLE
+                regs.put(SPI2_BASE + 0x10, reply and 0xFF)
                 regs.put(SPI2_BASE + 0x0C, reg(SPI2_BASE + 0x0C) or 1)
             }
             0xD050_0140.toInt() -> lcdWriteCtrl(nw)

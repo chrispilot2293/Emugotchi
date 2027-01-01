@@ -26,17 +26,32 @@ class LanLinkTransport private constructor(
 
     override val kind: MultiplayerTransportKind = MultiplayerTransportKind.WIFI_LAN
 
+    private class TcpPeer(
+        val socket: Socket,
+        val label: String,
+        val writeLock: Any = Any()
+    ) {
+        val out = socket.getOutputStream()
+        fun sendFrame(frame: ByteArray): Boolean = synchronized(writeLock) {
+            try {
+                out.write(frame)
+                out.flush()
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+        fun closeQuietly() {
+            runCatching { out.close() }
+            runCatching { socket.close() }
+        }
+    }
+
     private val closed = AtomicBoolean(false)
-    private val writeLock = Any()
+    private val peers = java.util.concurrent.CopyOnWriteArrayList<TcpPeer>()
 
     @Volatile
     private var serverSocket: ServerSocket? = null
-
-    @Volatile
-    private var clientSocket: Socket? = null
-
-    @Volatile
-    private var outStream: DataOutputStream? = null
 
     private var nsdManager: NsdManager? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
@@ -53,15 +68,34 @@ class LanLinkTransport private constructor(
                 registerNsdService(deviceName, modelName, port)
                 listener.onTransportReady(hint)
 
-                val sock = ss.accept()
-                if (closed.get()) {
-                    runCatching { sock.close() }
-                    return@Thread
+                // Accept up to 3 simultaneous peers so Tamagotchi P's 3-way connection works over Wi-Fi LAN!
+                while (!closed.get()) {
+                    val sock = try {
+                        ss.accept()
+                    } catch (_: Exception) {
+                        break
+                    }
+                    if (closed.get()) {
+                        runCatching { sock.close() }
+                        break
+                    }
+                    if (peers.size >= 3) {
+                        runCatching { sock.close() }
+                        continue
+                    }
+                    runCatching { sock.tcpNoDelay = true }
+                    runCatching { sock.keepAlive = true }
+                    val label = sock.inetAddress?.hostAddress ?: "Wi-Fi Peer"
+                    val peer = TcpPeer(sock, label)
+                    peers.add(peer)
+                    listener.onTransportConnected(label)
+                    Thread({ readLoop(peer, isHostHub = true) }, "Emugotchi-LAN-Peer-${peers.size}").apply {
+                        isDaemon = true
+                        start()
+                    }
                 }
-                attachSocket(sock, sock.inetAddress?.hostAddress ?: "Wi-Fi Peer")
-                readLoop(sock)
             } catch (e: Exception) {
-                if (!closed.get()) {
+                if (!closed.get() && peers.isEmpty()) {
                     listener.onTransportError("Wi-Fi Host stopped: ${e.message ?: e::class.java.simpleName}")
                 }
             } finally {
@@ -82,8 +116,12 @@ class LanLinkTransport private constructor(
                     runCatching { sock.close() }
                     return@Thread
                 }
-                attachSocket(sock, "$host:$port")
-                readLoop(sock)
+                runCatching { sock.tcpNoDelay = true }
+                runCatching { sock.keepAlive = true }
+                val peer = TcpPeer(sock, "$host:$port")
+                peers.add(peer)
+                listener.onTransportConnected("$host:$port")
+                readLoop(peer, isHostHub = false)
             } catch (e: Exception) {
                 if (!closed.get()) {
                     listener.onTransportError("Wi-Fi connect failed ($host:$port): ${e.message ?: e::class.java.simpleName}")
@@ -95,57 +133,56 @@ class LanLinkTransport private constructor(
         }
     }
 
-    private fun attachSocket(sock: Socket, remoteLabel: String) {
-        runCatching { sock.tcpNoDelay = true }
-        runCatching { sock.keepAlive = true }
-        clientSocket = sock
-        synchronized(writeLock) {
-            outStream = DataOutputStream(BufferedOutputStream(sock.getOutputStream(), 4096))
-        }
-        listener.onTransportConnected(remoteLabel)
-    }
+    private fun isBroadcastTraffic(type: Int): Boolean =
+        type == EmugotchiLinkProtocol.TYPE_IR_UART ||
+            type == EmugotchiLinkProtocol.TYPE_IR_GPIO ||
+            type == EmugotchiLinkProtocol.TYPE_NFC_BUMP ||
+            type == EmugotchiLinkProtocol.TYPE_UART_RAW ||
+            type == EmugotchiLinkProtocol.TYPE_CLASSIC_IR ||
+            type == EmugotchiLinkProtocol.TYPE_CLASSIC_PIN ||
+            type == EmugotchiLinkProtocol.TYPE_SOUND_LINK_TONES ||
+            type == EmugotchiLinkProtocol.TYPE_HELLO
 
-    private fun readLoop(sock: Socket) {
+    private fun readLoop(peer: TcpPeer, isHostHub: Boolean) {
         try {
-            val inp = DataInputStream(BufferedInputStream(sock.getInputStream(), 8192))
+            val inp = DataInputStream(BufferedInputStream(peer.socket.getInputStream(), 8192))
             while (!closed.get()) {
                 val pkt = EmugotchiLinkProtocol.readFrameFromStream(inp) ?: break
+                // Multi-peer hub relay (P's 3-way): fan out traffic from peer A to peer B as well as local host
+                if (isHostHub && peers.size > 1 && isBroadcastTraffic(pkt.type)) {
+                    val frame = EmugotchiLinkProtocol.encodeFrame(pkt.type, pkt.payload)
+                    for (other in peers) {
+                        if (other !== peer) other.sendFrame(frame)
+                    }
+                }
                 listener.onPacketReceived(pkt)
             }
-            if (!closed.get()) {
-                listener.onTransportClosed("Wi-Fi peer disconnected")
-            }
-        } catch (e: Exception) {
-            if (!closed.get()) {
-                listener.onTransportClosed("Wi-Fi connection closed: ${e.message ?: "EOF"}")
-            }
+        } catch (_: Exception) {
         } finally {
-            close()
+            peers.remove(peer)
+            peer.closeQuietly()
+            if (!closed.get() && peers.isEmpty()) {
+                listener.onTransportClosed("Wi-Fi peer disconnected")
+                close()
+            }
         }
     }
 
     override fun sendPacket(type: Int, payload: ByteArray): Boolean {
-        if (closed.get()) return false
-        return synchronized(writeLock) {
-            val out = outStream ?: return@synchronized false
-            try {
-                EmugotchiLinkProtocol.writeFrameToStream(out, type, payload)
-                true
-            } catch (_: Exception) {
-                false
-            }
+        if (closed.get() || peers.isEmpty()) return false
+        val frame = EmugotchiLinkProtocol.encodeFrame(type, payload)
+        var anySent = false
+        for (p in peers) {
+            if (p.sendFrame(frame)) anySent = true
         }
+        return anySent
     }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         unregisterNsdService()
-        synchronized(writeLock) {
-            runCatching { outStream?.close() }
-            outStream = null
-        }
-        runCatching { clientSocket?.close() }
-        clientSocket = null
+        for (p in peers) p.closeQuietly()
+        peers.clear()
         runCatching { serverSocket?.close() }
         serverSocket = null
     }
