@@ -43,6 +43,7 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           gh release upload "${TAG}" \
+            -R "${{ github.repository }}" \
             "dist/Emugotchi-Android-${TAG}-signed.apk" \
             "dist/Emugotchi-WearOS-${TAG}-signed.apk" \
             "dist/Emugotchi-WatchFace-${TAG}-signed.apk" \
