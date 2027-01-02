@@ -370,6 +370,7 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
         private val colorWrapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         @Volatile
         private var colorWrapMesh: FloatArray? = null
+        private var colorWrapMeshMode: String = ""
     }
 
     override fun onComplicationActivated(complicationInstanceId: Int, type: ComplicationType) {
@@ -439,12 +440,17 @@ class BrickLcdComplicationService : SuspendingComplicationDataSourceService() {
                         scratchDst = RectF()
                     )
                 } else {
+                    val activeColorMode = store.colorDisplayMode
+                    if (colorWrapMeshMode != activeColorMode) {
+                        colorWrapMesh = null
+                        colorWrapMeshMode = activeColorMode
+                    }
                     colorWrapMesh = com.brickemupy.android.renderer.CircularColorLcdRenderer.drawColorLcd(
                         canvas = ic,
                         bitmap = decoded,
                         width = sizeF,
                         height = sizeF,
-                        mode = store.colorDisplayMode,
+                        mode = activeColorMode,
                         crispPaint = colorDrawPaint,
                         wrapPaint = colorWrapPaint,
                         scratchRect = RectF(),

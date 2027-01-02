@@ -154,11 +154,9 @@ class CortexM3Cpu {
         else -> GRAIN_PERIPHERIQUES
     }
 
-    // Direct-mapped 16K instruction fetch cache (capybara PR #25 perf/instruction-cache)
+    // Direct-mapped 16K instruction fetch cache with packed Long entry (cuts ART array loads/bounds checks in half)
     private val cachePc = IntArray(CACHE_SIZE) { -1 }
-    private val cacheW1 = IntArray(CACHE_SIZE)
-    private val cacheW2 = IntArray(CACHE_SIZE)
-    private val cacheLong = BooleanArray(CACHE_SIZE)
+    private val cacheInst = LongArray(CACHE_SIZE)
     private var cachePramVer: Long = -1L
     private var cacheFlashRev: Long = -1L
     private var cacheXipBase: Int = -1
@@ -187,9 +185,9 @@ class CortexM3Cpu {
     }
 
     /**
-     * Executes up to [budget] cached instructions in a tight batch loop (exact port of
-     * `capybara/src/emulator/cpu/mod.rs:executer_d_affilee`), yielding back to the outer loop on
-     * watchpoint PCs (TE-wait / console), exceptions, peripheral/code writes, or periodic ticks.
+     * Executes up to [budget] cached instructions in a tight ARM64-optimized batch loop (ported from
+     * `capybara/src/emulator/cpu/mod.rs:executer_d_affilee`), keeping cycle counters in local CPU
+     * registers and yielding on watchpoint PCs, exceptions, peripheral/code writes, or periodic ticks.
      */
     fun executerDAffilee(
         bus: MemoryBus,
@@ -216,19 +214,24 @@ class CortexM3Cpu {
 
         val r = regs
         val nv = nvic
+        val dma = periph.dma
         val cPc = cachePc
-        val cW1 = cacheW1
-        val cW2 = cacheW2
-        val cLong = cacheLong
+        val cInst = cacheInst
         val watchScale = watchFastMode
         val myLabFast = myLabFastMode && !watchScale
-        val wfiCap = if (watchScale || myLabFast) 65_536 else 16_384
+        val grain = activeGrain()
+        val wfiCap = if (watchScale || myLabFast) 65_536 else 32_768
+        val hasWatch = watch0 != -1 || watch1 != -1 || watch2 != -1
+
+        var localCycles = cycles
+        var localPending = cyclesEnAttente
 
         while (executed < budget) {
             val pc = r.pc
-            if (pc == 0 || (pc and 0xFFFF_FFF0.toInt()) == 0xFFFF_FFF0.toInt() ||
-                pc == watch0 || pc == watch1 || pc == watch2
-            ) {
+            if (pc == 0 || (pc and 0xFFFF_FFF0.toInt()) == 0xFFFF_FFF0.toInt()) {
+                break
+            }
+            if (hasWatch && (pc == watch0 || pc == watch1 || pc == watch2)) {
                 break
             }
             if (myLabTraps) {
@@ -251,9 +254,10 @@ class CortexM3Cpu {
             val w2: Int
             val is32: Boolean
             if (cPc[slot] == pc) {
-                w1 = cW1[slot]
-                w2 = cW2[slot]
-                is32 = cLong[slot]
+                val packed = cInst[slot]
+                w1 = (packed and 0xFFFFL).toInt()
+                w2 = ((packed ushr 16) and 0xFFFFL).toInt()
+                is32 = (packed and (1L shl 32)) != 0L
             } else {
                 val packed = bus.fetchPairPacked(pc, periph)
                 if (packed >= 0L) {
@@ -261,9 +265,9 @@ class CortexM3Cpu {
                     is32 = isThumb32(w1)
                     w2 = if (is32) ((packed ushr 16) and 0xFFFFL).toInt() else 0
                     cPc[slot] = pc
-                    cW1[slot] = w1
-                    cW2[slot] = w2
-                    cLong[slot] = is32
+                    cInst[slot] = (w1.toLong() and 0xFFFFL) or
+                        ((w2.toLong() and 0xFFFFL) shl 16) or
+                        (if (is32) (1L shl 32) else 0L)
                 } else {
                     w1 = bus.readU16(pc, periph, nv)
                     is32 = isThumb32(w1)
@@ -273,15 +277,26 @@ class CortexM3Cpu {
 
             r.pc = if (is32) pc + 4 else pc + 2
 
-            val inItBlock = (r.itstate and 0x0F) != 0
+            val itState = r.itstate
+            val inItBlock = (itState and 0x0F) != 0
             if (inItBlock) {
-                val cond = (r.itstate ushr 4) and 0xF
+                val cond = (itState ushr 4) and 0xF
                 val taken = Thumb16.evalCondition(cond, r)
                 advanceItstate()
                 if (!taken) {
-                    finishExecution(if (watchScale) 2 else 1, periph)
+                    val skipCyc = if (watchScale) 2 else 1
+                    localCycles += skipCyc.toLong()
+                    localPending += skipCyc
                     executed++
-                    if (entretienFait) break
+                    if (localPending >= grain) {
+                        cycles = localCycles
+                        val elapsed = localPending
+                        localPending = 0
+                        cyclesEnAttente = 0
+                        entretenirPeripheriques(elapsed, periph)
+                        entretienFait = true
+                        break
+                    }
                     continue
                 }
             }
@@ -290,12 +305,16 @@ class CortexM3Cpu {
             if (!is32 && w1 == 0xBF30 && !inItBlock && r.primask == 0 && !r.isHandlerMode && !nv.enAttente &&
                 !periph.snsys.powerDownRequested && !periph.pmu.deepSleepActive
             ) {
+                cycles = localCycles
+                cyclesEnAttente = localPending
                 val skipped = laisserPasserWfi(periph, wfiCap)
+                localCycles = cycles
+                localPending = cyclesEnAttente
                 executed += if (skipped > 0) 16 else 1
                 break
             }
 
-            val savedFlags = r.xpsr and 0xF000_0000.toInt()
+            val savedFlags = if (inItBlock) (r.xpsr and 0xF000_0000.toInt()) else 0
             val res = if (is32) {
                 Thumb32.execute(w1, w2, r, bus, periph, nv)
             } else {
@@ -315,22 +334,43 @@ class CortexM3Cpu {
             }
 
             if (res >= 0) {
+                // SNC73410 executes XIP code (0x1xxx_xxxx) over quad-SPI Flash with ~1 wait-state average;
+                // modeling XIP wait-states accurately prevents ART from over-executing ~2x too many instructions/frame!
+                val isXip = (pc ushr 28) == 1
                 val effCycles = when {
-                    watchScale -> res shl 1
-                    myLabFast -> if ((pc ushr 28) == 1) (res + 2) else (res shl 1)
-                    else -> res
+                    watchScale -> if (isXip) (res + 2) else (res shl 1)
+                    myLabFast -> if (isXip) (res + 2) else (res shl 1)
+                    else -> if (isXip) (res + 1) else res
                 }
-                finishExecution(effCycles, periph)
+                localCycles += effCycles.toLong()
+                localPending += effCycles
                 executed++
+                if (dma.irqALever) {
+                    dma.irqALever = false
+                    nv.requestIrq(DmaController.IRQ)
+                }
+                if (localPending >= grain) {
+                    cycles = localCycles
+                    val elapsed = localPending
+                    localPending = 0
+                    cyclesEnAttente = 0
+                    entretenirPeripheriques(elapsed, periph)
+                    entretienFait = true
+                    break
+                }
             } else {
+                cycles = localCycles
+                cyclesEnAttente = localPending
                 if (res == StepCode.HALT) isHalted = true
                 return res
             }
 
-            if (bus.accesPeripherique || entretienFait) {
+            if (bus.accesPeripherique) {
                 break
             }
         }
+        cycles = localCycles
+        cyclesEnAttente = localPending
         return executed
     }
 
@@ -727,9 +767,9 @@ class CortexM3Cpu {
     }
 
     companion object {
-        const val GRAIN_PERIPHERIQUES: Int = 256
+        const val GRAIN_PERIPHERIQUES: Int = 512
         const val MYLAB_GRAIN_PERIPHERIQUES: Int = 2048
-        const val WATCH_GRAIN_PERIPHERIQUES: Int = 1024
+        const val WATCH_GRAIN_PERIPHERIQUES: Int = 2048
         const val CACHE_SIZE: Int = 1 shl 14
         const val CACHE_MASK: Int = CACHE_SIZE - 1
 

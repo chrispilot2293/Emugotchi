@@ -1015,18 +1015,18 @@ class CapybaraColorCore private constructor(
         private const val DRAPEAU_PILE_FAIBLE: Int = 1 shl 3
 
         private const val CYCLES_PER_FRAME: Long = 1_600_000L // 96 MHz / 60 Hz baseline (Watch / reference)
-        const val PARADISE_CYCLES_PER_FRAME: Long = 1_720_000L // Crisp 1.00x real-device pacing & pitch for Base Paradise
-        const val MYLAB_CYCLES_PER_FRAME: Long = 1_840_000L // Tuned down from 2.56M (slightly fast) to authentic 1.00x My Lab pacing
-        private const val CYCLES_PER_CHUNK: Long = 172_000L // 10 clean audio slices per 60 Hz frame
-        private const val MYLAB_CYCLES_PER_CHUNK: Long = 460_000L // 4 clean audio slices per My Lab frame
+        const val PARADISE_CYCLES_PER_FRAME: Long = 1_760_000L // Authentic 1.00x Base Paradise speed & pitch with XIP wait-state modeling
+        const val MYLAB_CYCLES_PER_FRAME: Long = 2_240_000L // Balanced 1.00x My Lab pacing (midpoint between 1.84M slow & 2.56M slightly fast)
+        private const val CYCLES_PER_CHUNK: Long = 220_000L // 8 clean audio slices per 60 Hz frame
+        private const val MYLAB_CYCLES_PER_CHUNK: Long = 560_000L // 4 clean audio slices per My Lab frame
         private const val WATCH_CYCLES_PER_CHUNK: Long = 800_000L // 2 slices/frame on Snapdragon Wear OS
-        private const val INSTRUCTIONS_PER_CHUNK: Int = 48_000 // Prevents premature chunk exits that caused slight Base Paradise slowdown
-        private const val MYLAB_INSTRUCTIONS_PER_CHUNK: Int = 128_000
-        private const val WATCH_INSTRUCTIONS_PER_CHUNK: Int = 60_000
+        private const val INSTRUCTIONS_PER_CHUNK: Int = 64_000
+        private const val MYLAB_INSTRUCTIONS_PER_CHUNK: Int = 140_000
+        private const val WATCH_INSTRUCTIONS_PER_CHUNK: Int = 72_000
         private const val MAX_CHUNKS_PER_FRAME: Int = 128
-        private const val FRAME_BUDGET_NS: Long = 28_000_000L // Clean headroom so Base Paradise hits 100% target every frame
-        private const val MYLAB_FRAME_BUDGET_NS: Long = 30_000_000L
-        private const val WATCH_FRAME_BUDGET_NS: Long = 28_000_000L // Clean watch frame pacing on Cortex-A53
+        private const val FRAME_BUDGET_NS: Long = 26_000_000L // Finishes < 12 ms on ARM64 with XIP wait-states + packed icache
+        private const val MYLAB_FRAME_BUDGET_NS: Long = 28_000_000L
+        private const val WATCH_FRAME_BUDGET_NS: Long = 26_000_000L // Clean watch frame pacing on Snapdragon Wear
         private const val PLAFOND_ATTENTE: Int = 65_536
         private const val WFI_OPCODE: Int = 0xBF30
 

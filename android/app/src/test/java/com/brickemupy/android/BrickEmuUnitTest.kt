@@ -1449,10 +1449,10 @@ class BrickEmuUnitTest {
         assertEquals("Bit 4 IRq must never stay stuck high on R_STATUS1", 0, status1Clean and 0x10)
         assertEquals("Bit 5 TRunning/ready must be set matching tamaemu", 0x20, status1Clean and 0x20)
 
-        // 3. Cortex-M3 MyLab & Snapdragon Wear fast-mode grain constants
-        assertEquals(256, com.brickemupy.android.cores.capybara.CortexM3Cpu.GRAIN_PERIPHERIQUES)
+        // 3. Cortex-M3 MyLab & Snapdragon Wear fast-mode grain constants (v3.7.1 ARM64 tuned: 512 / 2048 / 2048)
+        assertEquals(512, com.brickemupy.android.cores.capybara.CortexM3Cpu.GRAIN_PERIPHERIQUES)
         assertEquals(2048, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
-        assertEquals(1024, com.brickemupy.android.cores.capybara.CortexM3Cpu.WATCH_GRAIN_PERIPHERIQUES)
+        assertEquals(2048, com.brickemupy.android.cores.capybara.CortexM3Cpu.WATCH_GRAIN_PERIPHERIQUES)
     }
 
     @Test
@@ -1544,10 +1544,12 @@ class BrickEmuUnitTest {
         }
         val mesh = r.buildCircularWrapMesh(450f, 450f, meshDivs = 24)
         assertEquals((24 + 1) * (24 + 1) * 2, mesh.size)
-        // Mode cycle order: cropped -> edge_fill -> wrap -> fit -> cropped
+        // Mode cycle order: cropped -> edge_fill -> wrap -> convex_wrap -> concave_wrap -> fit -> cropped
         assertEquals(r.MODE_EDGE_FILL, r.nextMode(r.MODE_CROPPED))
         assertEquals(r.MODE_WRAP, r.nextMode(r.MODE_EDGE_FILL))
-        assertEquals(r.MODE_FIT, r.nextMode(r.MODE_WRAP))
+        assertEquals(r.MODE_CONVEX_WRAP, r.nextMode(r.MODE_WRAP))
+        assertEquals(r.MODE_CONCAVE_WRAP, r.nextMode(r.MODE_CONVEX_WRAP))
+        assertEquals(r.MODE_FIT, r.nextMode(r.MODE_CONCAVE_WRAP))
         assertEquals(r.MODE_CROPPED, r.nextMode(r.MODE_FIT))
 
         // 2. GPBT03 (ON/Meets) UART RX FIFO holds >512B frames cleanly without dropping bytes & supports irFast
@@ -1669,8 +1671,8 @@ class BrickEmuUnitTest {
         assertEquals(0xFFFF0000.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0xF800])
         assertEquals(0xFF00FF00.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0x07E0])
         assertEquals(0xFF0000FF.toInt(), com.brickemupy.android.cores.capybara.DisplayController.RGB565_TO_ARGB8888[0x001F])
-        assertEquals(1_720_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
-        assertEquals(1_840_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
+        assertEquals(1_760_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
+        assertEquals(2_240_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
 
         // 7. S1C33 (+C / iD / iD L / 4U / M!x) Date & Time Sync + BCD leap-year + needsCalendarResync
         val idState = com.brickemupy.android.cores.s1c33.S1C33State(
@@ -1904,9 +1906,9 @@ class BrickEmuUnitTest {
         gp.write32(com.brickemupy.android.cores.nijiiro.Gpbt03Sys.UART_BASE + 0x08, 0x004D)
         assertTrue("GPBT03 UART divisor write must emit register diagnostic line", diagLines.any { it.contains("GPBT03 UART") })
 
-        // 3. MyLab high-throughput pacing & Base Paradise v3.7.0 tuning
-        assertEquals(1_720_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
-        assertEquals(1_840_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
+        // 3. MyLab high-throughput pacing & Base Paradise v3.7.1 ARM64 tuning
+        assertEquals(1_760_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
+        assertEquals(2_240_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
         assertEquals(2048, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
     }
 
@@ -1985,7 +1987,7 @@ class BrickEmuUnitTest {
         val cpu = com.brickemupy.android.cores.capybara.CortexM3Cpu()
         cpu.myLabFastMode = true
         assertEquals(2048, com.brickemupy.android.cores.capybara.CortexM3Cpu.MYLAB_GRAIN_PERIPHERIQUES)
-        assertEquals(1_720_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
+        assertEquals(1_760_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
 
         // 5. AppUpdateManager parses standard GitHub Releases API JSON (releases/latest)
         val releaseJson = """
@@ -2146,9 +2148,104 @@ class BrickEmuUnitTest {
         val foundPts = com.brickemupy.android.cores.mods.TamaModsManager.findDecimalPoints6502(fake6502)
         assertEquals(Triple(0x0320, 5, 999_999_999L), foundPts)
 
-        // 6. MyLab slowed from 2.56M to 1.84M for authentic 1.00x speed
-        assertEquals(1_840_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
+        // 6. MyLab calibrated to balanced 1.00x speed (2.24M cycles/frame in v3.7.1)
+        assertTrue(
+            "MYLAB_CYCLES_PER_FRAME must stay in calibrated 1.8M..2.5M range",
+            com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME in 1_800_000L..2_500_000L
+        )
+    }
+
+    @Test
+    fun v371_releaseVerification() {
+        // 1. PublicInternetRelayTransport MQTT v3.1.1 CONNECT / SUBSCRIBE / PUBLISH + multi-packet drain + E2E RoomCrypto
+        val roomCode = "P4WAY9"
+        val roomHash = com.brickemupy.android.multiplayer.PublicInternetRelayTransport.computeRoomTopicHash(roomCode)
+        assertEquals(20, roomHash.length)
+        assertTrue(com.brickemupy.android.multiplayer.PublicInternetRelayTransport.isPublicSentinel("public://emugotchi"))
+        assertTrue(com.brickemupy.android.multiplayer.PublicInternetRelayTransport.isPublicSentinel(""))
+        assertFalse(com.brickemupy.android.multiplayer.PublicInternetRelayTransport.isPublicSentinel("wss://custom.example.com"))
+
+        val connPkt = com.brickemupy.android.multiplayer.PublicInternetRelayTransport.encodeMqttConnect("emg-test1", 30)
+        assertEquals(0x10, connPkt[0].toInt() and 0xFF)
+        val subPkt = com.brickemupy.android.multiplayer.PublicInternetRelayTransport.encodeMqttSubscribe(1, "emugotchi/v1/$roomHash/+")
+        assertEquals(0x82, subPkt[0].toInt() and 0xFF)
+
+        val rawFrame = com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.encodeFrame(
+            com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.TYPE_IR_UART,
+            byteArrayOf(0xC0.toByte(), 0x11, 0x22, 0xC1.toByte())
+        )
+        val encrypted = com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.RoomCrypto.encrypt(roomCode, rawFrame)
+        val pubPkt = com.brickemupy.android.multiplayer.PublicInternetRelayTransport.encodeMqttPublish(
+            "emugotchi/v1/$roomHash/emg-peer2",
+            encrypted
+        )
+        val streamBuf = java.io.ByteArrayOutputStream()
+        streamBuf.write(pubPkt)
+        val decodedTopics = mutableListOf<Pair<String, ByteArray>>()
+        val drained = com.brickemupy.android.multiplayer.PublicInternetRelayTransport.drainMqttPackets(streamBuf) { type, body ->
+            if (type == com.brickemupy.android.multiplayer.PublicInternetRelayTransport.MQTT_TYPE_PUBLISH) {
+                com.brickemupy.android.multiplayer.PublicInternetRelayTransport.decodeMqttPublish(body)?.let { decodedTopics.add(it) }
+            }
+        }
+        assertEquals(1, drained)
+        assertEquals(1, decodedTopics.size)
+        assertEquals("emugotchi/v1/$roomHash/emg-peer2", decodedTopics[0].first)
+        val decrypted = com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.RoomCrypto.decrypt(roomCode, decodedTopics[0].second)
+        org.junit.Assert.assertNotNull(decrypted)
+        val decodedFrame = com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.decodeFrame(decrypted!!)
+        org.junit.Assert.assertNotNull(decodedFrame)
+        assertEquals(com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.TYPE_IR_UART, decodedFrame!!.type)
+        assertTrue(decodedFrame.payload.contentEquals(byteArrayOf(0xC0.toByte(), 0x11, 0x22, 0xC1.toByte())))
+
+        // 2. Convex & Concave Display Wrap modes in CircularColorLcdRenderer
+        val rdr = com.brickemupy.android.renderer.CircularColorLcdRenderer
+        assertEquals(rdr.MODE_CONVEX_WRAP, rdr.normalizeMode(rdr.MODE_CONVEX_WRAP))
+        assertEquals(rdr.MODE_CONCAVE_WRAP, rdr.normalizeMode(rdr.MODE_CONCAVE_WRAP))
+        assertEquals(rdr.MODE_CONVEX_WRAP, rdr.nextMode(rdr.MODE_WRAP))
+        assertEquals(rdr.MODE_CONCAVE_WRAP, rdr.nextMode(rdr.MODE_CONVEX_WRAP))
+        assertEquals(rdr.MODE_FIT, rdr.nextMode(rdr.MODE_CONCAVE_WRAP))
+        // Mid-radius sample: convex bulges outward (> flat wrap), concave curves inward (< flat wrap), rim stays at 1.0
+        val (flatX, _) = rdr.mapSquareToUnitCircle(0.5f, 0f, rdr.MODE_WRAP)
+        val (convexX, _) = rdr.mapSquareToUnitCircle(0.5f, 0f, rdr.MODE_CONVEX_WRAP)
+        val (concaveX, _) = rdr.mapSquareToUnitCircle(0.5f, 0f, rdr.MODE_CONCAVE_WRAP)
+        assertTrue("Convex wrap must bulge outward ($convexX > $flatX)", convexX > flatX)
+        assertTrue("Concave wrap must curve inward ($concaveX < $flatX)", concaveX < flatX)
+        val (rimConvexX, _) = rdr.mapSquareToUnitCircle(1f, 0f, rdr.MODE_CONVEX_WRAP)
+        val (rimConcaveX, _) = rdr.mapSquareToUnitCircle(1f, 0f, rdr.MODE_CONCAVE_WRAP)
+        assertEquals(1.0f, rimConvexX, 0.001f)
+        assertEquals(1.0f, rimConcaveX, 0.001f)
+
+        // 3. TamaCube Tap-to-Pet enabled on +Color & Hexagontchi (both hyphenated and underscore keys)
+        assertTrue(com.brickemupy.android.cores.mods.TamaModsManager.supportsTapToPet("plus-color"))
+        assertTrue(com.brickemupy.android.cores.mods.TamaModsManager.supportsTapToPet("plus-color-hexa"))
+        assertTrue(com.brickemupy.android.cores.mods.TamaModsManager.supportsTapToPet("tamago"))
+        assertTrue(com.brickemupy.android.cores.mods.TamaModsManager.supportsTapToPet("friends"))
+        assertTrue(com.brickemupy.android.cores.mods.TamaModsManager.supportsTapToPet("on_meets"))
+
+        // 4. High-bitrate 16-bit 22.05 kHz Wear OS PCM WireCodec round-trip
+        val srcSamples = ShortArray(441) { i -> ((kotlin.math.sin(i * 0.25) * 20_000.0).toInt()).toShort() }
+        val wire16 = com.brickemupy.android.emulation.AudioEngine.WireCodec.encodePcm16(srcSamples, 44_100, dstRate = 22_050)
+        assertTrue("TAG_PCM16 wire payload must be non-empty", wire16.size > 3)
+        assertEquals(4, wire16[0].toInt() and 0xFF)
+        val decoded16 = com.brickemupy.android.emulation.AudioEngine.WireCodec.decodePcm(wire16)
+        org.junit.Assert.assertNotNull(decoded16)
+        assertEquals(22_050, decoded16!!.second)
+        assertTrue("Decoded 22.05 kHz PCM should preserve ~half sample count", decoded16.first.size in 215..225)
+
+        // 5. S1C33 P's Stand-By BT wake drain: ticking 1 byte-time while irTrig == 0 consumes at most 1 wake byte,
+        //    preserving the rest of a coalesced Bluetooth RFCOMM frame in the RX FIFO!
+        val stPs = com.brickemupy.android.cores.s1c33.S1C33State(com.brickemupy.android.cores.s1c33.S1C33Devices.PS)
+        val periphPs = com.brickemupy.android.cores.s1c33.S1C33Periph(stPs)
+        stPs.link.enqueueRxBytes(byteArrayOf(0xC0.toByte(), 0x12, 0x34, 0xC1.toByte()))
+        periphPs.tick(5_000)
+        assertTrue("Stand-By wake must preserve remaining coalesced Bluetooth frame bytes", stPs.link.rxPending())
+
+        // 6. Capybara ARM64 grain & MyLab calibrated pacing constants
+        assertEquals(512, com.brickemupy.android.cores.capybara.CortexM3Cpu.GRAIN_PERIPHERIQUES)
+        assertEquals(2_240_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.MYLAB_CYCLES_PER_FRAME)
+        assertEquals(1_760_000L, com.brickemupy.android.cores.capybara.CapybaraColorCore.PARADISE_CYCLES_PER_FRAME)
     }
 }
+
 
 

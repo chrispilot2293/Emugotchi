@@ -255,6 +255,12 @@ fun UnifiedLinkBottomSheet(
                         style = MaterialTheme.typography.bodyMedium,
                         color = colorScheme.onSurfaceVariant
                     )
+                    if (active?.is4uTama == true) {
+                        Spacer(Modifier.height(8.dp))
+                        ExperimentalTrialBadge(
+                            text = "4U / 4U+ Link Tip: Open and initialize the connection menu on ONE device only, and leave the other 4U/4U+ awake on its Home screen before tapping Bump."
+                        )
+                    }
                     Spacer(Modifier.height(12.dp))
                     if (uiState.linkedPeerGame != null) {
                         Button(
@@ -272,6 +278,21 @@ fun UnifiedLinkBottomSheet(
                         HorizontalDivider()
                         Spacer(Modifier.height(10.dp))
                     }
+                    if (active != null && active.supportsLinking && active.isPlayable) {
+                        val isDigi = active.category == com.brickemupy.android.model.GameCategory.DIGIMON
+                        FilledTonalButton(
+                            onClick = {
+                                viewModel.startNewLinkedSessionInLibrary(active)
+                                onDismiss()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isDigi) "+ Start New Digimon in Library & Link" else "+ Start New Tama in Library & Link")
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
                     if (compatiblePeers.isEmpty()) {
                         Text(
                             text = "No compatible playable handhelds found for ${active?.core ?: "this core"}. Attach ROMs in the Library tab first.",
@@ -282,7 +303,7 @@ fun UnifiedLinkBottomSheet(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(260.dp),
+                                .height(250.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(compatiblePeers, key = { "peer_" + it.id + "_" + it.fileName }) { peer ->
@@ -319,7 +340,7 @@ fun UnifiedLinkBottomSheet(
                 }
 
                 // ---------------------------------------------------------
-                // TAB 1: Nearby Phone (Wi-Fi LAN, Bluetooth RFCOMM, P's 3-Way)
+                // TAB 1: Nearby Phone (Wi-Fi LAN, Bluetooth RFCOMM, P's 4-Way)
                 //        + MyMeets / Mixing Meets BLE + Paradise USB-UART
                 // ---------------------------------------------------------
                 1 -> {
@@ -331,10 +352,13 @@ fun UnifiedLinkBottomSheet(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         ExperimentalTrialBadge(
-                            text = if (active?.isPsTama == true) {
-                                "Tamagotchi P's 3-Way Ready — Host on one phone and up to 2 friends can join over Wi-Fi, Bluetooth, or Online Room for 3-way play!"
-                            } else {
-                                "Experimental Trial — Connect nearby phones over Wi-Fi LAN / Hotspot or Bluetooth."
+                            text = when {
+                                active?.isPsTama == true ->
+                                    "Tamagotchi P's 4-Way Ready — Host on one phone and up to 3 friends can join (4 devices total) over Wi-Fi, Bluetooth, or an Online Internet Room!"
+                                active?.is4uTama == true ->
+                                    "4U / 4U+ Link Tip: Only open & initialize the connection menu on ONE device — leave the other 4U/4U+ awake on its Home screen, then tap Remote Bump."
+                                else ->
+                                    "Experimental Trial — Connect nearby phones over Wi-Fi LAN / Hotspot or Bluetooth."
                             }
                         )
 
@@ -397,8 +421,8 @@ fun UnifiedLinkBottomSheet(
                                     if (showMeetsSteps) {
                                         Text(
                                             text = """
-1. Enable Bluetooth on this phone and turn ON the "MyMeets / Mixing Meets (BLE)" switch above (grant Nearby Devices / Bluetooth Advertise permission when prompted).
-2. On your emulated Tamagotchi ON / Meets, open the Connect (heart) icon -> App -> Visit or Download. Your phone will begin advertising as "TMGC_meets" (BLE service 0xFFF0).
+1. Enable Bluetooth on this phone and turn ON the "MyMeets / Mixing Meets (BLE)" switch above (grant Nearby Devices / Bluetooth Advertise permission when prompted). Advertising begins immediately as "TMGC_meets" (BLE service 0xFFF0).
+2. On your emulated Tamagotchi ON / Meets, open the Connect (heart) icon -> App -> Visit or Download.
 3. For MyMeets (Windows PC):
    • Turn on Bluetooth on your Windows PC (do NOT pair in Windows Settings).
    • Open MyMeets, select the item/food/wallpaper/character you want to send, and click "Send" / "Get".
@@ -654,9 +678,21 @@ fun UnifiedLinkBottomSheet(
                 }
 
                 // ---------------------------------------------------------
-                // TAB 2: Online Room (On-Device Local Server + Invite Codes & Relay)
+                // TAB 2: Online Room (Truly-Online Global Internet Relay + Invite Codes)
                 // ---------------------------------------------------------
                 2 -> {
+                    var showAdvancedSelfHost by rememberSaveable { mutableStateOf(false) }
+                    val activeGlobalInvite = remember(remote.roomCode, remote.hostAddressHint) {
+                        if (remote.hostAddressHint.startsWith("EMUG1-", ignoreCase = true)) {
+                            remote.hostAddressHint
+                        } else if (remote.roomCode.isNotBlank()) {
+                            com.brickemupy.android.multiplayer.EmugotchiLinkProtocol.encodeInviteCode(
+                                com.brickemupy.android.multiplayer.PublicInternetRelayTransport.PUBLIC_RELAY_SENTINEL,
+                                remote.roomCode
+                            )
+                        } else ""
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -665,13 +701,17 @@ fun UnifiedLinkBottomSheet(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         ExperimentalTrialBadge(
-                            text = "Experimental Online Trial — Host a relay server right on this phone and share a 1-tap EMUG1 Invite Code, or use any external WebSocket relay."
+                            text = "Global Internet Room — Connects over ANY Wi-Fi or 4G/5G Mobile Data network worldwide (no port forwarding, end-to-end encrypted, supports up to 4 devices for P's)."
                         )
 
-                        // --- Experimental On-Device Local Server + Invite Code ---
+                        // --- Primary: Global Internet Room (Works on Wi-Fi & 4G/5G Mobile Data) ---
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = if (embeddedSrv.isRunning) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                            color = if (remote.transportKind == MultiplayerTransportKind.ONLINE_RELAY && remote.isActive) {
+                                colorScheme.primaryContainer
+                            } else {
+                                colorScheme.surfaceContainerHigh
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -679,88 +719,85 @@ fun UnifiedLinkBottomSheet(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Rounded.Dns, contentDescription = null, tint = colorScheme.primary)
-                                        Text(
-                                            "Host Server on This Phone",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colorScheme.primary
-                                        )
-                                    }
-                                    Switch(
-                                        checked = embeddedSrv.isRunning,
-                                        onCheckedChange = { on ->
-                                            if (on) {
-                                                val portNum = localServerPortInput.toIntOrNull() ?: EmbeddedRelayServer.DEFAULT_PORT
-                                                viewModel.startEmbeddedRelayServer(portNum, publicHostInput)
-                                            } else {
-                                                viewModel.stopEmbeddedRelayServer()
-                                            }
-                                        }
+                                    Icon(Icons.Rounded.Public, contentDescription = null, tint = colorScheme.primary)
+                                    Text(
+                                        "Global Internet Room (Wi-Fi & Mobile Data)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colorScheme.primary
                                     )
                                 }
                                 Text(
-                                    text = embeddedSrv.statusNote,
+                                    text = "Create an encrypted room over the internet and share the 6-letter Room Code or 1-tap Invite Code with friends anywhere.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colorScheme.onSurfaceVariant
                                 )
+                                Button(
+                                    onClick = {
+                                        val (formattedCode, _) = viewModel.createAndJoinGlobalOnlineRoom()
+                                        roomCodeInput = formattedCode
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Create Internet Room")
+                                }
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     OutlinedTextField(
-                                        value = localServerPortInput,
-                                        onValueChange = { localServerPortInput = it.filter(Char::isDigit).take(5) },
-                                        label = { Text("Port") },
-                                        singleLine = true,
-                                        enabled = !embeddedSrv.isRunning,
-                                        modifier = Modifier.width(96.dp)
-                                    )
-                                    OutlinedTextField(
-                                        value = publicHostInput,
-                                        onValueChange = {
-                                            publicHostInput = it
-                                            if (embeddedSrv.isRunning) viewModel.updateEmbeddedRelayHost(it)
-                                        },
-                                        label = { Text("Public Host / DDNS (Optional)") },
-                                        placeholder = { Text("auto LAN IP or myhost.ddns.net") },
+                                        value = roomCodeInput,
+                                        onValueChange = { roomCodeInput = it.uppercase().take(12) },
+                                        label = { Text("Room Code") },
+                                        placeholder = { Text("K7P-4XM") },
                                         singleLine = true,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    FilledTonalButton(
+                                        onClick = { viewModel.joinGlobalOnlineRoom(roomCodeInput) },
+                                        enabled = roomCodeInput.filter { it.isLetterOrDigit() }.length >= 4
+                                    ) {
+                                        Text("Join")
+                                    }
                                 }
-                                if (embeddedSrv.isRunning && embeddedSrv.inviteCode.isNotBlank()) {
-                                    Text(
-                                        text = "Room ${embeddedSrv.activeRoomCode} • Clients: ${embeddedSrv.connectedClients} (up to 4 for P's 3-way)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace
-                                    )
+
+                                if (remote.transportKind == MultiplayerTransportKind.ONLINE_RELAY &&
+                                    remote.isActive &&
+                                    activeGlobalInvite.isNotBlank()
+                                ) {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = colorScheme.surface.copy(alpha = 0.7f),
+                                        color = colorScheme.surface.copy(alpha = 0.72f),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(
-                                            text = embeddedSrv.inviteCode,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontFamily = FontFamily.Monospace,
-                                            modifier = Modifier.padding(10.dp)
-                                        )
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Text(
+                                                text = "Room Code: ${remote.roomCode}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = activeGlobalInvite,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         FilledTonalButton(
-                                            onClick = { copyToClipboard("Emugotchi Invite Code", embeddedSrv.inviteCode) },
+                                            onClick = { copyToClipboard("Emugotchi Invite Code", activeGlobalInvite) },
                                             modifier = Modifier.weight(1f)
                                         ) {
                                             Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -770,8 +807,8 @@ fun UnifiedLinkBottomSheet(
                                         Button(
                                             onClick = {
                                                 shareText(
-                                                    "Emugotchi Link Invite",
-                                                    "Join my Emugotchi link room!\nOpen Device Link -> Online -> Paste Invite Code:\n${embeddedSrv.inviteCode}"
+                                                    "Emugotchi Online Room",
+                                                    "Join my Emugotchi Internet Room (${remote.roomCode})!\nOpen Device Link -> Online -> Join Room Code ${remote.roomCode} or paste:\n$activeGlobalInvite"
                                                 )
                                             },
                                             modifier = Modifier.weight(1f)
@@ -810,59 +847,118 @@ fun UnifiedLinkBottomSheet(
 
                         HorizontalDivider()
 
-                        // --- External WebSocket Relay Server (Cloudflare Worker / Custom) ---
-                        Text("External Relay Server", style = MaterialTheme.typography.titleSmall, color = colorScheme.primary)
-                        OutlinedTextField(
-                            value = relayUrlInput,
-                            onValueChange = { relayUrlInput = it },
-                            label = { Text("Relay Server URL (wss:// or ws://)") },
-                            placeholder = { Text("wss://your-worker.workers.dev") },
-                            singleLine = true,
+                        OutlinedButton(
+                            onClick = { showAdvancedSelfHost = !showAdvancedSelfHost },
                             modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Button(
-                                onClick = {
-                                    val created = viewModel.createAndJoinOnlineRoom(relayUrlInput)
-                                    roomCodeInput = created
-                                },
-                                enabled = relayUrlInput.isNotBlank(),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Create Room")
-                            }
-                            OutlinedButton(
-                                onClick = { viewModel.saveOnlineRelayUrl(relayUrlInput) },
-                                enabled = relayUrlInput.isNotBlank()
-                            ) {
-                                Text("Save URL")
-                            }
+                            Icon(Icons.Rounded.Dns, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (showAdvancedSelfHost) "Hide Advanced: Custom / Local Relay Server"
+                                else "Advanced: Custom WebSocket or Local LAN Server"
+                            )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        if (showAdvancedSelfHost) {
+                            // --- External WebSocket Relay Server (Cloudflare Worker / Custom) ---
+                            Text("Custom External Relay Server", style = MaterialTheme.typography.titleSmall, color = colorScheme.primary)
                             OutlinedTextField(
-                                value = roomCodeInput,
-                                onValueChange = { roomCodeInput = it.uppercase().take(12) },
-                                label = { Text("Room Code") },
-                                placeholder = { Text("K7P-4XM") },
+                                value = relayUrlInput,
+                                onValueChange = { relayUrlInput = it },
+                                label = { Text("Relay Server URL (wss:// or ws://)") },
+                                placeholder = { Text("wss://your-worker.workers.dev") },
                                 singleLine = true,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.fillMaxWidth()
                             )
-                            FilledTonalButton(
-                                onClick = { viewModel.joinOnlineRoom(relayUrlInput, roomCodeInput) },
-                                enabled = relayUrlInput.isNotBlank() && roomCodeInput.length >= 4
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("Join Room")
+                                Button(
+                                    onClick = {
+                                        val created = viewModel.createAndJoinOnlineRoom(relayUrlInput)
+                                        roomCodeInput = created
+                                    },
+                                    enabled = relayUrlInput.isNotBlank(),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Create Custom Room")
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.saveOnlineRelayUrl(relayUrlInput) },
+                                    enabled = relayUrlInput.isNotBlank()
+                                ) {
+                                    Text("Save URL")
+                                }
+                            }
+
+                            HorizontalDivider()
+
+                            // --- On-Device Local LAN / Port-Forwarded Server ---
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (embeddedSrv.isRunning) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            "Local LAN / Port-Forwarded Server",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colorScheme.primary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Switch(
+                                            checked = embeddedSrv.isRunning,
+                                            onCheckedChange = { on ->
+                                                if (on) {
+                                                    val portNum = localServerPortInput.toIntOrNull() ?: EmbeddedRelayServer.DEFAULT_PORT
+                                                    viewModel.startEmbeddedRelayServer(portNum, publicHostInput)
+                                                } else {
+                                                    viewModel.stopEmbeddedRelayServer()
+                                                }
+                                            }
+                                        )
+                                    }
+                                    Text(
+                                        text = embeddedSrv.statusNote,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colorScheme.onSurfaceVariant
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = localServerPortInput,
+                                            onValueChange = { localServerPortInput = it.filter(Char::isDigit).take(5) },
+                                            label = { Text("Port") },
+                                            singleLine = true,
+                                            enabled = !embeddedSrv.isRunning,
+                                            modifier = Modifier.width(96.dp)
+                                        )
+                                        OutlinedTextField(
+                                            value = publicHostInput,
+                                            onValueChange = {
+                                                publicHostInput = it
+                                                if (embeddedSrv.isRunning) viewModel.updateEmbeddedRelayHost(it)
+                                            },
+                                            label = { Text("Public Host / DDNS") },
+                                            placeholder = { Text("myhost.ddns.net") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

@@ -259,6 +259,10 @@ class MemoryBus {
     val pram = Pram()
     val sram = InternalSram()
     val bootRom = BootRom()
+    // Direct backing-array references eliminate double pointer indirection on every ARM64 load/store
+    private val sramData: ByteArray = sram.data
+    private val pramData: ByteArray = pram.data
+    private val flashData: ByteArray = flash.data
     /** Optional 8 MiB external PSRAM at 0x3000_0000..0x3080_0000 (Tamagotchi Pix). */
     var extRam: ByteArray = ByteArray(0)
     /** Optional external board MMIO (Tamagotchi Pix I2C/RTC, sprite LCD, PWM buzzer). */
@@ -275,25 +279,23 @@ class MemoryBus {
      */
     fun fetchPairPacked(addr: Int, periph: Peripherals): Long {
         if ((addr ushr 16) == 0) {
-            if (addr + 3 < pram.data.size) {
-                val d = pram.data
-                val b0 = d[addr].toLong() and 0xFFL
-                val b1 = d[addr + 1].toLong() and 0xFFL
-                val b2 = d[addr + 2].toLong() and 0xFFL
-                val b3 = d[addr + 3].toLong() and 0xFFL
-                return b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
+            val d = pramData
+            if (addr + 3 < d.size) {
+                return (d[addr].toLong() and 0xFFL) or
+                    ((d[addr + 1].toLong() and 0xFFL) shl 8) or
+                    ((d[addr + 2].toLong() and 0xFFL) shl 16) or
+                    ((d[addr + 3].toLong() and 0xFFL) shl 24)
             }
             return -1L
         }
         if ((addr ushr 20) == 0x100) {
             val o = periph.xip.flashOffset(addr - MemoryMap.ICACHE_BASE)
-            if (o >= 0 && o + 3 < flash.data.size) {
-                val d = flash.data
-                val b0 = d[o].toLong() and 0xFFL
-                val b1 = d[o + 1].toLong() and 0xFFL
-                val b2 = d[o + 2].toLong() and 0xFFL
-                val b3 = d[o + 3].toLong() and 0xFFL
-                return b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
+            val d = flashData
+            if (o >= 0 && o + 3 < d.size) {
+                return (d[o].toLong() and 0xFFL) or
+                    ((d[o + 1].toLong() and 0xFFL) shl 8) or
+                    ((d[o + 2].toLong() and 0xFFL) shl 16) or
+                    ((d[o + 3].toLong() and 0xFFL) shl 24)
             }
             return -1L
         }
@@ -301,12 +303,13 @@ class MemoryBus {
     }
 
     fun readU8(addr: Int, periph: Peripherals, nvic: Nvic): Int {
-        // Fast path: SRAM and PRAM
-        if (addr >= MemoryMap.SRAM_BASE && addr <= MemoryMap.SRAM_END) {
-            return sram.data[addr - MemoryMap.SRAM_BASE].toInt() and 0xFF
+        // Fast path: SRAM and PRAM (single unsigned range check)
+        val sramOff = addr - MemoryMap.SRAM_BASE
+        if ((sramOff ushr 19) == 0) {
+            return sramData[sramOff].toInt() and 0xFF
         }
         if ((addr ushr 16) == 0) {
-            return pram.data[addr].toInt() and 0xFF
+            return pramData[addr].toInt() and 0xFF
         }
         val aligned = addr and -4
         if (MemoryMap.isBitbandAlias(aligned)) {
@@ -340,6 +343,11 @@ class MemoryBus {
     }
 
     fun writeU8(addr: Int, value: Int, periph: Peripherals, nvic: Nvic) {
+        val sramOff = addr - MemoryMap.SRAM_BASE
+        if ((sramOff ushr 19) == 0) {
+            sramData[sramOff] = value.toByte()
+            return
+        }
         val aligned = addr and -4
         if (MemoryMap.isBitbandAlias(aligned)) {
             if ((addr and 3) != 0) return
@@ -359,9 +367,6 @@ class MemoryBus {
                 accesPeripherique = true
                 val off = periph.xip.flashOffset(addr - MemoryMap.ICACHE_BASE)
                 flash.writeU8(off, value)
-            }
-            addr >= MemoryMap.SRAM_BASE && addr <= MemoryMap.SRAM_END -> {
-                sram.data[addr - MemoryMap.SRAM_BASE] = value.toByte()
             }
             (addr ushr 12) == 0x20000 -> sram.writeMailboxU8(addr - MemoryMap.MAILBOX_BASE, value)
             (addr ushr 24) == 0x30 -> {
@@ -396,21 +401,21 @@ class MemoryBus {
     }
 
     fun readU16(addr: Int, periph: Peripherals, nvic: Nvic): Int {
-        if ((addr ushr 16) == 0 && addr + 1 < pram.data.size) {
-            val d = pram.data
+        val sramOff = addr - MemoryMap.SRAM_BASE
+        if ((sramOff ushr 19) == 0 && sramOff < MemoryMap.SRAM_SIZE - 1) {
+            val d = sramData
+            return (d[sramOff].toInt() and 0xFF) or ((d[sramOff + 1].toInt() and 0xFF) shl 8)
+        }
+        if ((addr ushr 16) == 0 && addr + 1 < pramData.size) {
+            val d = pramData
             return (d[addr].toInt() and 0xFF) or ((d[addr + 1].toInt() and 0xFF) shl 8)
         }
         if ((addr ushr 20) == 0x100) {
             val o = periph.xip.flashOffset(addr - MemoryMap.ICACHE_BASE)
-            if (o >= 0 && o + 1 < flash.data.size) {
-                val d = flash.data
+            val d = flashData
+            if (o >= 0 && o + 1 < d.size) {
                 return (d[o].toInt() and 0xFF) or ((d[o + 1].toInt() and 0xFF) shl 8)
             }
-        }
-        if (addr >= MemoryMap.SRAM_BASE && addr < MemoryMap.SRAM_END) {
-            val i = addr - MemoryMap.SRAM_BASE
-            val d = sram.data
-            return (d[i].toInt() and 0xFF) or ((d[i + 1].toInt() and 0xFF) shl 8)
         }
         if ((addr ushr 24) == 0x30) {
             val o = addr - 0x3000_0000
@@ -431,10 +436,11 @@ class MemoryBus {
     }
 
     fun writeU16(addr: Int, value: Int, periph: Peripherals, nvic: Nvic) {
-        if (addr >= MemoryMap.SRAM_BASE && addr < MemoryMap.SRAM_END) {
-            val i = addr - MemoryMap.SRAM_BASE
-            sram.data[i] = (value and 0xFF).toByte()
-            sram.data[i + 1] = ((value ushr 8) and 0xFF).toByte()
+        val sramOff = addr - MemoryMap.SRAM_BASE
+        if ((sramOff ushr 19) == 0 && sramOff < MemoryMap.SRAM_SIZE - 1) {
+            val d = sramData
+            d[sramOff] = (value and 0xFF).toByte()
+            d[sramOff + 1] = ((value ushr 8) and 0xFF).toByte()
             return
         }
         if ((addr ushr 24) == 0x30) {
@@ -456,13 +462,42 @@ class MemoryBus {
     }
 
     fun readU32(addr: Int, periph: Peripherals, nvic: Nvic): Int {
-        if (addr >= MemoryMap.SRAM_BASE && addr <= MemoryMap.SRAM_END - 3) {
-            val i = addr - MemoryMap.SRAM_BASE
-            val d = sram.data
-            return (d[i].toInt() and 0xFF) or
-                ((d[i + 1].toInt() and 0xFF) shl 8) or
-                ((d[i + 2].toInt() and 0xFF) shl 16) or
-                ((d[i + 3].toInt() and 0xFF) shl 24)
+        val sramOff = addr - MemoryMap.SRAM_BASE
+        if ((sramOff ushr 19) == 0 && sramOff <= MemoryMap.SRAM_SIZE - 4) {
+            val d = sramData
+            return (d[sramOff].toInt() and 0xFF) or
+                ((d[sramOff + 1].toInt() and 0xFF) shl 8) or
+                ((d[sramOff + 2].toInt() and 0xFF) shl 16) or
+                ((d[sramOff + 3].toInt() and 0xFF) shl 24)
+        }
+        if ((addr ushr 20) == 0x100) {
+            val o = periph.xip.flashOffset(addr - MemoryMap.ICACHE_BASE)
+            val d = flashData
+            if (o >= 0 && o + 3 < d.size) {
+                return (d[o].toInt() and 0xFF) or
+                    ((d[o + 1].toInt() and 0xFF) shl 8) or
+                    ((d[o + 2].toInt() and 0xFF) shl 16) or
+                    ((d[o + 3].toInt() and 0xFF) shl 24)
+            }
+            return 0
+        }
+        if ((addr ushr 16) == 0 && addr + 3 < pramData.size) {
+            val d = pramData
+            return (d[addr].toInt() and 0xFF) or
+                ((d[addr + 1].toInt() and 0xFF) shl 8) or
+                ((d[addr + 2].toInt() and 0xFF) shl 16) or
+                ((d[addr + 3].toInt() and 0xFF) shl 24)
+        }
+        if ((addr ushr 28) == 6) {
+            val o = addr - MemoryMap.FLASH_BASE
+            val d = flashData
+            if (o >= 0 && o + 3 < d.size) {
+                return (d[o].toInt() and 0xFF) or
+                    ((d[o + 1].toInt() and 0xFF) shl 8) or
+                    ((d[o + 2].toInt() and 0xFF) shl 16) or
+                    ((d[o + 3].toInt() and 0xFF) shl 24)
+            }
+            return 0
         }
         if ((addr ushr 24) == 0x30) {
             val o = addr - 0x3000_0000
@@ -472,35 +507,6 @@ class MemoryBus {
                     ((extRam[o + 2].toInt() and 0xFF) shl 16) or
                     ((extRam[o + 3].toInt() and 0xFF) shl 24)
             }
-        }
-        if ((addr ushr 16) == 0 && addr + 3 < pram.data.size) {
-            val d = pram.data
-            return (d[addr].toInt() and 0xFF) or
-                ((d[addr + 1].toInt() and 0xFF) shl 8) or
-                ((d[addr + 2].toInt() and 0xFF) shl 16) or
-                ((d[addr + 3].toInt() and 0xFF) shl 24)
-        }
-        if ((addr ushr 20) == 0x100) {
-            val o = periph.xip.flashOffset(addr - MemoryMap.ICACHE_BASE)
-            val d = flash.data
-            if (o >= 0 && o + 3 < d.size) {
-                return (d[o].toInt() and 0xFF) or
-                    ((d[o + 1].toInt() and 0xFF) shl 8) or
-                    ((d[o + 2].toInt() and 0xFF) shl 16) or
-                    ((d[o + 3].toInt() and 0xFF) shl 24)
-            }
-            return 0
-        }
-        if ((addr ushr 28) == 6) {
-            val o = addr - MemoryMap.FLASH_BASE
-            val d = flash.data
-            if (o >= 0 && o + 3 < d.size) {
-                return (d[o].toInt() and 0xFF) or
-                    ((d[o + 1].toInt() and 0xFF) shl 8) or
-                    ((d[o + 2].toInt() and 0xFF) shl 16) or
-                    ((d[o + 3].toInt() and 0xFF) shl 24)
-            }
-            return 0
         }
         if (MemoryMap.isBitbandAlias(addr)) {
             val target = MemoryMap.bitbandTargetByte(addr)
@@ -521,13 +527,13 @@ class MemoryBus {
     }
 
     fun writeU32(addr: Int, value: Int, periph: Peripherals, nvic: Nvic) {
-        if (addr >= MemoryMap.SRAM_BASE && addr <= MemoryMap.SRAM_END - 3) {
-            val i = addr - MemoryMap.SRAM_BASE
-            val d = sram.data
-            d[i] = (value and 0xFF).toByte()
-            d[i + 1] = ((value ushr 8) and 0xFF).toByte()
-            d[i + 2] = ((value ushr 16) and 0xFF).toByte()
-            d[i + 3] = ((value ushr 24) and 0xFF).toByte()
+        val sramOff = addr - MemoryMap.SRAM_BASE
+        if ((sramOff ushr 19) == 0 && sramOff <= MemoryMap.SRAM_SIZE - 4) {
+            val d = sramData
+            d[sramOff] = (value and 0xFF).toByte()
+            d[sramOff + 1] = ((value ushr 8) and 0xFF).toByte()
+            d[sramOff + 2] = ((value ushr 16) and 0xFF).toByte()
+            d[sramOff + 3] = ((value ushr 24) and 0xFF).toByte()
             return
         }
         if ((addr ushr 24) == 0x30) {

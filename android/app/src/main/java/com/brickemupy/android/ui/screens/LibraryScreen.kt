@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Memory
@@ -119,6 +120,7 @@ fun LibraryScreen(
     var confirmClearStateGame by remember { mutableStateOf<BrickGameEntry?>(null) }
     var pendingBackupGame by remember { mutableStateOf<BrickGameEntry?>(null) }
     var pendingRestoreGame by remember { mutableStateOf<BrickGameEntry?>(null) }
+    var romHistoryDialogGame by remember { mutableStateOf<BrickGameEntry?>(null) }
 
     val backupStateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
@@ -422,7 +424,14 @@ fun LibraryScreen(
                                     expandedTamaGroupId = if (expandedTamaGroupId == gid) null else gid
                                 },
                                 onPlay = { viewModel.loadGame(it) },
-                                onAttachRom = { onPickRomForGame(it, false) },
+                                onAttachRom = { target ->
+                                    val hist = uiState.prefs.romHistoryFor(target.id)
+                                    if (hist.isNotEmpty()) {
+                                        romHistoryDialogGame = target
+                                    } else {
+                                        onPickRomForGame(target, false)
+                                    }
+                                },
                                 onStartNewTama = { handleStartNewTama(it) },
                                 onDeleteSession = { viewModel.deleteCustomTamaSession(it) },
                                 onLongPressDevice = { stateMenuGame = it }
@@ -437,7 +446,14 @@ fun LibraryScreen(
                                 shellOverrides = shellOverrides,
                                 viewModel = viewModel,
                                 onPlay = { viewModel.loadGame(game) },
-                                onAttachRom = { onPickRomForGame(game, false) },
+                                onAttachRom = {
+                                    val hist = uiState.prefs.romHistoryFor(game.id)
+                                    if (hist.isNotEmpty()) {
+                                        romHistoryDialogGame = game
+                                    } else {
+                                        onPickRomForGame(game, false)
+                                    }
+                                },
                                 onLongPress = { stateMenuGame = game }
                             )
                         }
@@ -459,7 +475,14 @@ fun LibraryScreen(
                         expandedTamaGroupId = if (expandedTamaGroupId == gid) null else gid
                     },
                     onPlay = { viewModel.loadGame(it) },
-                    onAttachRom = { onPickRomForGame(it, false) },
+                    onAttachRom = { target ->
+                        val hist = uiState.prefs.romHistoryFor(target.id)
+                        if (hist.isNotEmpty()) {
+                            romHistoryDialogGame = target
+                        } else {
+                            onPickRomForGame(target, false)
+                        }
+                    },
                     onStartNewTama = { handleStartNewTama(it) },
                     onDeleteSession = { viewModel.deleteCustomTamaSession(it) },
                     onLongPressDevice = { stateMenuGame = it }
@@ -475,13 +498,103 @@ fun LibraryScreen(
                     shellOverrides = shellOverrides,
                     viewModel = viewModel,
                     onPlay = { viewModel.loadGame(game) },
-                    onAttachRom = { onPickRomForGame(game, false) },
+                    onAttachRom = {
+                        val hist = uiState.prefs.romHistoryFor(game.id)
+                        if (hist.isNotEmpty()) {
+                            romHistoryDialogGame = game
+                        } else {
+                            onPickRomForGame(game, false)
+                        }
+                    },
                     onLongPress = { stateMenuGame = game }
                 )
             }
         }
 
         item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    // ROM Selector & History Dialog (1-tap revert to any previously loaded ROM, or browse new ROM file)
+    romHistoryDialogGame?.let { targetGame ->
+        val historyPaths = uiState.prefs.romHistoryFor(targetGame.id)
+        val currentPath = uiState.prefs.romOverrides[targetGame.id]
+        val dialogColors = MaterialTheme.colorScheme
+        AlertDialog(
+            onDismissRequest = { romHistoryDialogGame = null },
+            title = { Text("Select ROM • ${targetGame.displayName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            romHistoryDialogGame = null
+                            onPickRomForGame(targetGame, false)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Browse New ROM File…")
+                    }
+                    if (historyPaths.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text(
+                            text = "ROM History (Tap to Switch / Revert)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = dialogColors.primary
+                        )
+                        historyPaths.forEach { path ->
+                            val fileName = java.io.File(path).name
+                            val isCurrent = path == currentPath
+                            Surface(
+                                onClick = {
+                                    romHistoryDialogGame = null
+                                    viewModel.selectHistoricalRom(targetGame, path)
+                                },
+                                shape = MaterialTheme.shapes.medium,
+                                color = if (isCurrent) dialogColors.primaryContainer else dialogColors.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = fileName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (isCurrent) "Currently active" else "Tap to revert to this ROM",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isCurrent) dialogColors.primary else dialogColors.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isCurrent) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = "Active",
+                                            tint = dialogColors.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { romHistoryDialogGame = null }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 
     // "+ Start New Tama" multi-session creation dialog (choose edition/variant + optional session name)

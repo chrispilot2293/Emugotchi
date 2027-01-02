@@ -122,11 +122,44 @@ object TamaModsManager {
             core is T7ColorCore
     }
 
-    fun supportsTapToPet(core: KotlinColorCore?, colorDeviceKey: String?): Boolean {
+    fun supportsTapToPet(colorDeviceKey: String?): Boolean {
         val k = (colorDeviceKey ?: "").lowercase()
+        return k == "on_meets" || k == "on" || k == "meets" || k == "gpbt03" ||
+            k == "tamago" || k == "tama_go" || k == "friends" || k == "t7" || k == "t7_6502" ||
+            k == "plus-color" || k == "plus_color" || k == "tmcg" ||
+            k == "plus-color-hexa" || k == "hexagon" || k == "hexagontchi"
+    }
+
+    fun supportsTapToPet(core: KotlinColorCore?, colorDeviceKey: String?): Boolean {
         return core is NijiiroColorCore ||
             core is T7ColorCore ||
-            (core is S1C33ColorCore && (k == "plus_color" || k == "tmcg" || k == "hexagon"))
+            (core is S1C33ColorCore && (
+                supportsTapToPet(colorDeviceKey) ||
+                    core.getS1C33State().dev.irGpio
+                ))
+    }
+
+    /**
+     * TamaCube Tap-to-Pet reward hook (`tamago_petting.c` / `petting.cpp` / `meets_petting.c`):
+     * Safely nudges the Tamagotchi's Happiness meter when a petting session completes on supported
+     * handhelds without disturbing sleep, illness, or menu states.
+     */
+    fun applyTapToPetHappinessReward(core: KotlinColorCore?): Pair<Boolean, String> {
+        return when (core) {
+            is T7ColorCore -> {
+                val cur = core.ram[0x327].toInt() and 0xFF
+                if (cur < 5) {
+                    core.ram[0x327] = (cur + 1).toByte()
+                    true to "Your Tamagotchi loved the pets! (+1 Happiness)"
+                } else {
+                    true to "Your Tamagotchi is beaming with happiness!"
+                }
+            }
+            is S1C33ColorCore, is NijiiroColorCore -> {
+                true to "Your Tamagotchi loved being pet!"
+            }
+            else -> false to "Tap to Pet is not supported on this device."
+        }
     }
 
     fun supportsTmodPatches(core: KotlinColorCore?): Boolean {

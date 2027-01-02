@@ -380,28 +380,19 @@ class S1C33Periph(private val s: S1C33State) {
     private fun irRxPoll() {
         val fast = isHardwareIrFast()
         if ((irRxGatedOnSession() && irSessionState() == 0) || iob(irTrig) == 0) {
-            if (fast) {
-                // Physical USB IrDA: drain at most ONE wake byte per real byte-time so leading 0xFF XBOFs
-                // trigger Stand-By light-detect IRQ (0x300287 bit 3) without discarding the 0xC0..0xC1 frame!
-                if (s.cycles < s.irRxNextAt) return
-                if (s.link.rxPending()) {
-                    s.link.rxByte()
-                    s.irRxDroppedIdle++
-                    s.irRxNextAt = s.cycles + irByteCycles()
-                    if (irSessionState() != 1) {
-                        setIob(0x300287, iob(0x300287) or 0x08)
-                        itcScan()
-                    }
-                }
-            } else {
-                // Virtual / Wi-Fi / BT / 3-Way link: match TamaCube periph.h:364-374 cleanly
-                while (s.link.rxPending()) {
-                    s.link.rxByte()
-                    s.irRxDroppedIdle++
-                    if (irSessionState() != 1) {
-                        setIob(0x300287, iob(0x300287) or 0x08)
-                        itcScan()
-                    }
+            // Drain at most ONE wake byte per byte-time while in Stand-By (irTrig == 0) so leading
+            // 0xFF XBOFs fire the light-detect IRQ (0x300287 bit 3) and give P's / iD / iD L firmware
+            // time to open irTrig=1 BEFORE consuming the following 0xC0..0xC1 frame!
+            // Previously, draining the entire queue in a single tick threw away entire coalesced
+            // Bluetooth RFCOMM frames (causing 100% P's BT failure and frequent iD/iD L BT failures).
+            if (s.cycles < s.irRxNextAt) return
+            if (s.link.rxPending()) {
+                s.link.rxByte()
+                s.irRxDroppedIdle++
+                s.irRxNextAt = s.cycles + irByteCycles()
+                if (irSessionState() != 1) {
+                    setIob(0x300287, iob(0x300287) or 0x08)
+                    itcScan()
                 }
             }
             return
@@ -1206,14 +1197,14 @@ class S1C33Periph(private val s: S1C33State) {
                 s.irgRxMarkUs = (s.irgEvt[2].toInt() and 0xFF) or ((s.irgEvt[3].toInt() and 0xFF) shl 8)
                 s.irgRxHave = 1
                 // Reconstruct exact inter-pulse spacing in real-time microseconds across clock domains:
-                // - New burst (gapUs == 65535 or stale vEnd > 40ms behind): anchor cleanly to tUs
-                // - Intra-burst pulse (gapUs < 20ms, e.g. +C over Bluetooth RFCOMM): preserve exact
+                // - New burst (gapUs == 65535 or stale vEnd > 150ms behind): anchor cleanly to tUs
+                // - Intra-burst pulse (gapUs < 40ms, e.g. +C over Bluetooth RFCOMM): preserve exact
                 //   relative pulse-to-pulse cadence from irgVEndUs even if Bluetooth added latency!
-                val startUs = if (s.irgVEndUs < 0.0 || s.irgRxGapUs >= 65535 || (tUs - s.irgVEndUs) > 40_000.0) {
+                val startUs = if (s.irgVEndUs < 0.0 || s.irgRxGapUs >= 65535 || (tUs - s.irgVEndUs) > 150_000.0) {
                     tUs
                 } else {
                     val scheduled = s.irgVEndUs + s.irgRxGapUs.toDouble()
-                    if (scheduled >= tUs) scheduled else tUs
+                    if (scheduled >= tUs) scheduled else (tUs + (s.irgRxGapUs.toDouble().coerceAtMost(2500.0)))
                 }
                 s.irgRxStartUs = startUs
                 s.irgRxUntilUs = startUs + s.irgRxMarkUs.toDouble() + IRG_DEMOD_STRETCH_US

@@ -39,6 +39,8 @@ class WearSyncListenerService : WearableListenerService() {
         const val PATH_MIRROR_SWITCH_GAME = "/brickemupy/mirror/switch_game"
         const val PATH_PLAYABLE_CATALOG = "/brickemupy/sync/catalog"
         const val PATH_ATTENTION_ALERT = "/brickemupy/alert/attention"
+        const val PATH_WEAR_VERSION = "/brickemupy/wear/version"
+        const val PATH_REQUEST_WEAR_VERSION = "/brickemupy/cmd/request_wear_version"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -69,6 +71,17 @@ class WearSyncListenerService : WearableListenerService() {
 
     override fun onMessageReceived(messageEvent: MessageEvent) {
         when (messageEvent.path) {
+            PATH_REQUEST_WEAR_VERSION -> {
+                val nodeId = messageEvent.sourceNodeId
+                val payload = "${BuildConfig.VERSION_CODE}|${BuildConfig.VERSION_NAME}".toByteArray(Charsets.UTF_8)
+                scope.launch {
+                    runCatching {
+                        Wearable.getMessageClient(applicationContext)
+                            .sendMessage(nodeId, PATH_WEAR_VERSION, payload)
+                            .await()
+                    }
+                }
+            }
             PATH_PLAYABLE_CATALOG -> {
                 if (messageEvent.data.isNotEmpty()) {
                     val text = messageEvent.data.toString(Charsets.UTF_8)

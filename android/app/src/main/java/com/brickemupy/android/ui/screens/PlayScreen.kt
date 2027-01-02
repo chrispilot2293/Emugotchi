@@ -194,6 +194,225 @@ fun PlayScreen(
                 )
             )
     ) {
+        // Reusable collapsible swipeable FAB rendered INSIDE the main handheld viewbox
+        val mainViewboxFab: @Composable (Boolean) -> Unit = { insideDualPane ->
+            if (!uiState.isEditingOverlay && !uiCollapsed && uiState.missingRomPrompt == null) {
+                var fabDockedRight by remember { mutableStateOf(true) }
+                var fabDragOffsetPx by remember { mutableFloatStateOf(0f) }
+                var fabIsDragging by remember { mutableStateOf(false) }
+
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            bottom = if (insideDualPane) 8.dp else 10.dp,
+                            top = if (insideDualPane) 34.dp else 10.dp
+                        )
+                ) {
+                    val density = LocalDensity.current
+                    val edgePadPx = with(density) { (if (insideDualPane) 8.dp else 12.dp).toPx() }
+                    val fabSizeDp = if (insideDualPane) 44.dp else 52.dp
+                    val fabWidthPx = with(density) { fabSizeDp.toPx() }
+                    val maxX = (constraints.maxWidth.toFloat() - fabWidthPx - edgePadPx * 2f).coerceAtLeast(0f)
+                    val baseTargetX = if (fabDockedRight) maxX else 0f
+                    val targetX = if (fabIsDragging) {
+                        (baseTargetX + fabDragOffsetPx).coerceIn(0f, maxX)
+                    } else {
+                        baseTargetX
+                    }
+                    val animatedX by animateFloatAsState(
+                        targetValue = targetX,
+                        animationSpec = if (fabIsDragging) {
+                            spring(stiffness = Spring.StiffnessHigh)
+                        } else {
+                            spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
+                        },
+                        label = "playMainFabDockX"
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .offset { IntOffset((edgePadPx + animatedX).roundToInt(), 0) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom)
+                    ) {
+                        AnimatedVisibility(
+                            visible = controlsFabExpanded,
+                            enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+                            exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
+                            modifier = Modifier.weight(1f, fill = false)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(vertical = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                SmallFloatingActionButton(
+                                    onClick = {
+                                        controlsFabExpanded = false
+                                        viewModel.toggleEditOverlayMode()
+                                    },
+                                    shape = CircleShape,
+                                    containerColor = colorScheme.surfaceContainerHigh,
+                                    contentColor = colorScheme.onSurface
+                                ) {
+                                    Icon(Icons.Rounded.OpenWith, contentDescription = "Edit overlay layout")
+                                }
+                                val overlayOn = uiState.prefs.globalControls.showOverlayControls
+                                SmallFloatingActionButton(
+                                    onClick = {
+                                        viewModel.updateGlobalControls { it.copy(showOverlayControls = !overlayOn) }
+                                    },
+                                    shape = CircleShape,
+                                    containerColor = if (overlayOn) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                                    contentColor = if (overlayOn) colorScheme.onPrimaryContainer else colorScheme.onSurface
+                                ) {
+                                    Icon(Icons.Rounded.Gamepad, contentDescription = "Toggle overlay controls")
+                                }
+                                val fullLcdOn = uiState.prefs.fullScreenLcdMode
+                                SmallFloatingActionButton(
+                                    onClick = { viewModel.setFullScreenLcdMode(!fullLcdOn) },
+                                    shape = CircleShape,
+                                    containerColor = if (fullLcdOn) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                                    contentColor = if (fullLcdOn) colorScheme.onPrimaryContainer else colorScheme.onSurface
+                                ) {
+                                    Icon(
+                                        imageVector = if (fullLcdOn) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                        contentDescription = "Full-Screen LCD mode"
+                                    )
+                                }
+                                SmallFloatingActionButton(
+                                    onClick = {
+                                        controlsFabExpanded = false
+                                        viewModel.setShowQuickLcdSheet(true)
+                                    },
+                                    shape = CircleShape,
+                                    containerColor = colorScheme.surfaceContainerHigh,
+                                    contentColor = colorScheme.onSurface
+                                ) {
+                                    Icon(Icons.Rounded.Palette, contentDescription = "LCD pixel colors")
+                                }
+                                SmallFloatingActionButton(
+                                    onClick = { viewModel.toggleAudioMute() },
+                                    shape = CircleShape,
+                                    containerColor = if (uiState.prefs.audioMuted) colorScheme.tertiaryContainer else colorScheme.surfaceContainerHigh,
+                                    contentColor = if (uiState.prefs.audioMuted) colorScheme.onTertiaryContainer else colorScheme.onSurface
+                                ) {
+                                    Icon(
+                                        imageVector = if (uiState.prefs.audioMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                        contentDescription = "Toggle audio"
+                                    )
+                                }
+                                SmallFloatingActionButton(
+                                    onClick = { viewModel.cycleSpeed() },
+                                    shape = CircleShape,
+                                    containerColor = if (kotlin.math.abs(uiState.prefs.emulationSpeed - 1.0f) > 0.05f) {
+                                        colorScheme.secondaryContainer
+                                    } else {
+                                        colorScheme.surfaceContainerHigh
+                                    },
+                                    contentColor = if (kotlin.math.abs(uiState.prefs.emulationSpeed - 1.0f) > 0.05f) {
+                                        colorScheme.onSecondaryContainer
+                                    } else {
+                                        colorScheme.onSurface
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.Speed, contentDescription = "Speed ${uiState.prefs.emulationSpeed}x")
+                                }
+                                SmallFloatingActionButton(
+                                    onClick = { viewModel.resetEmulation() },
+                                    shape = CircleShape,
+                                    containerColor = colorScheme.surfaceContainerHigh,
+                                    contentColor = colorScheme.onSurface
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "Reset")
+                                }
+                                if (!uiState.isStopped && uiState.activeGame != null) {
+                                    SmallFloatingActionButton(
+                                        onClick = {
+                                            controlsFabExpanded = false
+                                            viewModel.stopEmulation()
+                                        },
+                                        shape = CircleShape,
+                                        containerColor = colorScheme.errorContainer,
+                                        contentColor = colorScheme.onErrorContainer
+                                    ) {
+                                        Icon(Icons.Rounded.Stop, contentDescription = "Stop ROM")
+                                    }
+                                }
+                                SmallFloatingActionButton(
+                                    onClick = { viewModel.togglePause() },
+                                    shape = CircleShape,
+                                    containerColor = if (uiState.isPaused || uiState.isStopped) {
+                                        colorScheme.primaryContainer
+                                    } else {
+                                        colorScheme.surfaceContainerHigh
+                                    },
+                                    contentColor = if (uiState.isPaused || uiState.isStopped) {
+                                        colorScheme.onPrimaryContainer
+                                    } else {
+                                        colorScheme.onSurface
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = if (uiState.isPaused || uiState.isStopped) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                        contentDescription = when {
+                                            uiState.isStopped -> "Power On"
+                                            uiState.isPaused -> "Resume"
+                                            else -> "Pause"
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        FloatingActionButton(
+                            onClick = { controlsFabExpanded = !controlsFabExpanded },
+                            shape = CircleShape,
+                            containerColor = if (controlsFabExpanded) colorScheme.primary else colorScheme.primaryContainer,
+                            contentColor = if (controlsFabExpanded) colorScheme.onPrimary else colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .size(fabSizeDp)
+                                .pointerInput(maxX) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = {
+                                            fabIsDragging = true
+                                            fabDragOffsetPx = 0f
+                                        },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            fabDragOffsetPx += dragAmount
+                                        },
+                                        onDragEnd = {
+                                            val curX = (if (fabDockedRight) maxX else 0f) + fabDragOffsetPx
+                                            fabDockedRight = when {
+                                                fabDragOffsetPx < -42f -> false
+                                                fabDragOffsetPx > 42f -> true
+                                                else -> curX >= maxX * 0.5f
+                                            }
+                                            fabIsDragging = false
+                                            fabDragOffsetPx = 0f
+                                        },
+                                        onDragCancel = {
+                                            fabIsDragging = false
+                                            fabDragOffsetPx = 0f
+                                        }
+                                    )
+                                }
+                        ) {
+                            Icon(
+                                imageVector = if (controlsFabExpanded) Icons.Rounded.Close else Icons.Rounded.MoreVert,
+                                contentDescription = if (controlsFabExpanded) "Collapse actions" else "Expand play actions"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. Hardware-Accelerated 60 FPS Handheld SVG + LCD Canvas (Single or Dual Linked Split-Screen!)
         if (uiState.activeScene != null && uiState.missingRomPrompt == null) {
             val isDualActive = uiState.linkedPeerGame != null && uiState.linkedPeerScene != null
@@ -203,8 +422,11 @@ fun PlayScreen(
             val peerIsPix = uiState.linkedPeerGame?.isPixTama == true
             val primaryIsParadise = uiState.activeGame?.isParadiseTama == true
             val peerIsParadise = uiState.linkedPeerGame?.isParadiseTama == true
+            val primaryTapToPet = uiState.tapToPetEnabled && uiState.tapToPetSupported
 
             if (isDualActive) {
+                var peerFabExpanded by remember { mutableStateOf(false) }
+
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
@@ -233,6 +455,8 @@ fun PlayScreen(
                                             onButtonReleased = { id -> viewModel.releaseButton(id) }
                                             onTouchMaskChanged = { mask -> viewModel.setSmartTouchMask(mask) }
                                             onDialSwipe = { dir -> viewModel.triggerDialZoomStep(dir) }
+                                            onPetCall = { viewModel.onTapToPetCall() }
+                                            onPetStroke = { c -> viewModel.onTapToPetStroke(c) }
                                             viewModel.attachHandheldView(this)
                                         }
                                     },
@@ -244,6 +468,7 @@ fun PlayScreen(
                                         view.controlSettings = uiState.prefs.globalControls
                                         view.isTouchScreenMode = primaryIsSmart
                                         view.isPixMode = primaryIsPix
+                                        view.isTapToPetMode = primaryTapToPet
                                         view.onDialSwipe = if (primaryIsParadise) {
                                             { dir -> viewModel.triggerDialZoomStep(dir) }
                                         } else {
@@ -267,6 +492,8 @@ fun PlayScreen(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
+                                // Main device FAB lives directly inside the main device viewbox!
+                                mainViewboxFab(true)
                             }
                         }
                     }
@@ -315,11 +542,165 @@ fun PlayScreen(
                                         .padding(8.dp)
                                 ) {
                                     Text(
-                                        text = "2 • ${uiState.linkedPeerGame?.displayName ?: "Linked"} (LINKED)",
+                                        text = "2 • ${uiState.linkedPeerGame?.displayName ?: "Linked"}${if (uiState.linkedPeerPaused) " (PAUSED)" else " (LINKED)"}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colorScheme.onTertiaryContainer,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
+                                }
+
+                                // 2nd Collapsible FAB (Link + Menu icon) inside the linked 2nd device viewbox
+                                if (!uiState.isEditingOverlay && !uiCollapsed) {
+                                    var peerFabDockedRight by remember { mutableStateOf(true) }
+                                    var peerFabDragOffsetPx by remember { mutableFloatStateOf(0f) }
+                                    var peerFabIsDragging by remember { mutableStateOf(false) }
+
+                                    BoxWithConstraints(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(bottom = 8.dp, top = 34.dp)
+                                    ) {
+                                        val density = LocalDensity.current
+                                        val edgePadPx = with(density) { 8.dp.toPx() }
+                                        val fabWidthPx = with(density) { 44.dp.toPx() }
+                                        val maxX = (constraints.maxWidth.toFloat() - fabWidthPx - edgePadPx * 2f).coerceAtLeast(0f)
+                                        val baseTargetX = if (peerFabDockedRight) maxX else 0f
+                                        val targetX = if (peerFabIsDragging) {
+                                            (baseTargetX + peerFabDragOffsetPx).coerceIn(0f, maxX)
+                                        } else {
+                                            baseTargetX
+                                        }
+                                        val animatedX by animateFloatAsState(
+                                            targetValue = targetX,
+                                            animationSpec = if (peerFabIsDragging) {
+                                                spring(stiffness = Spring.StiffnessHigh)
+                                            } else {
+                                                spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
+                                            },
+                                            label = "peerFabDockX"
+                                        )
+
+                                        Column(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .offset { IntOffset((edgePadPx + animatedX).roundToInt(), 0) },
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom)
+                                        ) {
+                                            AnimatedVisibility(
+                                                visible = peerFabExpanded,
+                                                enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+                                                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .verticalScroll(rememberScrollState())
+                                                        .padding(vertical = 2.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    val peerCanBump = uiState.linkedPeerGame?.is4uTama == true ||
+                                                        (uiState.linkedPeerGame?.isMonochromeT7 == true && uiState.linkedPeerGame.isTamaGoTama != true)
+                                                    if (peerCanBump) {
+                                                        SmallFloatingActionButton(
+                                                            onClick = { viewModel.triggerLinkedPeerNfcBump() },
+                                                            shape = CircleShape,
+                                                            containerColor = colorScheme.tertiaryContainer,
+                                                            contentColor = colorScheme.onTertiaryContainer
+                                                        ) {
+                                                            Icon(Icons.Rounded.Nfc, contentDescription = "NFC / BUMP linked device")
+                                                        }
+                                                    }
+                                                    SmallFloatingActionButton(
+                                                        onClick = { viewModel.syncLinkedPeerClockNow() },
+                                                        shape = CircleShape,
+                                                        containerColor = colorScheme.surfaceContainerHigh,
+                                                        contentColor = colorScheme.onSurface
+                                                    ) {
+                                                        Icon(Icons.Rounded.Schedule, contentDescription = "Sync clock on linked device")
+                                                    }
+                                                    SmallFloatingActionButton(
+                                                        onClick = { viewModel.resetLinkedPeer() },
+                                                        shape = CircleShape,
+                                                        containerColor = colorScheme.surfaceContainerHigh,
+                                                        contentColor = colorScheme.onSurface
+                                                    ) {
+                                                        Icon(Icons.Rounded.Refresh, contentDescription = "Reset linked device")
+                                                    }
+                                                    SmallFloatingActionButton(
+                                                        onClick = { viewModel.toggleLinkedPeerPause() },
+                                                        shape = CircleShape,
+                                                        containerColor = if (uiState.linkedPeerPaused) colorScheme.tertiaryContainer else colorScheme.surfaceContainerHigh,
+                                                        contentColor = if (uiState.linkedPeerPaused) colorScheme.onTertiaryContainer else colorScheme.onSurface
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (uiState.linkedPeerPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                                            contentDescription = if (uiState.linkedPeerPaused) "Resume linked device" else "Pause linked device"
+                                                        )
+                                                    }
+                                                    SmallFloatingActionButton(
+                                                        onClick = {
+                                                            peerFabExpanded = false
+                                                            viewModel.stopLinkedPeerDevice()
+                                                        },
+                                                        shape = CircleShape,
+                                                        containerColor = colorScheme.errorContainer,
+                                                        contentColor = colorScheme.onErrorContainer
+                                                    ) {
+                                                        Icon(Icons.Rounded.LinkOff, contentDescription = "Disconnect linked device")
+                                                    }
+                                                }
+                                            }
+
+                                            FloatingActionButton(
+                                                onClick = { peerFabExpanded = !peerFabExpanded },
+                                                shape = CircleShape,
+                                                containerColor = if (peerFabExpanded) colorScheme.tertiary else colorScheme.tertiaryContainer,
+                                                contentColor = if (peerFabExpanded) colorScheme.onTertiary else colorScheme.onTertiaryContainer,
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .pointerInput(maxX) {
+                                                        detectHorizontalDragGestures(
+                                                            onDragStart = {
+                                                                peerFabIsDragging = true
+                                                                peerFabDragOffsetPx = 0f
+                                                            },
+                                                            onHorizontalDrag = { change, dragAmount ->
+                                                                change.consume()
+                                                                peerFabDragOffsetPx += dragAmount
+                                                            },
+                                                            onDragEnd = {
+                                                                val curX = (if (peerFabDockedRight) maxX else 0f) + peerFabDragOffsetPx
+                                                                peerFabDockedRight = when {
+                                                                    peerFabDragOffsetPx < -36f -> false
+                                                                    peerFabDragOffsetPx > 36f -> true
+                                                                    else -> curX >= maxX * 0.5f
+                                                                }
+                                                                peerFabIsDragging = false
+                                                                peerFabDragOffsetPx = 0f
+                                                            },
+                                                            onDragCancel = {
+                                                                peerFabIsDragging = false
+                                                                peerFabDragOffsetPx = 0f
+                                                            }
+                                                        )
+                                                    }
+                                            ) {
+                                                if (peerFabExpanded) {
+                                                    Icon(Icons.Rounded.Close, contentDescription = "Collapse linked device menu", modifier = Modifier.size(20.dp))
+                                                } else {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.Center
+                                                    ) {
+                                                        Icon(Icons.Rounded.Link, contentDescription = "Linked device menu", modifier = Modifier.size(16.dp))
+                                                        Icon(Icons.Rounded.MoreVert, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -350,39 +731,48 @@ fun PlayScreen(
                     }
                 }
             } else {
-                AndroidView(
+                // Single-Device Main Handheld Viewbox (hosts both the handheld canvas AND its docked main FAB)
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
                             top = if (uiCollapsed) 8.dp else 58.dp,
                             bottom = canvasBottomPad
-                        ),
-                    factory = { ctx ->
-                        BrickHandheldView(ctx).apply {
-                            onButtonPressed = { id -> viewModel.pressButton(id) }
-                            onButtonReleased = { id -> viewModel.releaseButton(id) }
-                            onTouchMaskChanged = { mask -> viewModel.setSmartTouchMask(mask) }
-                            onDialSwipe = { dir -> viewModel.triggerDialZoomStep(dir) }
-                            viewModel.attachHandheldView(this)
+                        )
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            BrickHandheldView(ctx).apply {
+                                onButtonPressed = { id -> viewModel.pressButton(id) }
+                                onButtonReleased = { id -> viewModel.releaseButton(id) }
+                                onTouchMaskChanged = { mask -> viewModel.setSmartTouchMask(mask) }
+                                onDialSwipe = { dir -> viewModel.triggerDialZoomStep(dir) }
+                                onPetCall = { viewModel.onTapToPetCall() }
+                                onPetStroke = { c -> viewModel.onTapToPetStroke(c) }
+                                viewModel.attachHandheldView(this)
+                            }
+                        },
+                        update = { view ->
+                            view.resolvedDynamicPixelColor = dynamicPixelArgb
+                            view.resolvedDynamicReflectorColor = dynamicReflectorArgb
+                            view.lcdStyle = uiState.activeLcdStyle
+                            view.fullScreenLcdMode = uiState.prefs.fullScreenLcdMode
+                            view.controlSettings = uiState.prefs.globalControls
+                            view.isTouchScreenMode = primaryIsSmart
+                            view.isPixMode = primaryIsPix
+                            view.isTapToPetMode = primaryTapToPet
+                            view.onDialSwipe = if (primaryIsParadise) {
+                                { dir -> viewModel.triggerDialZoomStep(dir) }
+                            } else {
+                                null
+                            }
+                            view.scene = uiState.activeScene
+                            viewModel.attachHandheldView(view)
                         }
-                    },
-                    update = { view ->
-                        view.resolvedDynamicPixelColor = dynamicPixelArgb
-                        view.resolvedDynamicReflectorColor = dynamicReflectorArgb
-                        view.lcdStyle = uiState.activeLcdStyle
-                        view.fullScreenLcdMode = uiState.prefs.fullScreenLcdMode
-                        view.controlSettings = uiState.prefs.globalControls
-                        view.isTouchScreenMode = primaryIsSmart
-                        view.isPixMode = primaryIsPix
-                        view.onDialSwipe = if (primaryIsParadise) {
-                            { dir -> viewModel.triggerDialZoomStep(dir) }
-                        } else {
-                            null
-                        }
-                        view.scene = uiState.activeScene
-                        viewModel.attachHandheldView(view)
-                    }
-                )
+                    )
+                    mainViewboxFab(false)
+                }
                 DisposableEffect(Unit) {
                     onDispose { viewModel.attachHandheldView(null) }
                 }
@@ -892,6 +1282,28 @@ fun PlayScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("Select ROM File (.bin)")
                     }
+                    val missingHistory = uiState.prefs.romHistoryFor(prompt.entry.id)
+                    if (missingHistory.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "Previously Loaded ROMs",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colorScheme.primary
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        missingHistory.take(4).forEach { histPath ->
+                            val histName = java.io.File(histPath).name
+                            OutlinedButton(
+                                onClick = { viewModel.selectHistoricalRom(prompt.entry, histPath) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                shape = MaterialTheme.shapes.large
+                            ) {
+                                Text(histName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
                     if (prompt.entry.soundRomPathRaw != null) {
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(
@@ -946,223 +1358,8 @@ fun PlayScreen(
             }
         }
 
-        // 7. Collapsible Vertical-Expanding Action FAB (lifted cleanly above the floating pill nav bar
-        //    and smoothly swipeable to either the Left or Right edge of the screen)
-        if (!uiState.isEditingOverlay && !uiCollapsed && uiState.missingRomPrompt == null) {
-            var fabDockedRight by remember { mutableStateOf(true) }
-            var fabDragOffsetPx by remember { mutableFloatStateOf(0f) }
-            var fabIsDragging by remember { mutableStateOf(false) }
-
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding()
-                    .padding(bottom = bottomFabLift, top = 74.dp)
-            ) {
-                val density = LocalDensity.current
-                val edgePadPx = with(density) { 14.dp.toPx() }
-                val fabWidthPx = with(density) { 52.dp.toPx() }
-                val maxX = (constraints.maxWidth.toFloat() - fabWidthPx - edgePadPx * 2f).coerceAtLeast(0f)
-                val baseTargetX = if (fabDockedRight) maxX else 0f
-                val targetX = if (fabIsDragging) {
-                    (baseTargetX + fabDragOffsetPx).coerceIn(0f, maxX)
-                } else {
-                    baseTargetX
-                }
-                val animatedX by animateFloatAsState(
-                    targetValue = targetX,
-                    animationSpec = if (fabIsDragging) {
-                        spring(stiffness = Spring.StiffnessHigh)
-                    } else {
-                        spring(
-                            dampingRatio = 0.72f,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                    },
-                    label = "playFabDockX"
-                )
-
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .offset { IntOffset((edgePadPx + animatedX).roundToInt(), 0) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom)
-                ) {
-                    AnimatedVisibility(
-                        visible = controlsFabExpanded,
-                        enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
-                        exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
-                        modifier = Modifier.weight(1f, fill = false)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .verticalScroll(rememberScrollState())
-                                .padding(vertical = 2.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            SmallFloatingActionButton(
-                                onClick = {
-                                    controlsFabExpanded = false
-                                    viewModel.toggleEditOverlayMode()
-                                },
-                                shape = CircleShape,
-                                containerColor = colorScheme.surfaceContainerHigh,
-                                contentColor = colorScheme.onSurface
-                            ) {
-                                Icon(Icons.Rounded.OpenWith, contentDescription = "Edit overlay layout")
-                            }
-                            val overlayOn = uiState.prefs.globalControls.showOverlayControls
-                            SmallFloatingActionButton(
-                                onClick = {
-                                    viewModel.updateGlobalControls { it.copy(showOverlayControls = !overlayOn) }
-                                },
-                                shape = CircleShape,
-                                containerColor = if (overlayOn) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
-                                contentColor = if (overlayOn) colorScheme.onPrimaryContainer else colorScheme.onSurface
-                            ) {
-                                Icon(Icons.Rounded.Gamepad, contentDescription = "Toggle overlay controls")
-                            }
-                            val fullLcdOn = uiState.prefs.fullScreenLcdMode
-                            SmallFloatingActionButton(
-                                onClick = { viewModel.setFullScreenLcdMode(!fullLcdOn) },
-                                shape = CircleShape,
-                                containerColor = if (fullLcdOn) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
-                                contentColor = if (fullLcdOn) colorScheme.onPrimaryContainer else colorScheme.onSurface
-                            ) {
-                                Icon(
-                                    imageVector = if (fullLcdOn) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                                    contentDescription = "Full-Screen LCD mode"
-                                )
-                            }
-                            SmallFloatingActionButton(
-                                onClick = {
-                                    controlsFabExpanded = false
-                                    viewModel.setShowQuickLcdSheet(true)
-                                },
-                                shape = CircleShape,
-                                containerColor = colorScheme.surfaceContainerHigh,
-                                contentColor = colorScheme.onSurface
-                            ) {
-                                Icon(Icons.Rounded.Palette, contentDescription = "LCD pixel colors")
-                            }
-                            SmallFloatingActionButton(
-                                onClick = { viewModel.toggleAudioMute() },
-                                shape = CircleShape,
-                                containerColor = if (uiState.prefs.audioMuted) colorScheme.tertiaryContainer else colorScheme.surfaceContainerHigh,
-                                contentColor = if (uiState.prefs.audioMuted) colorScheme.onTertiaryContainer else colorScheme.onSurface
-                            ) {
-                                Icon(
-                                    imageVector = if (uiState.prefs.audioMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                    contentDescription = "Toggle audio"
-                                )
-                            }
-                            SmallFloatingActionButton(
-                                onClick = { viewModel.cycleSpeed() },
-                                shape = CircleShape,
-                                containerColor = if (kotlin.math.abs(uiState.prefs.emulationSpeed - 1.0f) > 0.05f) {
-                                    colorScheme.secondaryContainer
-                                } else {
-                                    colorScheme.surfaceContainerHigh
-                                },
-                                contentColor = if (kotlin.math.abs(uiState.prefs.emulationSpeed - 1.0f) > 0.05f) {
-                                    colorScheme.onSecondaryContainer
-                                } else {
-                                    colorScheme.onSurface
-                                }
-                            ) {
-                                Icon(Icons.Rounded.Speed, contentDescription = "Speed ${uiState.prefs.emulationSpeed}x")
-                            }
-                            SmallFloatingActionButton(
-                                onClick = { viewModel.resetEmulation() },
-                                shape = CircleShape,
-                                containerColor = colorScheme.surfaceContainerHigh,
-                                contentColor = colorScheme.onSurface
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Reset")
-                            }
-                            if (!uiState.isStopped && uiState.activeGame != null) {
-                                SmallFloatingActionButton(
-                                    onClick = {
-                                        controlsFabExpanded = false
-                                        viewModel.stopEmulation()
-                                    },
-                                    shape = CircleShape,
-                                    containerColor = colorScheme.errorContainer,
-                                    contentColor = colorScheme.onErrorContainer
-                                ) {
-                                    Icon(Icons.Rounded.Stop, contentDescription = "Stop ROM")
-                                }
-                            }
-                            SmallFloatingActionButton(
-                                onClick = { viewModel.togglePause() },
-                                shape = CircleShape,
-                                containerColor = if (uiState.isPaused || uiState.isStopped) {
-                                    colorScheme.primaryContainer
-                                } else {
-                                    colorScheme.surfaceContainerHigh
-                                },
-                                contentColor = if (uiState.isPaused || uiState.isStopped) {
-                                    colorScheme.onPrimaryContainer
-                                } else {
-                                    colorScheme.onSurface
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = if (uiState.isPaused || uiState.isStopped) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                    contentDescription = when {
-                                        uiState.isStopped -> "Power On"
-                                        uiState.isPaused -> "Resume"
-                                        else -> "Pause"
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    FloatingActionButton(
-                        onClick = { controlsFabExpanded = !controlsFabExpanded },
-                        shape = CircleShape,
-                        containerColor = if (controlsFabExpanded) colorScheme.primary else colorScheme.primaryContainer,
-                        contentColor = if (controlsFabExpanded) colorScheme.onPrimary else colorScheme.onPrimaryContainer,
-                        modifier = Modifier
-                            .size(52.dp)
-                            .pointerInput(maxX) {
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        fabIsDragging = true
-                                        fabDragOffsetPx = 0f
-                                    },
-                                    onHorizontalDrag = { change, dragAmount ->
-                                        change.consume()
-                                        fabDragOffsetPx += dragAmount
-                                    },
-                                    onDragEnd = {
-                                        val curX = (if (fabDockedRight) maxX else 0f) + fabDragOffsetPx
-                                        fabDockedRight = when {
-                                            fabDragOffsetPx < -42f -> false
-                                            fabDragOffsetPx > 42f -> true
-                                            else -> curX >= maxX * 0.5f
-                                        }
-                                        fabIsDragging = false
-                                        fabDragOffsetPx = 0f
-                                    },
-                                    onDragCancel = {
-                                        fabIsDragging = false
-                                        fabDragOffsetPx = 0f
-                                    }
-                                )
-                            }
-                    ) {
-                        Icon(
-                            imageVector = if (controlsFabExpanded) Icons.Rounded.Close else Icons.Rounded.MoreVert,
-                            contentDescription = if (controlsFabExpanded) "Collapse actions" else "Expand play actions (swipe left/right to dock)"
-                        )
-                    }
-                }
-            }
-        }
+        // (Main device collapsible FAB now lives inside the main device viewbox alongside the
+        //  2nd linked-device FAB when linked, so each handheld pane owns its own controls.)
 
         // 8. Collapsed Minimal-UI FABs for all 3 menu sections (Library, LCD Colors, Controls) + Expand UI
         AnimatedVisibility(

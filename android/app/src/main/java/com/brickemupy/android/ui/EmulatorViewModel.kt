@@ -88,6 +88,15 @@ data class MissingRomUiPrompt(
     val expectedFileName: String
 )
 
+data class WearVersionMismatchPrompt(
+    val watchNodeId: String,
+    val watchName: String,
+    val watchVersionName: String,
+    val watchVersionCode: Int,
+    val phoneVersionName: String,
+    val phoneVersionCode: Int
+)
+
 data class EmulatorUiState(
     val destination: AppDestination = AppDestination.PLAY,
     val catalog: List<BrickGameEntry> = emptyList(),
@@ -108,6 +117,7 @@ data class EmulatorUiState(
     val clockSyncSupported: Boolean = false,
     val pairedWatches: List<PairedWatchInfo> = emptyList(),
     val isSyncingToWatch: Boolean = false,
+    val wearVersionMismatch: WearVersionMismatchPrompt? = null,
     val availableShells: List<DeviceShellOption> = emptyList(),
     val activeShellSpec: String = "",
     val activeVdpName: String? = null,
@@ -116,6 +126,7 @@ data class EmulatorUiState(
     val active4uTouchSpot: Boolean = false,
     val linkedPeerGame: BrickGameEntry? = null,
     val linkedPeerScene: BrickSvgScene? = null,
+    val linkedPeerPaused: Boolean = false,
     val remoteLinkState: RemoteLinkUiState = RemoteLinkUiState(),
     val embeddedRelayState: EmbeddedRelayUiState = EmbeddedRelayUiState(),
     val meetsBleState: MeetsBleUiState = MeetsBleUiState(),
@@ -375,6 +386,33 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
         // Silently check GitHub apk-releases for a newer Emugotchi APK on every app launch
         checkForAppUpdates(silent = true)
+        // Check connected Wear OS companion app version on every app launch
+        checkWearCompanionVersion()
+
+        viewModelScope.launch {
+            PhoneWearSyncBus.wearVersionReported.collect { (nodeId, watchCode, watchNameVer) ->
+                val phoneCode = BuildConfig.VERSION_CODE
+                val phoneName = BuildConfig.VERSION_NAME
+                if (watchCode != phoneCode || watchNameVer != phoneName) {
+                    val watches = _uiState.value.pairedWatches.ifEmpty { wearSyncManager.queryPairedWatches() }
+                    val watchLabel = watches.firstOrNull { it.nodeId == nodeId }?.displayName ?: "Paired Wear OS Watch"
+                    _uiState.update {
+                        it.copy(
+                            wearVersionMismatch = WearVersionMismatchPrompt(
+                                watchNodeId = nodeId,
+                                watchName = watchLabel,
+                                watchVersionName = watchNameVer,
+                                watchVersionCode = watchCode,
+                                phoneVersionName = phoneName,
+                                phoneVersionCode = phoneCode
+                            )
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(wearVersionMismatch = null) }
+                }
+            }
+        }
 
         viewModelScope.launch {
             settingsStore.stateFlow.collect { prefs ->
@@ -1940,10 +1978,94 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    // --- ROM History Selection (1-Tap Revert) ---
+    fun selectHistoricalRom(gameEntry: BrickGameEntry, filePath: String) {
+        viewModelScope.launch {
+            val f = File(filePath)
+            if (!f.isFile || !f.canRead()) {
+                _uiState.update { it.copy(errorMessage = "Saved ROM file no longer exists: ${f.name}") }
+                return@launch
+            }
+            settingsStore.setRomOverride(gameEntry.id, filePath)
+            val refreshedPrefs = settingsStore.stateFlow.first()
+            val updatedCatalog = repository.loadCatalog(refreshedPrefs)
+            val updatedEntry = updatedCatalog.firstOrNull { it.id == gameEntry.id } ?: gameEntry
+            val wasActive = _uiState.value.activeGame?.id == gameEntry.id ||
+                _uiState.value.missingRomPrompt?.entry?.id == gameEntry.id
+            _uiState.update {
+                it.copy(
+                    catalog = updatedCatalog,
+                    statusMessage = "Switched ROM to ${f.name}"
+                )
+            }
+            if (wasActive) {
+                loadGame(updatedEntry)
+            }
+        }
+    }
+
+    /**
+     * Creates a brand-new persistent Tama / Digimon session in the Library and immediately launches
+     * it as the concurrently linked 2nd handheld on the Play screen.
+     */
+    fun startNewLinkedSessionInLibrary(baseEntry: BrickGameEntry) {
+        val active = _uiState.value.activeGame ?: return
+        if (_uiState.value.isStopped) return
+        viewModelScope.launch {
+            val prefs = _uiState.value.prefs
+            val groupId = baseEntry.modelGroupId
+            val existingInGroup = prefs.customSessions.count { it.modelGroupId == groupId }
+            val variantPrefix = baseEntry.variantLabel?.takeIf { it.isNotBlank() }?.let { "$it • " } ?: ""
+            val isDigimon = baseEntry.category == com.brickemupy.android.model.GameCategory.DIGIMON
+            val noun = if (isDigimon) "Digimon" else "Tama"
+            val label = "${variantPrefix}$noun #${existingInGroup + 2}"
+            val sessionId = "${baseEntry.baseEntryId}__sess_${UUID.randomUUID().toString().take(8)}"
+            val newSession = CustomTamaSession(
+                sessionId = sessionId,
+                baseEntryId = baseEntry.baseEntryId,
+                modelGroupId = groupId,
+                label = label,
+                variantKey = baseEntry.variantLabel ?: "",
+                colorDeviceKey = baseEntry.colorDeviceKeyOverride,
+                defaultShellAsset = baseEntry.defaultShellAssetOverride
+            )
+            val inheritedRom = prefs.romOverrides[baseEntry.id]
+                ?: baseEntry.parentRomFallbackId?.let { prefs.romOverrides[it] }
+                ?: prefs.romOverrides[baseEntry.baseEntryId]
+            val inheritedBios = prefs.biosOverrides[baseEntry.id]
+                ?: baseEntry.parentRomFallbackId?.let { prefs.biosOverrides[it] }
+                ?: prefs.biosOverrides[baseEntry.baseEntryId]
+            settingsStore.addCustomSession(newSession)
+            if (!inheritedRom.isNullOrBlank() && File(inheritedRom).exists()) {
+                settingsStore.setRomOverride(sessionId, inheritedRom)
+            }
+            if (!inheritedBios.isNullOrBlank() && File(inheritedBios).exists()) {
+                settingsStore.setBiosOverrides(mapOf(sessionId to inheritedBios))
+            }
+            val refreshedPrefs = settingsStore.stateFlow.first()
+            val catalog = repository.loadCatalog(refreshedPrefs)
+            val createdEntry = catalog.firstOrNull { it.id == sessionId }
+            _uiState.update {
+                it.copy(
+                    catalog = catalog,
+                    statusMessage = "Added ${createdEntry?.displayName ?: label} to Library & linking…"
+                )
+            }
+            if (createdEntry != null && createdEntry.isPlayable && active.id != createdEntry.id) {
+                startLinkedPeerDevice(createdEntry)
+            }
+        }
+    }
+
     // --- Dual-Device Concurrent Emulation & Virtual Link (IR / NFC / UART / 2-Pin) ---
     fun startLinkedPeerDevice(peerEntry: BrickGameEntry) {
         val active = _uiState.value.activeGame ?: return
         if (_uiState.value.isStopped) return
+        // If linking the exact same session ID as primary, create a real Library session so it's saved & visible in Library!
+        if (active.id == peerEntry.id) {
+            startNewLinkedSessionInLibrary(peerEntry)
+            return
+        }
         remoteLinkManager.disconnect(silent = true)
         viewModelScope.launch {
             sessionMutex.withLock {
@@ -1953,17 +2075,9 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                 val prefs = _uiState.value.prefs
                 try {
                     val prepared = repository.prepareSession(peerEntry, prefs)
-                    val sameAsPrimary = active.id == peerEntry.id
-                    val peerSaveId = if (sameAsPrimary) "${peerEntry.id}_peer2" else peerEntry.id
+                    val peerSaveId = peerEntry.id
                     val peerSavedState = withContext(Dispatchers.IO) { repository.loadStateBytes(peerSaveId) }
-                    val peerColorSavePath = if (peerEntry.usesFramebufferEngine) {
-                        val base = prepared.colorSavePath ?: ""
-                        if (sameAsPrimary && base.endsWith(".sav")) {
-                            base.removeSuffix(".sav") + "_peer2.sav"
-                        } else {
-                            base
-                        }
-                    } else null
+                    val peerColorSavePath = if (peerEntry.usesFramebufferEngine) prepared.colorSavePath ?: "" else null
 
                     val started = withContext(Dispatchers.IO) {
                         if (peerEntry.usesFramebufferEngine) {
@@ -2009,6 +2123,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                             it.copy(
                                 linkedPeerGame = peerEntry,
                                 linkedPeerScene = prepared.svgScene,
+                                linkedPeerPaused = false,
                                 statusMessage = "Linked with ${peerEntry.displayName} (Virtual Link active)"
                             )
                         }
@@ -2037,6 +2152,7 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
                     it.copy(
                         linkedPeerGame = null,
                         linkedPeerScene = null,
+                        linkedPeerPaused = false,
                         statusMessage = peerName?.let { n -> "Disconnected $n" } ?: "Disconnected linked device"
                     )
                 }
@@ -2044,15 +2160,63 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun toggleLinkedPeerPause() {
+        if (_uiState.value.linkedPeerGame == null) return
+        val next = !_uiState.value.linkedPeerPaused
+        if (isPeerColorSessionActive) {
+            if (next) peerColorSession.pause() else peerColorSession.resume()
+        } else {
+            if (next) peerBridge.pause() else peerBridge.resume()
+        }
+        _uiState.update {
+            it.copy(
+                linkedPeerPaused = next,
+                statusMessage = if (next) "Paused linked ${it.linkedPeerGame?.displayName}" else "Resumed linked ${it.linkedPeerGame?.displayName}"
+            )
+        }
+    }
+
+    fun resetLinkedPeer() {
+        val peer = _uiState.value.linkedPeerGame ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (isPeerColorSessionActive) peerColorSession.reset() else peerBridge.reset()
+        }
+        _uiState.update { it.copy(statusMessage = "Reset linked ${peer.displayName}") }
+    }
+
+    fun syncLinkedPeerClockNow() {
+        val peer = _uiState.value.linkedPeerGame ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (isPeerColorSessionActive) {
+                peerColorSession.syncClockNow(notify = false)
+            } else {
+                peerBridge.syncClockToAndroidNow(force = true)
+            }
+        }
+        _uiState.update { it.copy(statusMessage = "Synced clock on linked ${peer.displayName}") }
+    }
+
+    fun triggerLinkedPeerNfcBump() {
+        val peer = _uiState.value.linkedPeerGame ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (isColorSessionActive) colorSession.setNfcTouch(true)
+            if (isPeerColorSessionActive) peerColorSession.setNfcTouch(true)
+            delay(320L)
+            if (isColorSessionActive) colorSession.setNfcTouch(false)
+            if (isPeerColorSessionActive) peerColorSession.setNfcTouch(false)
+        }
+        _uiState.update { it.copy(statusMessage = "Triggered NFC / BUMP on ${peer.displayName}") }
+    }
+
     fun pressPeerButton(buttonId: String) {
-        if (_uiState.value.isPaused || _uiState.value.isStopped || _uiState.value.linkedPeerGame == null) return
+        if (_uiState.value.isPaused || _uiState.value.isStopped || _uiState.value.linkedPeerPaused || _uiState.value.linkedPeerGame == null) return
         if (isPeerColorSessionActive) peerColorSession.pressButton(buttonId) else peerBridge.pressButton(buttonId)
         peerHandheldViewRef?.get()?.setExternalButtonHighlight(buttonId, true)
         triggerHaptic(_uiState.value.prefs.globalControls.hapticStrength)
     }
 
     fun releasePeerButton(buttonId: String) {
-        if (_uiState.value.isPaused || _uiState.value.isStopped || _uiState.value.linkedPeerGame == null) return
+        if (_uiState.value.isPaused || _uiState.value.isStopped || _uiState.value.linkedPeerPaused || _uiState.value.linkedPeerGame == null) return
         if (isPeerColorSessionActive) peerColorSession.releaseButton(buttonId) else peerBridge.releaseButton(buttonId)
         peerHandheldViewRef?.get()?.setExternalButtonHighlight(buttonId, false)
     }
@@ -2725,6 +2889,27 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun createAndJoinGlobalOnlineRoom(): Pair<String, String> {
+        val code = EmugotchiLinkProtocol.generateRoomCode()
+        val formatted = EmugotchiLinkProtocol.formatRoomCode(code)
+        val invite = EmugotchiLinkProtocol.encodeInviteCode(
+            com.brickemupy.android.multiplayer.PublicInternetRelayTransport.PUBLIC_RELAY_SENTINEL,
+            code
+        )
+        joinOnlineRoom(
+            com.brickemupy.android.multiplayer.PublicInternetRelayTransport.PUBLIC_RELAY_SENTINEL,
+            code
+        )
+        return formatted to invite
+    }
+
+    fun joinGlobalOnlineRoom(roomCode: String) {
+        joinOnlineRoom(
+            com.brickemupy.android.multiplayer.PublicInternetRelayTransport.PUBLIC_RELAY_SENTINEL,
+            roomCode
+        )
+    }
+
     fun createAndJoinOnlineRoom(relayUrl: String): String {
         val code = EmugotchiLinkProtocol.generateRoomCode()
         joinOnlineRoom(relayUrl, code)
@@ -2734,7 +2919,8 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
     fun joinOnlineRoom(relayUrl: String, roomCode: String) {
         viewModelScope.launch {
             val cleanedUrl = relayUrl.trim()
-            if (cleanedUrl.isNotEmpty() && cleanedUrl != _uiState.value.prefs.onlineRelayUrl) {
+            val isPublic = com.brickemupy.android.multiplayer.PublicInternetRelayTransport.isPublicSentinel(cleanedUrl)
+            if (!isPublic && cleanedUrl.isNotEmpty() && cleanedUrl != _uiState.value.prefs.onlineRelayUrl) {
                 settingsStore.setOnlineRelayUrl(cleanedUrl)
             }
             if (_uiState.value.linkedPeerGame != null) {
@@ -2751,6 +2937,26 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
 
     fun disconnectRemoteMultiplayer() {
         remoteLinkManager.disconnect(silent = false)
+    }
+
+    fun checkWearCompanionVersion() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { wearSyncManager.requestConnectedWatchVersions() }
+        }
+    }
+
+    fun dismissWearVersionMismatch() {
+        _uiState.update { it.copy(wearVersionMismatch = null) }
+    }
+
+    fun openWearCompanionUpdater() {
+        _uiState.update {
+            it.copy(
+                wearVersionMismatch = null,
+                destination = AppDestination.CONTROLS,
+                statusMessage = "Use Direct Wireless Install or Share APK under Watch Companion to update your watch to v${BuildConfig.VERSION_NAME}."
+            )
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -2922,8 +3128,51 @@ class EmulatorViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 tapToPetEnabled = enabled,
-                statusMessage = if (enabled) "Tap to Pet enabled — tap the Tamagotchi screen while in its room" else "Tap to Pet disabled"
+                statusMessage = if (enabled) {
+                    "Tap to Pet active — tap the LCD to call your Tama, then rub across the screen to pet!"
+                } else {
+                    "Tap to Pet disabled"
+                }
             )
+        }
+    }
+
+    fun onTapToPetCall() {
+        if (!_uiState.value.tapToPetEnabled || _uiState.value.isStopped || _uiState.value.isPaused) return
+        triggerHaptic(_uiState.value.prefs.globalControls.hapticStrength)
+        // TamaCube exclamation chirp (A5 -> D6 -> A6, petting.cpp:283)
+        val now = System.nanoTime() / 1_000_000_000.0
+        val b = com.brickemupy.android.cores.KotlinAudioBatchBuilder(8)
+        b.emitTone(channel = 1, freq = 880.3, amplitude = 0.55, goalTimeSec = now, durationSec = 0.06, square = true)
+        b.emitTone(channel = 1, freq = 1174.8, amplitude = 0.55, goalTimeSec = now + 0.065, durationSec = 0.035, square = true)
+        b.emitTone(channel = 1, freq = 1760.6, amplitude = 0.55, goalTimeSec = now + 0.105, durationSec = 0.065, square = true)
+        if (!PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
+            audioEngine.submitBatch(b.drain())
+        }
+        _uiState.update { it.copy(statusMessage = "Calling Tamagotchi — rub the LCD to pet!") }
+    }
+
+    fun onTapToPetStroke(strokeCount: Int) {
+        if (!_uiState.value.tapToPetEnabled || _uiState.value.isStopped || _uiState.value.isPaused) return
+        val now = System.nanoTime() / 1_000_000_000.0
+        val b = com.brickemupy.android.cores.KotlinAudioBatchBuilder(8)
+        if (strokeCount % 3 == 0) {
+            // Happy reward tune (TamaCube petting.cpp:297) + safe happiness boost
+            b.emitTone(channel = 1, freq = 1318.6, amplitude = 0.6, goalTimeSec = now, durationSec = 0.04, square = true)
+            b.emitTone(channel = 1, freq = 1396.6, amplitude = 0.6, goalTimeSec = now + 0.045, durationSec = 0.04, square = true)
+            b.emitTone(channel = 1, freq = 1662.2, amplitude = 0.6, goalTimeSec = now + 0.11, durationSec = 0.04, square = true)
+            b.emitTone(channel = 1, freq = 1760.6, amplitude = 0.6, goalTimeSec = now + 0.155, durationSec = 0.07, square = true)
+            triggerHaptic(_uiState.value.prefs.globalControls.hapticStrength)
+            val core = if (isColorSessionActive) colorSession.getActiveCore() else null
+            val (_, msg) = TamaModsManager.applyTapToPetHappinessReward(core)
+            _uiState.update { it.copy(statusMessage = msg) }
+        } else {
+            // Gentle stroking trill (TamaCube petting.cpp:285)
+            b.emitTone(channel = 1, freq = 1475.0, amplitude = 0.45, goalTimeSec = now, durationSec = 0.04, square = true)
+            b.emitTone(channel = 1, freq = 1571.0, amplitude = 0.45, goalTimeSec = now + 0.045, durationSec = 0.045, square = true)
+        }
+        if (!PhoneWearMirrorHub.shouldRouteAudioToWatch()) {
+            audioEngine.submitBatch(b.drain())
         }
     }
 

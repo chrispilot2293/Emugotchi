@@ -194,15 +194,16 @@ class DmcColorCore private constructor(
     private var deadline = 0L
     private var shakeActive = false
     private var linkPeer: KotlinColorCore? = null
-    private val pendingLinkPackets = ConcurrentLinkedQueue<ByteArray>()
-    private var linkTxCooldown = 0
-    private var lastTxWords = IntArray(8)
-    private var lastTxCycle = 0L
+    private val pendingLinkPackets = ConcurrentLinkedQueue<Pair<Long, ByteArray>>()
+    private var wasLinkDriving = false
+    private var linkIdleCycles = 0L
+    private var linkRxCooldownUntil = 0L
     private var stayAwakeWakePulseFrames = 0
+    private var stayAwakeCooldownFrames = 0
 
     override val supportsLockstepSlices: Boolean = true
     override val needsFineLockstepSlices: Boolean
-        get() = linkPeer != null && currentLinkService() != 0
+        get() = linkPeer != null && (currentLinkService() != 0 || ((soc.iobDirection and 8) != 0))
 
     // Audio synthesis (44.1 kHz square-wave from GPCE4 buzzerHz)
     private val pcmFrame = ShortArray(SAMPLES_PER_FRAME)
@@ -242,6 +243,28 @@ class DmcColorCore private constructor(
         }
     }
 
+    /** Matches TamaNest `dmc.cpp:blit_ok()` so patched/modified ROMs never crash in HLE sprite hooks. */
+    private fun verifyBlitRoutineMatches(): Boolean {
+        if (edition.blitPc == 0) return false
+        val expected = when (edition.prefix) {
+            0xC0F1C9A2L -> 0x57A0D423L
+            0xE05F1C5CL -> 0x9DB73A8DL
+            0x868E0002L -> 0x5C9835B7L
+            0xE42B880BL -> 0x4389D8D5L
+            0xC2B6A9ABL -> 0x96A67EFBL
+            else -> return false
+        }
+        var h = 2166136261L
+        val w0 = (edition.blitPc and 0x1FFFFF) - 0x300
+        if (w0 < 0) return false
+        for (w in w0 until (w0 + 0x400)) {
+            val v = soc.flashRead16(w shl 1)
+            h = ((h xor (v and 0xFF).toLong()) * 16777619L) and 0xFFFFFFFFL
+            h = ((h xor ((v ushr 8) and 0xFF).toLong()) * 16777619L) and 0xFFFFFFFFL
+        }
+        return h == expected
+    }
+
     private fun boot() {
         soc.reset()
         soc.cpu = cpu
@@ -250,8 +273,9 @@ class DmcColorCore private constructor(
         cpu.pendulum = edition.pendulum
         cpu.biosIsPenc = biosIsPenc
         cpu.waitPc = edition.waitPc
-        cpu.blitPc = edition.blitPc
-        cpu.bandPc = if (edition.blitPc != 0) (edition.blitPc - 0x26E) else 0
+        val verifiedBlit = if (verifyBlitRoutineMatches()) edition.blitPc else 0
+        cpu.blitPc = verifiedBlit
+        cpu.bandPc = if (verifiedBlit != 0) (verifiedBlit - 0x26E) else 0
         cpu.randomPc = if (edition.waitPc != 0) (0x200000 or soc.read16(edition.waitPc + 1)) else 0
         cpu.tickAddr = edition.tickAddr
         cpu.callset = edition.callset
@@ -270,9 +294,11 @@ class DmcColorCore private constructor(
         deadline = 0L
         audioPhase = 0.0
         lastBuzzerHz = 0
-        lastTxWords.fill(0)
-        lastTxCycle = 0L
+        wasLinkDriving = false
+        linkIdleCycles = 0L
+        linkRxCooldownUntil = 0L
         stayAwakeWakePulseFrames = 0
+        stayAwakeCooldownFrames = 0
         soc.updateInterrupts()
     }
 
@@ -334,40 +360,40 @@ class DmcColorCore private constructor(
         return sum == words[7]
     }
 
+    /**
+     * Faithful port of TamaNest `dmc.cpp:321-357` + `dmc_link.h:103-139`:
+     *  - NEVER pull IOB3 (`portIn[1]` bit 3) low! Pulling IOB3 low triggers a false start-bit in the
+     *    GPCE4 Timer-C bit-bang ISR, immediately failing battles with a framing error.
+     *  - Capture the 8 outgoing words at `ram[base + 20 .. +27]` ONLY on the falling edge of
+     *    `driving` (`(iobDirection & 8) != 0 -> 0`) once the guest finishes its ~200 ms bit-bang turn.
+     *  - Deliver an incoming valid 8-word packet ONLY when `!driving && ram[base] == 2` (`pins.ready`),
+     *    copying into `ram[base + 2 .. +9]` and setting `ram[base] = 6`.
+     */
     private fun serviceVirtualLink() {
         val peer = linkPeer ?: return
-        val service = currentLinkService()
-        val base = contactBase()
-        if (service == 0) {
-            // Pull COM pin (IOB3) high when idle; clear stale contact packets when battle ends
-            soc.portIn[1] = soc.portIn[1] or 0x0008
-            lastTxWords.fill(0)
-            return
-        }
-        // Pull COM contact-detect line (IOB3) low when peer is attached and ready in battle link mode
-        val st = soc.ram[base].toInt() and 0xFFFF
-        if ((soc.iobDirection and 8) == 0 && (st == 1 || st == 2)) {
-            soc.portIn[1] = soc.portIn[1] and 0xFFF7
-        } else {
-            soc.portIn[1] = soc.portIn[1] or 0x0008
-        }
+        // Keep IOB3 idle-high at all times so bit-bang RX ISR never sees spurious start bits
+        soc.portIn[1] = soc.portIn[1] or 0x0008
 
-        // 1. Check if guest prepared an outgoing 8-word contact packet at base + 20.
-        // Transmit immediately whenever packet words change (or re-advertise every ~45 ms while waiting).
-        val words = IntArray(8) { i -> soc.ram[base + 20 + i].toInt() and 0xFFFF }
-        if (contactValid(words, service)) {
-            var changed = false
-            for (i in 0 until 8) {
-                if (words[i] != lastTxWords[i]) {
-                    changed = true
-                    break
-                }
+        val driving = (soc.iobDirection and 8) != 0
+        val service = if (!driving) currentLinkService() else 0
+        val base = contactBase()
+
+        // 1. Falling edge of driving (IOB3 output -> input): guest just completed bit-banging a full turn!
+        if (wasLinkDriving && !driving) {
+            val svc = currentLinkService().let { if (it != 0) it else if (edition.pendulum) PORT_PEN else PORT_COLOR }
+            val words = IntArray(8) { i -> soc.ram[base + 20 + i].toInt() and 0xFFFF }
+            // Check active service first; if PenC/DMC service tag wasn't set on final ACK turn, try matching magics
+            val resolvedSvc = when {
+                contactValid(words, svc) -> svc
+                contactValid(words, PORT_COLOR) -> PORT_COLOR
+                contactValid(words, PORT_PEN) -> PORT_PEN
+                contactValid(words, PORT_JOGRES) -> PORT_JOGRES
+                contactValid(words, PORT_XROS) -> PORT_XROS
+                else -> 0
             }
-            if (changed || (soc.now - lastTxCycle) >= 4_200_000L) {
-                for (i in 0 until 8) lastTxWords[i] = words[i]
-                lastTxCycle = soc.now
+            if (resolvedSvc != 0) {
                 val pkt = ByteArray(17)
-                pkt[0] = service.toByte()
+                pkt[0] = resolvedSvc.toByte()
                 for (i in 0 until 8) {
                     pkt[1 + 2 * i] = (words[i] and 0xFF).toByte()
                     pkt[2 + 2 * i] = ((words[i] ushr 8) and 0xFF).toByte()
@@ -375,13 +401,30 @@ class DmcColorCore private constructor(
                 peer.receiveNfcPayload(pkt)
             }
         }
+        wasLinkDriving = driving
 
-        // 2. Deliver received peer packet as soon as guest is listening (ram[base] == 2 or 1)
-        if (st == 2 || st == 1) {
-            val pkt = pendingLinkPackets.poll()
-            if (pkt != null && pkt.size >= 17) {
-                val pktSvc = pkt[0].toInt() and 0xFF
-                if (pktSvc == service) {
+        if (service == 0 && !driving) {
+            if (linkIdleCycles == 0L) {
+                linkIdleCycles = soc.now
+            } else if (soc.now - linkIdleCycles > 38_400_000L) { // > 400 ms idle outside battle
+                pendingLinkPackets.clear()
+            }
+            return
+        }
+        linkIdleCycles = 0L
+
+        // 2. Deliver queued peer packet strictly when guest is ready to receive (!driving && ram[base] == 2)
+        if (!driving && service != 0 && soc.now >= linkRxCooldownUntil) {
+            val st = soc.ram[base].toInt() and 0xFFFF
+            if (st == 2) {
+                val nowMs = System.currentTimeMillis()
+                while (true) {
+                    val entry = pendingLinkPackets.poll() ?: break
+                    if (nowMs - entry.first > 3_500L) continue // discard expired packet
+                    val pkt = entry.second
+                    if (pkt.size < 17) continue
+                    val pktSvc = pkt[0].toInt() and 0xFF
+                    if (pktSvc != service) continue
                     val rxWords = IntArray(8)
                     for (i in 0 until 8) {
                         rxWords[i] = (pkt[1 + 2 * i].toInt() and 0xFF) or ((pkt[2 + 2 * i].toInt() and 0xFF) shl 8)
@@ -389,6 +432,8 @@ class DmcColorCore private constructor(
                     if (contactValid(rxWords, service)) {
                         for (i in 0 until 8) soc.ram[base + 2 + i] = rxWords[i].toShort()
                         soc.ram[base] = 6
+                        linkRxCooldownUntil = soc.now + 2_880_000L // 30 ms cooldown so turn completes cleanly
+                        break
                     }
                 }
             }
@@ -396,24 +441,27 @@ class DmcColorCore private constructor(
     }
 
     private fun applyInputsAndStayAwake(btnMask: Int, stayAwake: Boolean) {
-        // Keep Display On: if the firmware put the LCD or GPCE4 to sleep after idle timeout,
-        // clear asleep and gently tap C (cancel/wake key) for 2 frames so the LCD wakes cleanly
-        // without opening menus or triggering battle/feed actions.
+        // Keep Display On: gently tap C for 2 frames ONLY with a 30-frame (500 ms) release cooldown
+        // so C is NEVER stuck held-low across frames (which previously wedged GPCE4 key debounce / froze DMC!).
         var effMask = btnMask and 7
         if (stayAwake && soc.lcd.pxWrites > 256) {
             if (soc.asleep || !soc.lcd.displayOn || soc.lcd.sleep) {
                 soc.asleep = false
-                if (stayAwakeWakePulseFrames == 0) {
+                if (stayAwakeWakePulseFrames == 0 && stayAwakeCooldownFrames == 0 && effMask == 0) {
                     stayAwakeWakePulseFrames = 2
+                    stayAwakeCooldownFrames = 32 // 2 frames press + 30 frames clean release
                 }
             }
-            // Keep screen-off countdown reset on known DMC/PenC idle counters when in idle screen
             if (stayAwakeWakePulseFrames > 0) {
                 effMask = effMask or 4 // C button wakes LCD safely without selecting an icon
                 stayAwakeWakePulseFrames--
             }
+            if (stayAwakeCooldownFrames > 0) {
+                stayAwakeCooldownFrames--
+            }
         } else {
             stayAwakeWakePulseFrames = 0
+            stayAwakeCooldownFrames = 0
         }
 
         // Active-low keys A=bit0->IOA3, B=bit1->IOA4, C=bit2->IOA5
@@ -539,17 +587,15 @@ class DmcColorCore private constructor(
     override fun setLinkPeer(peer: KotlinColorCore?) {
         linkPeer = peer
         pendingLinkPackets.clear()
-        linkTxCooldown = 0
-        lastTxWords.fill(0)
-        lastTxCycle = 0L
-        if (peer == null) {
-            soc.portIn[1] = soc.portIn[1] or 0x0008
-        }
+        wasLinkDriving = false
+        linkIdleCycles = 0L
+        linkRxCooldownUntil = 0L
+        soc.portIn[1] = soc.portIn[1] or 0x0008
     }
 
     override fun receiveNfcPayload(data: ByteArray) {
         if (data.size >= 17) {
-            pendingLinkPackets.offer(data.copyOf())
+            pendingLinkPackets.offer(System.currentTimeMillis() to data.copyOf())
         }
     }
 

@@ -111,7 +111,7 @@ class RemoteLinkManager(
         override fun receiveSoundLinkTones(data: ByteArray) {
             if (data.isEmpty()) return
             val copy = data.copyOf()
-            sendAsync(EmugotchiLinkProtocol.TYPE_SOUND_LINK_TONES, copy)
+            enqueueCoalescedSoundLink(copy)
         }
     }
 
@@ -338,20 +338,34 @@ class RemoteLinkManager(
         disconnect(silent = true)
         val norm = EmugotchiLinkProtocol.normalizeRoomCode(rawRoomCode)
         val formatted = EmugotchiLinkProtocol.formatRoomCode(norm)
+        val usePublicInternet = PublicInternetRelayTransport.isPublicSentinel(relayUrl)
+        val effectiveUrl = if (usePublicInternet) PublicInternetRelayTransport.PUBLIC_RELAY_SENTINEL else relayUrl.trim()
+        val invite = EmugotchiLinkProtocol.encodeInviteCode(effectiveUrl, norm)
         _state.update {
             it.copy(
                 phase = RemoteLinkPhase.CONNECTING,
                 transportKind = MultiplayerTransportKind.ONLINE_RELAY,
                 roomCode = formatted,
-                hostAddressHint = formatted,
-                statusNote = "Connecting to online room $formatted..."
+                hostAddressHint = invite,
+                statusNote = if (usePublicInternet) {
+                    "Connecting to global internet room $formatted (Wi-Fi & Mobile Data)..."
+                } else {
+                    "Connecting to online room $formatted..."
+                }
             )
         }
-        activeTransport = OnlineRelayTransport.connect(
-            relayUrl = relayUrl,
-            roomCode = norm,
-            listener = createListener(MultiplayerTransportKind.ONLINE_RELAY, roomCode = formatted)
-        )
+        activeTransport = if (usePublicInternet) {
+            PublicInternetRelayTransport.connect(
+                roomCode = norm,
+                listener = createListener(MultiplayerTransportKind.ONLINE_RELAY, roomCode = formatted)
+            )
+        } else {
+            OnlineRelayTransport.connect(
+                relayUrl = effectiveUrl,
+                roomCode = norm,
+                listener = createListener(MultiplayerTransportKind.ONLINE_RELAY, roomCode = formatted)
+            )
+        }
     }
 
     /**
@@ -556,14 +570,21 @@ class RemoteLinkManager(
         }, 2000L, 2500L, TimeUnit.MILLISECONDS)
     }
 
+    private val soundToneBuf = java.io.ByteArrayOutputStream(256)
+    private var soundToneFlushTask: ScheduledFuture<*>? = null
+
     private fun enqueueCoalescedIrUart(data: ByteArray) {
         txExecutor.execute {
             irUartBuf.write(data)
+            val isBt = activeTransport?.kind == MultiplayerTransportKind.BLUETOOTH
             val endsFrame = data.any { (it.toInt() and 0xFF) == 0xC1 }
-            if (endsFrame || irUartBuf.size() >= 128) {
+            val maxBatch = if (isBt) 256 else 128
+            if (endsFrame || irUartBuf.size() >= maxBatch) {
                 flushIrUartLocked()
             } else if (irUartFlushTask == null) {
-                val delayMs = if (activeTransport?.kind == MultiplayerTransportKind.BLUETOOTH) 2L else 3L
+                // On Bluetooth RFCOMM, wait up to 12 ms so full IrDA frames (iD/iDL/P's) travel atomically
+                // instead of splitting across 15–30 ms Bluetooth ACL polling slots!
+                val delayMs = if (isBt) 12L else 3L
                 irUartFlushTask = txExecutor.schedule({ flushIrUartLocked() }, delayMs, TimeUnit.MILLISECONDS)
             }
         }
@@ -584,11 +605,13 @@ class RemoteLinkManager(
         txExecutor.execute {
             gpioIrBuf.write(data)
             val isBt = activeTransport?.kind == MultiplayerTransportKind.BLUETOOTH
-            val maxBatch = if (isBt) 64 else 128
+            val maxBatch = if (isBt) 256 else 128
             if (gpioIrBuf.size() >= maxBatch) {
                 flushGpioIrLocked()
             } else if (gpioIrFlushTask == null) {
-                val delayMs = if (isBt) 2L else 4L
+                // +Color transmits 10–14 ms pulse bursts: hold 16 ms on Bluetooth so the entire burst
+                // crosses RFCOMM as one intact sequence rather than fragmenting mid-bit!
+                val delayMs = if (isBt) 16L else 4L
                 gpioIrFlushTask = txExecutor.schedule({ flushGpioIrLocked() }, delayMs, TimeUnit.MILLISECONDS)
             }
         }
@@ -608,12 +631,15 @@ class RemoteLinkManager(
     private fun enqueueCoalescedClassicIr(data: ByteArray) {
         txExecutor.execute {
             classicIrBuf.write(data)
-            if (classicIrBuf.size() >= 48) {
+            val isBt = activeTransport?.kind == MultiplayerTransportKind.BLUETOOTH
+            val maxBatch = if (isBt) 64 else 48
+            if (classicIrBuf.size() >= maxBatch) {
                 flushClassicIrLocked()
             } else if (classicIrFlushTask == null) {
                 // Coalesce 1-byte SPLB32 IR bursts into a single RFCOMM/TCP frame so V3/Uratama never
                 // fragments mid-packet across Bluetooth radio intervals!
-                classicIrFlushTask = txExecutor.schedule({ flushClassicIrLocked() }, 4L, TimeUnit.MILLISECONDS)
+                val delayMs = if (isBt) 14L else 4L
+                classicIrFlushTask = txExecutor.schedule({ flushClassicIrLocked() }, delayMs, TimeUnit.MILLISECONDS)
             }
         }
     }
@@ -625,6 +651,32 @@ class RemoteLinkManager(
         val out = classicIrBuf.toByteArray()
         classicIrBuf.reset()
         if (activeTransport?.sendPacket(EmugotchiLinkProtocol.TYPE_CLASSIC_IR, out) == true) {
+            bumpTxCount()
+        }
+    }
+
+    private fun enqueueCoalescedSoundLink(data: ByteArray) {
+        if (activeTransport?.kind != MultiplayerTransportKind.BLUETOOTH) {
+            sendAsync(EmugotchiLinkProtocol.TYPE_SOUND_LINK_TONES, data)
+            return
+        }
+        txExecutor.execute {
+            soundToneBuf.write(data)
+            if (soundToneBuf.size() >= 256) {
+                flushSoundLinkLocked()
+            } else if (soundToneFlushTask == null) {
+                soundToneFlushTask = txExecutor.schedule({ flushSoundLinkLocked() }, 14L, TimeUnit.MILLISECONDS)
+            }
+        }
+    }
+
+    private fun flushSoundLinkLocked() {
+        soundToneFlushTask?.cancel(false)
+        soundToneFlushTask = null
+        if (soundToneBuf.size() <= 0) return
+        val out = soundToneBuf.toByteArray()
+        soundToneBuf.reset()
+        if (activeTransport?.sendPacket(EmugotchiLinkProtocol.TYPE_SOUND_LINK_TONES, out) == true) {
             bumpTxCount()
         }
     }

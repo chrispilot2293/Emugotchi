@@ -983,7 +983,7 @@ class DmcUnspCpu(
             12 -> ((sr and UNSP_N) ushr UNSP_N_SHIFT) == ((sr and UNSP_S) ushr UNSP_S_SHIFT)
             13 -> ((sr and UNSP_N) ushr UNSP_N_SHIFT) != ((sr and UNSP_S) ushr UNSP_S_SHIFT)
             14 -> true
-            else -> { fault = true; return }
+            else -> { icount -= 2; return }
         }
         if (take) { icount -= 4; addLpc(if (op1 == 0) opimm else -opimm) } else { icount -= 2 }
     }

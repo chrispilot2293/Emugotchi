@@ -44,6 +44,8 @@ object CircularColorLcdRenderer {
     const val MODE_CROPPED = "cropped"
     const val MODE_EDGE_FILL = "edge_fill"
     const val MODE_WRAP = "wrap"
+    const val MODE_CONVEX_WRAP = "convex_wrap"
+    const val MODE_CONCAVE_WRAP = "concave_wrap"
     const val MODE_FIT = "fit"
 
     const val CLASSIC_ARC_TAMAGO = "t7"
@@ -72,14 +74,21 @@ object CircularColorLcdRenderer {
     private var cachedVignetteSize: Float = -1f
 
     fun normalizeMode(mode: String?): String = when (mode) {
-        MODE_CROPPED, MODE_EDGE_FILL, MODE_WRAP, MODE_FIT -> mode
+        MODE_CROPPED, MODE_EDGE_FILL, MODE_WRAP, MODE_CONVEX_WRAP, MODE_CONCAVE_WRAP, MODE_FIT -> mode
         else -> MODE_CROPPED
+    }
+
+    fun isMeshWrapMode(mode: String?): Boolean = when (normalizeMode(mode)) {
+        MODE_WRAP, MODE_CONVEX_WRAP, MODE_CONCAVE_WRAP -> true
+        else -> false
     }
 
     fun displayLabel(mode: String?): String = when (normalizeMode(mode)) {
         MODE_CROPPED -> "Full Screen (Cropped)"
         MODE_EDGE_FILL -> "Full Screen (Edge Fill)"
         MODE_WRAP -> "Full Screen (Wrap)"
+        MODE_CONVEX_WRAP -> "Full Screen (Convex Wrap)"
+        MODE_CONCAVE_WRAP -> "Full Screen (Concave Wrap)"
         MODE_FIT -> "Fit (Inscribed)"
         else -> "Full Screen (Cropped)"
     }
@@ -87,21 +96,21 @@ object CircularColorLcdRenderer {
     fun nextMode(current: String?): String = when (normalizeMode(current)) {
         MODE_CROPPED -> MODE_EDGE_FILL
         MODE_EDGE_FILL -> MODE_WRAP
-        MODE_WRAP -> MODE_FIT
+        MODE_WRAP -> MODE_CONVEX_WRAP
+        MODE_CONVEX_WRAP -> MODE_CONCAVE_WRAP
+        MODE_CONCAVE_WRAP -> MODE_FIT
         else -> MODE_CROPPED
     }
 
     /**
-     * Crease-free quartic edge-pull mapping `(u, v) in [-1, 1]^2` onto the unit disk:
-     *   `m = max(|u|, |v|)`, `r = hypot(u, v)`, `w = m^4`
-     *   `scale = (1 - w) * 0.78 + w * (m / r)`
-     *   `(x, y) = (u * scale, v * scale)`
-     *
-     * Because `m^4` stays near zero across the entire central 70%x70% (`0.5^4 = 0.0625`), text,
-     * sprites, and menus stay straight and undistorted (< 2% deviation) with ZERO barrel crease,
-     * while every outer border & corner pixel (`m == 1`) pulls smoothly onto exact radius `1.0`.
+     * Maps square coordinates `(u, v) in [-1, 1]^2` onto the unit disk using the selected wrap profile:
+     *  - [MODE_WRAP]: Crease-free quartic edge-pull (`m^4`), keeping center flat (<2% deviation).
+     *  - [MODE_CONVEX_WRAP]: Spherical dome projection bulging outward in the center (`1.32 - 0.32 * d^2`)
+     *    like a convex watch crystal while curving outer edges cleanly onto radius `1.0`.
+     *  - [MODE_CONCAVE_WRAP]: Curved dish/visor projection recessing the center (`0.74 + 0.26 * d^2`)
+     *    and curving perimeter pixels inward around the circular watch bezel.
      */
-    fun mapSquareToUnitCircle(u: Float, v: Float): Pair<Float, Float> {
+    fun mapSquareToUnitCircle(u: Float, v: Float, mode: String = MODE_WRAP): Pair<Float, Float> {
         val uc = u.coerceIn(-1f, 1f)
         val vc = v.coerceIn(-1f, 1f)
         val m = max(abs(uc), abs(vc))
@@ -109,8 +118,20 @@ object CircularColorLcdRenderer {
         val r = hypot(uc.toDouble(), vc.toDouble()).toFloat().coerceAtLeast(1e-6f)
         val m2 = m * m
         val w = m2 * m2
-        val scale = (1f - w) * WRAP_CENTER_SCALE + w * (m / r)
-        return (uc * scale) to (vc * scale)
+        val baseScale = (1f - w) * WRAP_CENTER_SCALE + w * (m / r)
+        val bx = uc * baseScale
+        val by = vc * baseScale
+        val normMode = normalizeMode(mode)
+        if (normMode == MODE_WRAP) {
+            return bx to by
+        }
+        val d2 = (bx * bx + by * by).coerceIn(0f, 1f)
+        val radialScale = when (normMode) {
+            MODE_CONVEX_WRAP -> 1.32f - 0.32f * d2
+            MODE_CONCAVE_WRAP -> 0.74f + 0.26f * d2
+            else -> 1f
+        }
+        return (bx * radialScale) to (by * radialScale)
     }
 
     /**
@@ -121,7 +142,8 @@ object CircularColorLcdRenderer {
         width: Float,
         height: Float,
         meshDivs: Int = MESH_DIVS,
-        radiusScale: Float = 1.0f
+        radiusScale: Float = 1.0f,
+        mode: String = MODE_WRAP
     ): FloatArray {
         val cols = meshDivs + 1
         val rows = meshDivs + 1
@@ -134,7 +156,7 @@ object CircularColorLcdRenderer {
             val v = (2f * iy / meshDivs) - 1f
             for (ix in 0..meshDivs) {
                 val u = (2f * ix / meshDivs) - 1f
-                val (nx, ny) = mapSquareToUnitCircle(u, v)
+                val (nx, ny) = mapSquareToUnitCircle(u, v, mode)
                 verts[idx++] = cx + r * nx
                 verts[idx++] = cy + r * ny
             }
@@ -204,7 +226,7 @@ object CircularColorLcdRenderer {
 
     /**
      * Draws [bitmap] onto [canvas] in `(width, height)` using [mode], reusing [cachedMesh] when
-     * dimensions match in [MODE_WRAP]. Returns the active wrap mesh for optional caller caching.
+     * dimensions and wrap mode match in [MODE_WRAP] / [MODE_CONVEX_WRAP] / [MODE_CONCAVE_WRAP].
      */
     fun drawColorLcd(
         canvas: Canvas,
@@ -218,13 +240,14 @@ object CircularColorLcdRenderer {
         cachedMesh: FloatArray? = null
     ): FloatArray? {
         if (width <= 0f || height <= 0f || bitmap.isRecycled) return cachedMesh
-        return when (normalizeMode(mode)) {
-            MODE_WRAP -> {
+        val norm = normalizeMode(mode)
+        return when (norm) {
+            MODE_WRAP, MODE_CONVEX_WRAP, MODE_CONCAVE_WRAP -> {
                 val expectedLen = (MESH_DIVS + 1) * (MESH_DIVS + 1) * 2
                 val mesh = if (cachedMesh != null && cachedMesh.size == expectedLen) {
                     cachedMesh
                 } else {
-                    buildCircularWrapMesh(width, height, MESH_DIVS)
+                    buildCircularWrapMesh(width, height, MESH_DIVS, mode = norm)
                 }
                 canvas.drawBitmapMesh(bitmap, MESH_DIVS, MESH_DIVS, mesh, 0, null, 0, wrapPaint)
                 mesh

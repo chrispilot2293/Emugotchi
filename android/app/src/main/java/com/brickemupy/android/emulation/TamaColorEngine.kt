@@ -65,8 +65,8 @@ class TamaColorSession {
             pixelsArgb: IntArray,
             width: Int = PANEL_W,
             height: Int = PANEL_H,
-            maxDim: Int = 128,
-            quality: Int = 58
+            maxDim: Int = 240,
+            quality: Int = 84
         ): ByteArray {
             val w = width.coerceAtLeast(1)
             val h = height.coerceAtLeast(1)
@@ -76,11 +76,11 @@ class TamaColorSession {
                 val scale = maxDim.toFloat() / maxOf(w, h).toFloat()
                 val tw = (w * scale).toInt().coerceAtLeast(1)
                 val th = (h * scale).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(src, tw, th, false).also { if (it !== src) src.recycle() }
+                Bitmap.createScaledBitmap(src, tw, th, true).also { if (it !== src) src.recycle() }
             } else {
                 src
             }
-            val baos = ByteArrayOutputStream(3072)
+            val baos = ByteArrayOutputStream(8192)
             target.compress(Bitmap.CompressFormat.JPEG, quality, baos)
             target.recycle()
             return baos.toByteArray()
@@ -254,11 +254,12 @@ class TamaColorSession {
         initialStayAwake: Boolean = false,
         onProgress: ((percent: Int, message: String) -> Unit)? = null,
         biosPath: String? = null,
-        watchLowPowerMode: Boolean = false
+        watchLowPowerMode: Boolean = false,
+        precreatedCore: KotlinColorCore? = null
     ): Boolean {
         stop()
 
-        val core = runCatching { createCore(deviceKey, romPath, savPath, onProgress, biosPath) }.getOrNull()
+        val core = precreatedCore ?: runCatching { createCore(deviceKey, romPath, savPath, onProgress, biosPath) }.getOrNull()
         if (core == null) {
             val hint = when (deviceKey.lowercase()) {
                 "on_meets", "on", "meets", "gpbt03" -> "Verify the 8 MB Tamagotchi ON / Meets ROM dump."

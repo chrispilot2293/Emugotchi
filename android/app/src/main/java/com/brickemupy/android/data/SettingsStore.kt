@@ -40,6 +40,7 @@ data class AppPreferencesState(
     val audioVolume: Float = 0.85f,
     val emulationSpeed: Float = 1.0f,
     val romOverrides: Map<String, String> = emptyMap(),
+    val romHistory: Map<String, List<String>> = emptyMap(),
     val soundRomOverrides: Map<String, String> = emptyMap(),
     val biosOverrides: Map<String, String> = emptyMap(),
     val deviceShellOverrides: Map<String, String> = emptyMap(),
@@ -65,6 +66,16 @@ data class AppPreferencesState(
         const val DEFAULT_FIRST_RUN_GAME_ID = "5864af73-ddd9-4dcd-a5e7-2fa64a4a6c5a" // Tamagotchi P1 JP
         const val URATAMA_GAME_ID = "89fe2277-319d-41a1-b7c7-b568a8e64727"
         const val URATAMA_DEFAULT_PIXEL_COLOR = 0xFF2F857CL // #2F857C teal
+    }
+
+    fun romHistoryFor(gameId: String?): List<String> {
+        if (gameId.isNullOrBlank()) return emptyList()
+        val combined = LinkedHashSet<String>()
+        romOverrides[gameId]?.takeIf { it.isNotBlank() }?.let { combined.add(it) }
+        romHistory[gameId]?.forEach { path ->
+            if (path.isNotBlank()) combined.add(path)
+        }
+        return combined.filter { java.io.File(it).isFile }
     }
 
     fun vdpPathsFor(gameId: String?): List<String> {
@@ -124,6 +135,7 @@ class SettingsStore(private val context: Context) {
         val AUDIO_VOLUME = floatPreferencesKey("audio_volume")
         val EMULATION_SPEED = floatPreferencesKey("emulation_speed")
         val ROM_OVERRIDES_JSON = stringPreferencesKey("rom_overrides_json")
+        val ROM_HISTORY_JSON = stringPreferencesKey("rom_history_json")
         val SOUND_ROM_OVERRIDES_JSON = stringPreferencesKey("sound_rom_overrides_json")
         val BIOS_OVERRIDES_JSON = stringPreferencesKey("bios_overrides_json")
         val DEVICE_SHELL_OVERRIDES_JSON = stringPreferencesKey("device_shell_overrides_json")
@@ -166,6 +178,10 @@ class SettingsStore(private val context: Context) {
             runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
         } ?: emptyMap()
 
+        val romHistory = prefs[Keys.ROM_HISTORY_JSON]?.let {
+            runCatching { json.decodeFromString<Map<String, List<String>>>(it) }.getOrNull()
+        } ?: emptyMap()
+
         val soundRomOverrides = prefs[Keys.SOUND_ROM_OVERRIDES_JSON]?.let {
             runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
         } ?: emptyMap()
@@ -196,6 +212,7 @@ class SettingsStore(private val context: Context) {
             audioVolume = prefs[Keys.AUDIO_VOLUME] ?: 0.85f,
             emulationSpeed = prefs[Keys.EMULATION_SPEED] ?: 1.0f,
             romOverrides = romOverrides,
+            romHistory = romHistory,
             soundRomOverrides = soundRomOverrides,
             biosOverrides = biosOverrides,
             deviceShellOverrides = deviceShellOverrides,
@@ -287,8 +304,22 @@ class SettingsStore(private val context: Context) {
             val current = prefs[Keys.ROM_OVERRIDES_JSON]?.let {
                 runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
             }?.toMutableMap() ?: mutableMapOf()
+            val previous = current[gameId]
             current[gameId] = filePath
             prefs[Keys.ROM_OVERRIDES_JSON] = json.encodeToString(current)
+
+            val history = prefs[Keys.ROM_HISTORY_JSON]?.let {
+                runCatching { json.decodeFromString<Map<String, List<String>>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            val list = history[gameId]?.toMutableList() ?: mutableListOf()
+            if (!previous.isNullOrBlank() && previous != filePath) {
+                list.remove(previous)
+                list.add(0, previous)
+            }
+            list.remove(filePath)
+            list.add(0, filePath)
+            history[gameId] = list.take(10)
+            prefs[Keys.ROM_HISTORY_JSON] = json.encodeToString(history)
         }
     }
 
@@ -443,8 +474,23 @@ class SettingsStore(private val context: Context) {
             val current = prefs[Keys.ROM_OVERRIDES_JSON]?.let {
                 runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
             }?.toMutableMap() ?: mutableMapOf()
+            val history = prefs[Keys.ROM_HISTORY_JSON]?.let {
+                runCatching { json.decodeFromString<Map<String, List<String>>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            for ((gid, path) in overrides) {
+                val prev = current[gid]
+                val list = history[gid]?.toMutableList() ?: mutableListOf()
+                if (!prev.isNullOrBlank() && prev != path) {
+                    list.remove(prev)
+                    list.add(0, prev)
+                }
+                list.remove(path)
+                list.add(0, path)
+                history[gid] = list.take(10)
+            }
             current.putAll(overrides)
             prefs[Keys.ROM_OVERRIDES_JSON] = json.encodeToString(current)
+            prefs[Keys.ROM_HISTORY_JSON] = json.encodeToString(history)
         }
     }
 

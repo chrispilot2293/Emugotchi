@@ -1574,6 +1574,16 @@ class Gpbt03Sys(flashImage: ByteArray) : ArmBus {
             uartWriteByte(value and 0xFF)
             return
         }
+        if (word == UART_BASE + 0x08) {
+            val wasRxOn = (old and 0xA000) != 0
+            val nowRxOn = (nw and 0xA000) != 0
+            if (!nowRxOn || (!wasRxOn && nowRxOn)) {
+                // Firmware closed or re-opened IR UART: drop any stale bytes/TX-busy timestamp
+                // from an aborted link so Meets/ON never needs a reset+power-off to reconnect!
+                clearIrFifo()
+                uartTxFrameBytes = 0
+            }
+        }
 
         val off = word - TIMER_BASE
         if (off >= 0 && off < TIMER_COUNT * 0x20 && (off and 0x1F) == 0) {

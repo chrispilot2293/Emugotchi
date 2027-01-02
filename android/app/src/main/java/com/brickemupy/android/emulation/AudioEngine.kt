@@ -463,13 +463,13 @@ class AudioEngine {
         private const val TAG_RAW: Byte = 0
         private const val TAG_DEFLATE: Byte = 1
         private const val TAG_PCM8: Byte = 3
+        private const val TAG_PCM16: Byte = 4
         private const val FLAG_SQUARE = 4
         private const val COMPRESS_THRESHOLD_BYTES = 240
 
         /**
          * Downsamples 16-bit mono PCM (Paradise / ON / Meets / Pix / Smart / Tama-Go / Friends / Digimon Color)
-         * to compact signed 8-bit PCM at [dstRate] Hz (silence-gated to 0 bytes when idle) for smooth
-         * Wear OS live mirroring over Wi-Fi Direct TCP or Bluetooth/Cloud Wearable MessageClient.
+         * to compact signed 8-bit PCM at [dstRate] Hz (silence-gated to 0 bytes when idle).
          */
         fun encodePcm(samples: ShortArray, srcRate: Int, dstRate: Int = 11_025): ByteArray {
             if (samples.isEmpty() || srcRate <= 0 || dstRate <= 0) return ByteArray(0)
@@ -498,19 +498,66 @@ class AudioEngine {
         }
 
         /**
-         * Decodes a [TAG_PCM8] payload into 16-bit mono PCM + sample rate, or returns null
-         * when [wirePayload] is an event-based audio packet ([TAG_RAW] / [TAG_DEFLATE]).
+         * Encodes high-bitrate 16-bit little-endian mono PCM at [dstRate] Hz (default 22.05 kHz)
+         * for crisp, studio-clean Wear OS color device audio mirroring over Bluetooth & Wi-Fi.
+         */
+        fun encodePcm16(samples: ShortArray, srcRate: Int, dstRate: Int = 22_050): ByteArray {
+            if (samples.isEmpty() || srcRate <= 0 || dstRate <= 0) return ByteArray(0)
+            var peak = 0
+            for (s in samples) {
+                val a = kotlin.math.abs(s.toInt())
+                if (a > peak) peak = a
+            }
+            if (peak < 48) return ByteArray(0)
+            val targetRate = dstRate.coerceIn(8_000, srcRate)
+            val outLen = ((samples.size.toLong() * targetRate) / srcRate).toInt().coerceAtLeast(1)
+            val out = ByteArray(3 + outLen * 2)
+            out[0] = TAG_PCM16
+            out[1] = (targetRate and 0xFF).toByte()
+            out[2] = ((targetRate ushr 8) and 0xFF).toByte()
+            val step = samples.size.toDouble() / outLen.toDouble()
+            for (i in 0 until outLen) {
+                val start = (i * step).toInt().coerceIn(0, samples.size - 1)
+                val end = (((i + 1) * step).toInt()).coerceIn(start + 1, samples.size)
+                var sum = 0
+                for (j in start until end) sum += samples[j].toInt()
+                val avg = (sum / (end - start)).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                val pos = 3 + i * 2
+                out[pos] = (avg and 0xFF).toByte()
+                out[pos + 1] = ((avg ushr 8) and 0xFF).toByte()
+            }
+            return out
+        }
+
+        /**
+         * Decodes a [TAG_PCM8] or high-bitrate [TAG_PCM16] payload into 16-bit mono PCM + sample rate,
+         * or returns null when [wirePayload] is an event-based audio packet ([TAG_RAW] / [TAG_DEFLATE]).
          */
         fun decodePcm(wirePayload: ByteArray): Pair<ShortArray, Int>? {
-            if (wirePayload.size <= 3 || wirePayload[0] != TAG_PCM8) return null
+            if (wirePayload.size <= 3) return null
+            val tag = wirePayload[0]
+            if (tag != TAG_PCM8 && tag != TAG_PCM16) return null
             val sr = (wirePayload[1].toInt() and 0xFF) or ((wirePayload[2].toInt() and 0xFF) shl 8)
             if (sr < 1_000 || sr > 48_000) return null
-            val count = wirePayload.size - 3
-            val pcm = ShortArray(count)
-            for (i in 0 until count) {
-                pcm[i] = (wirePayload[3 + i].toInt() shl 8).toShort()
+            return if (tag == TAG_PCM16) {
+                val count = (wirePayload.size - 3) / 2
+                if (count <= 0) return null
+                val pcm = ShortArray(count)
+                for (i in 0 until count) {
+                    val pos = 3 + i * 2
+                    val lo = wirePayload[pos].toInt() and 0xFF
+                    val hi = wirePayload[pos + 1].toInt() shl 8
+                    pcm[i] = (hi or lo).toShort()
+                }
+                pcm to sr
+            } else {
+                val count = wirePayload.size - 3
+                val pcm = ShortArray(count)
+                for (i in 0 until count) {
+                    pcm[i] = (wirePayload[3 + i].toInt() shl 8).toShort()
+                }
+                pcm to sr
             }
-            return pcm to sr
         }
 
         /**

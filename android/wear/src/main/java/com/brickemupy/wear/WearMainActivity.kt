@@ -789,8 +789,19 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
             }
         }
 
-        // Initial load + automatic first-launch bulk push of all phone ROMs over ChannelClient
+        // Initial load + publish watch version to phone + automatic first-launch bulk push of phone ROMs
         LaunchedEffect(Unit) {
+            ioScope.launch {
+                val phone = findReachablePhoneNode()
+                if (phone != null) {
+                    val payload = "${BuildConfig.VERSION_CODE}|${BuildConfig.VERSION_NAME}".toByteArray(Charsets.UTF_8)
+                    runCatching {
+                        Wearable.getMessageClient(applicationContext)
+                            .sendMessage(phone.id, WearSyncListenerService.PATH_WEAR_VERSION, payload)
+                            .await()
+                    }
+                }
+            }
             val list = store.listGames()
             games = list
             remoteCatalog = store.loadRemoteCatalog()
@@ -1827,6 +1838,11 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                 val devKey = prepared.colorDeviceKey ?: "idl"
                 val savPath = prepared.colorSavePath ?: ""
                 var lastCacheMs = 0L
+                val wearOptimizedCore = WearOptimizedCoreFactory.createOptimizedColorCore(
+                    deviceKey = devKey,
+                    romPath = romPath,
+                    savPath = savPath
+                )
                 val started = colorSession.start(
                     deviceKey = devKey,
                     romPath = romPath,
@@ -1835,6 +1851,7 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
                     autoSync = true,
                     initialStayAwake = store.keepColorDisplayAwake,
                     watchLowPowerMode = true,
+                    precreatedCore = wearOptimizedCore,
                     cb = object : TamaColorCallbacks {
                         override fun onFrame(pixelsArgb: IntArray, width: Int, height: Int) {
                             if (isLiveMirrorActive) return
@@ -2829,6 +2846,30 @@ private fun WearFirstRunWizard(
                     }
                 }
                 item {
+                    val isConvex = colorMode == com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_CONVEX_WRAP
+                    FilledTonalButton(
+                        onClick = { colorMode = com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_CONVEX_WRAP },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isConvex) "● Full Screen (Convex Wrap)" else "Full Screen (Convex Wrap)",
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+                item {
+                    val isConcave = colorMode == com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_CONCAVE_WRAP
+                    FilledTonalButton(
+                        onClick = { colorMode = com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_CONCAVE_WRAP },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isConcave) "● Full Screen (Concave Wrap)" else "Full Screen (Concave Wrap)",
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+                item {
                     val isFit = colorMode == com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_FIT
                     FilledTonalButton(
                         onClick = { colorMode = com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_FIT },
@@ -2947,6 +2988,7 @@ private class WearColorLcdView(context: Context) : android.view.View(context) {
     private var cachedWrapMesh: FloatArray? = null
     private var cachedMeshW: Int = 0
     private var cachedMeshH: Int = 0
+    private var cachedMeshMode: String = ""
 
     @Volatile
     var displayMode: String = com.brickemupy.android.renderer.CircularColorLcdRenderer.MODE_CROPPED
@@ -2954,6 +2996,8 @@ private class WearColorLcdView(context: Context) : android.view.View(context) {
             val norm = com.brickemupy.android.renderer.CircularColorLcdRenderer.normalizeMode(value)
             if (field != norm) {
                 field = norm
+                cachedWrapMesh = null
+                cachedMeshMode = ""
                 postInvalidate()
             }
         }
@@ -3033,10 +3077,11 @@ private class WearColorLcdView(context: Context) : android.view.View(context) {
                 )
                 return
             }
-            if (w != cachedMeshW || h != cachedMeshH) {
+            if (w != cachedMeshW || h != cachedMeshH || displayMode != cachedMeshMode) {
                 cachedWrapMesh = null
                 cachedMeshW = w
                 cachedMeshH = h
+                cachedMeshMode = displayMode
             }
             cachedWrapMesh = com.brickemupy.android.renderer.CircularColorLcdRenderer.drawColorLcd(
                 canvas = canvas,

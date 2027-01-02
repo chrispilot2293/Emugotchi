@@ -522,14 +522,14 @@ class SmartColorCore(
                 val on = (bb.int and 1) != 0
                 if (rToneAnchorSrc == Long.MIN_VALUE || (srcT < rToneAnchorSrc)) {
                     rToneAnchorSrc = srcT
-                    // 4-frame (~66 ms) jitter buffer so Wi-Fi/Bluetooth variance never starves the 8 kHz modem
-                    rToneAnchorDst = localNow + 4L * VB_CYC
+                    // 7-frame (~116 ms) jitter buffer absorbs Bluetooth RFCOMM latency spikes cleanly
+                    rToneAnchorDst = localNow + 7L * VB_CYC
                 }
                 var mappedT = rToneAnchorDst + (srcT - rToneAnchorSrc)
-                // Re-anchor smoothly if drift exceeds 0.5 s (e.g. pause or reconnect)
-                if (mappedT < localNow - 30L * VB_CYC || mappedT > localNow + 60L * VB_CYC) {
+                // Re-anchor smoothly if drift exceeds 0.75 s (e.g. pause or reconnect)
+                if (mappedT < localNow - 45L * VB_CYC || mappedT > localNow + 90L * VB_CYC) {
                     rToneAnchorSrc = srcT
-                    rToneAnchorDst = localNow + 4L * VB_CYC
+                    rToneAnchorDst = localNow + 7L * VB_CYC
                     mappedT = rToneAnchorDst
                 }
                 var ph = 0.0

@@ -188,6 +188,13 @@ class PhoneWearListenerService : WearableListenerService() {
                     }
                 }
             }
+            WearSyncManager.PATH_WEAR_VERSION -> {
+                val raw = messageEvent.data.toString(Charsets.UTF_8).trim()
+                val parts = raw.split("|", limit = 2)
+                val code = parts.getOrNull(0)?.toIntOrNull() ?: return
+                val name = parts.getOrNull(1)?.trim().orEmpty().ifBlank { "v$code" }
+                PhoneWearSyncBus.notifyWearVersionReported(nodeId, code, name)
+            }
         }
     }
 

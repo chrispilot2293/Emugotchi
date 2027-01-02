@@ -46,6 +46,9 @@ object PhoneWearSyncBus {
     private val _switchGameRequested = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 4)
     val switchGameRequested: SharedFlow<Pair<String, String>> = _switchGameRequested.asSharedFlow()
 
+    private val _wearVersionReported = MutableSharedFlow<Triple<String, Int, String>>(extraBufferCapacity = 4)
+    val wearVersionReported: SharedFlow<Triple<String, Int, String>> = _wearVersionReported.asSharedFlow()
+
     fun notifyStateUpdated(gameId: String) {
         _stateUpdatedFromWatch.tryEmit(gameId)
     }
@@ -60,6 +63,10 @@ object PhoneWearSyncBus {
 
     fun notifySwitchGameRequested(gameId: String, nodeId: String) {
         _switchGameRequested.tryEmit(gameId to nodeId)
+    }
+
+    fun notifyWearVersionReported(nodeId: String, versionCode: Int, versionName: String) {
+        _wearVersionReported.tryEmit(Triple(nodeId, versionCode, versionName))
     }
 }
 
@@ -113,7 +120,7 @@ object PhoneWearMirrorHub {
     private const val MIN_NET_VRAM_INTERVAL_MS = 48L    // ~20 FPS over Direct Wi-Fi / Network TCP
     private const val MIN_CLOUD_VRAM_INTERVAL_MS = 140L // ~7 FPS adaptive cadence for Cloud Sync (Wi-Fi / Mobile LTE)
     private const val MIN_WATCHFACE_PUSH_INTERVAL_MS = 320L // ~3 FPS gentle live Watch Face updates without flooding BT
-    private const val MIN_COLOR_FRAME_INTERVAL_MS = 95L // ~10.5 FPS compressed 128x128 RGB Color Tamagotchi stream
+    private const val MIN_COLOR_FRAME_INTERVAL_MS = 55L // ~18 FPS full-res high-bitrate Color Tamagotchi stream over BT (30 FPS over Wi-Fi)
     private const val AUDIO_COALESCE_FAST_MS = 75L      // Lets full SPLB32 beep runs collapse into 1 tiny 40-byte event!
     private const val AUDIO_COALESCE_CLOUD_MS = 100L    // Cloud Sync (Wi-Fi / Mobile LTE)
     private const val AUDIO_IMMEDIATE_FLUSH_BYTES = 16384
@@ -387,21 +394,21 @@ object PhoneWearMirrorHub {
     }
 
     /**
-     * Streams compact 11.025 kHz 8-bit PCM audio from PCM-only color cores (Tamagotchi Paradise,
+     * Streams high-bitrate 22.05 kHz 16-bit PCM audio from color cores (Tamagotchi Paradise,
      * ON/Meets, Pix, Smart, Tama-Go, Friends, Digimon Color) to mirrored Wear OS watches.
      */
     fun broadcastPcmAudio(context: Context, samples: ShortArray, sampleRate: Int) {
         if (!hasMirrorWatches() || samples.isEmpty() || sampleRate <= 0) return
         // Avoid duplicating audio for S1C33 cores that already stream compact event batches
         if (SystemClock.uptimeMillis() - lastEventAudioMs.get() < 250L) return
-        val encoded = AudioEngine.WireCodec.encodePcm(samples, sampleRate, dstRate = 11_025)
+        val encoded = AudioEngine.WireCodec.encodePcm16(samples, sampleRate, dstRate = 22_050)
         if (encoded.size <= 3) return
         val appCtx = context.applicationContext
         lastAudioContext = appCtx
         val sr = (encoded[1].toInt() and 0xFF) or ((encoded[2].toInt() and 0xFF) shl 8)
         val cloudOnly = networkClients.isEmpty() && mirrorNodes.isNotEmpty() && mirrorNodes.all { it in cloudOnlyNodes }
-        val coalesceMs = if (cloudOnly) 85L else 42L
-        val immediateFlushBytes = if (networkClients.isNotEmpty()) 512 else 768
+        val coalesceMs = if (cloudOnly) 75L else 36L
+        val immediateFlushBytes = if (networkClients.isNotEmpty()) 2048 else 3072
 
         var immediatePacket: ByteArray? = null
         synchronized(pcmLock) {
@@ -436,12 +443,12 @@ object PhoneWearMirrorHub {
         }
     }
 
-    private fun buildPcmWirePacket(pcm8Bytes: ByteArray, sampleRate: Int): ByteArray {
-        val out = ByteArray(3 + pcm8Bytes.size)
-        out[0] = 3.toByte()
+    private fun buildPcmWirePacket(pcm16Bytes: ByteArray, sampleRate: Int): ByteArray {
+        val out = ByteArray(3 + pcm16Bytes.size)
+        out[0] = 4.toByte() // TAG_PCM16 high-bitrate 16-bit LE mono PCM
         out[1] = (sampleRate and 0xFF).toByte()
         out[2] = ((sampleRate ushr 8) and 0xFF).toByte()
-        System.arraycopy(pcm8Bytes, 0, out, 3, pcm8Bytes.size)
+        System.arraycopy(pcm16Bytes, 0, out, 3, pcm16Bytes.size)
         return out
     }
 
@@ -562,8 +569,8 @@ object PhoneWearMirrorHub {
 
     /**
      * Non-blocking latest-frame submitter called from color emulator threads (`EmulatorViewModel` /
-     * `PhoneWearMirrorService`). Copies only when the pixel hash changed and runs compact JPEG
-     * encoding + Bluetooth/Wi-Fi streaming on a dedicated background thread with backpressure.
+     * `PhoneWearMirrorService`). Streams full native resolution (up to 240x240) high-bitrate JPEG
+     * frames over Wi-Fi Direct TCP (~30 FPS, Q88) and Bluetooth (~18 FPS, Q82) with backpressure.
      */
     fun submitColorFrameAsync(
         context: Context,
@@ -574,7 +581,7 @@ object PhoneWearMirrorHub {
     ) {
         if (!hasMirrorWatches() && watchFaceSubNodes.isEmpty()) return
         val now = SystemClock.uptimeMillis()
-        val minInterval = if (networkClients.isNotEmpty()) 50L else MIN_COLOR_FRAME_INTERVAL_MS
+        val minInterval = if (networkClients.isNotEmpty()) 33L else MIN_COLOR_FRAME_INTERVAL_MS
         if (now - lastColorSentMs.get() < minInterval) return
         val hash = computeSampledPixelHash(pixelsArgb)
         if (hash == lastColorPixelHash && lastKnownColorFrame != null) return
@@ -595,8 +602,8 @@ object PhoneWearMirrorHub {
                         val h = pendingColorH
                         val gid = pendingColorGameId
                         pendingColorPixels = null
-                        val maxDim = if (networkClients.isNotEmpty()) 160 else 128
-                        val quality = if (networkClients.isNotEmpty()) 68 else 55
+                        val maxDim = 240 // Full native resolution across all color models (128x128 .. 240x240)
+                        val quality = if (networkClients.isNotEmpty()) 88 else 82
                         val jpg = com.brickemupy.android.emulation.TamaColorSession.encodeFrameJpegCompact(
                             pixelsArgb = px,
                             width = w,
@@ -615,7 +622,7 @@ object PhoneWearMirrorHub {
     }
 
     /**
-     * Streams a compressed Color Tamagotchi JPEG frame to connected Wear OS watches
+     * Streams a full-resolution high-bitrate Color Tamagotchi JPEG frame to connected Wear OS watches
      * and awake Watch Face subscribers with Bluetooth in-flight backpressure so input never lags.
      */
     fun broadcastColorFrame(context: Context, encodedFrame: ByteArray, force: Boolean = false, gameId: String? = null) {
@@ -627,7 +634,7 @@ object PhoneWearMirrorHub {
         if (!hasMirror && !hasWf) return
 
         val now = SystemClock.uptimeMillis()
-        val minInterval = if (networkClients.isNotEmpty()) 45L else MIN_COLOR_FRAME_INTERVAL_MS
+        val minInterval = if (networkClients.isNotEmpty()) 33L else MIN_COLOR_FRAME_INTERVAL_MS
         if (!force && (now - lastColorSentMs.get() < minInterval)) return
         lastColorSentMs.set(now)
 
@@ -637,7 +644,7 @@ object PhoneWearMirrorHub {
         val targets = (mirrorNodes + watchFaceSubNodes).distinct()
         if (targets.isNotEmpty()) {
             // Avoid piling up stale JPEGs in the Bluetooth Wearable queue (keeps Crown/Button input instant!)
-            if (!force && btColorInFlight.get() && (now - btColorInFlightSinceMs.get()) < 180L) {
+            if (!force && btColorInFlight.get() && (now - btColorInFlightSinceMs.get()) < 160L) {
                 return
             }
             btColorInFlight.set(true)
@@ -703,8 +710,21 @@ class WearSyncManager(private val context: Context) {
         const val PATH_MIRROR_SWITCH_GAME = "/brickemupy/mirror/switch_game"
         const val PATH_PLAYABLE_CATALOG = "/brickemupy/sync/catalog"
         const val PATH_ATTENTION_ALERT = "/brickemupy/alert/attention"
+        const val PATH_WEAR_VERSION = "/brickemupy/wear/version"
+        const val PATH_REQUEST_WEAR_VERSION = "/brickemupy/cmd/request_wear_version"
 
         private val bulkSyncRunning = AtomicBoolean(false)
+    }
+
+    suspend fun requestConnectedWatchVersions() = withContext(Dispatchers.IO) {
+        val watches = queryPairedWatches().filter { it.isCompanionInstalled }
+        if (watches.isEmpty()) return@withContext
+        val client = Wearable.getMessageClient(context)
+        for (watch in watches) {
+            runCatching {
+                client.sendMessage(watch.nodeId, PATH_REQUEST_WEAR_VERSION, ByteArray(0)).await()
+            }
+        }
     }
 
     suspend fun queryPairedWatches(): List<PairedWatchInfo> = withContext(Dispatchers.IO) {

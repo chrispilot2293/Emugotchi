@@ -219,6 +219,34 @@ class MeetsBleGattServer(private val context: Context) {
         val NOTIFY_UUID: UUID = UUID.fromString("0000fff1-0000-1000-8000-00805f9b34fb")
         val WRITE_UUID: UUID = UUID.fromString("0000fff2-0000-1000-8000-00805f9b34fb")
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        /**
+         * Primary advertisement carries ONLY the 16-bit 0xFFF0 service UUID (7 bytes total,
+         * guaranteed to fit inside legacy 31-byte BLE ADV_IND packets regardless of phone name length).
+         */
+        fun buildPrimaryAdvertiseData(): AdvertiseData = AdvertiseData.Builder()
+            .setIncludeDeviceName(false)
+            .setIncludeTxPowerLevel(false)
+            .addServiceUuid(ParcelUuid(SERVICE_UUID))
+            .build()
+
+        /**
+         * Scan response carries the local device name ("TMGC_meets") in its own 31-byte payload
+         * so Windows/MyMeets and Android/Mixing Meets scanners see "TMGC_meets" reliably.
+         */
+        fun buildScanResponseData(): AdvertiseData = AdvertiseData.Builder()
+            .setIncludeDeviceName(true)
+            .setIncludeTxPowerLevel(false)
+            .build()
+
+        fun describeAdvertiseError(errorCode: Int): String = when (errorCode) {
+            AdvertiseCallback.ADVERTISE_FAILED_DATA_TOO_LARGE -> "DATA_TOO_LARGE (Bluetooth name too long)"
+            AdvertiseCallback.ADVERTISE_FAILED_TOO_MANY_ADVERTISERS -> "TOO_MANY_ADVERTISERS"
+            AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED -> "ALREADY_STARTED"
+            AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR -> "INTERNAL_ERROR"
+            AdvertiseCallback.ADVERTISE_FAILED_FEATURE_UNSUPPORTED -> "FEATURE_UNSUPPORTED"
+            else -> "code $errorCode"
+        }
     }
 
     private val _state = MutableStateFlow(MeetsBleUiState())
@@ -242,6 +270,10 @@ class MeetsBleGattServer(private val context: Context) {
     private var isAdvertising: Boolean = false
     @Volatile
     private var isStarted: Boolean = false
+    @Volatile
+    private var retriedWithoutScanResponse: Boolean = false
+    @Volatile
+    private var cccdValue: ByteArray = BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
 
     private val pendingNotifies = ConcurrentLinkedQueue<ByteArray>()
     @Volatile
@@ -288,6 +320,8 @@ class MeetsBleGattServer(private val context: Context) {
             module.reset()
             pendingNotifies.clear()
             notifyInFlight = false
+            retriedWithoutScanResponse = false
+            cccdValue = BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
 
             val server = bm.openGattServer(context, gattCallback) ?: run {
                 _state.update { it.copy(enabled = false, statusNote = "Could not open Android BLE GATT server.") }
@@ -323,9 +357,12 @@ class MeetsBleGattServer(private val context: Context) {
                     advertising = false,
                     centralConnected = false,
                     advertisedName = advertisedName,
-                    statusNote = "Ready — open App -> Visit / Download on your Meets/ON to start BLE advertising."
+                    statusNote = "Starting BLE advertising as \"$advertisedName\" (0xFFF0)..."
                 )
             }
+            // Start advertising immediately when enabled so "TMGC_meets" is discoverable right away
+            // in MyMeets (Windows) and Mixing Meets (Android), and stays ready when firmware enters App mode.
+            startAdvertisingInternal(includeScanResponse = true)
             true
         } catch (t: Throwable) {
             stop()
@@ -380,17 +417,23 @@ class MeetsBleGattServer(private val context: Context) {
             0x31 -> {
                 val nameLen = minOf(msg[2].toInt() and 0xFF, len - 3).coerceIn(1, 24)
                 val name = String(msg, 3, nameLen, Charsets.US_ASCII).trim()
-                if (name.isNotEmpty()) {
+                if (name.isNotEmpty() && name != advertisedName) {
                     advertisedName = name
                     _state.update { it.copy(advertisedName = name) }
+                    if (isStarted && isAdvertising) {
+                        startAdvertisingInternal(includeScanResponse = true)
+                    }
                 }
             }
             0x3E -> {
                 if (len >= 4) {
                     if ((msg[3].toInt() and 0xFF) != 0) {
-                        startAdvertisingInternal()
-                    } else {
-                        stopAdvertisingInternal()
+                        if (!isAdvertising) {
+                            startAdvertisingInternal(includeScanResponse = true)
+                        }
+                    } else if (connectedDevice == null) {
+                        // Keep advertising ready while user has MyMeets switch enabled unless they turn it off;
+                        // firmware sends 25 3E 01 00 briefly between retries and shutting down adv breaks MyMeets discovery.
                     }
                 }
             }
@@ -401,30 +444,82 @@ class MeetsBleGattServer(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    private fun startAdvertisingInternal() {
+    private fun startAdvertisingInternal(includeScanResponse: Boolean = true) {
         if (!isStarted || !hasBlePermissions()) return
         val adv = advertiser ?: return
         stopAdvertisingInternal()
-        // MyMeets / Mixing Meets scan for local device name "TMGC_meets" + service UUID 0xFFF0
-        runCatching {
+        if (includeScanResponse) {
+            retriedWithoutScanResponse = false
+        }
+
+        // Rename local Bluetooth adapter to "TMGC_meets" and wait briefly for the Android BT stack
+        // to apply the name before starting advertising (otherwise scanResponse broadcasts the old phone name!).
+        Thread({
+            if (!isStarted) return@Thread
             val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
             val adapter = bm?.adapter
-            if (adapter != null && adapter.name != advertisedName) {
-                if (previousAdapterName == null) previousAdapterName = adapter.name
-                adapter.name = advertisedName
+            var nameMatched = false
+            if (adapter != null) {
+                runCatching {
+                    val current = adapter.name
+                    if (current != advertisedName) {
+                        if (previousAdapterName == null && !current.isNullOrBlank()) {
+                            previousAdapterName = current
+                        }
+                        adapter.name = advertisedName
+                        // Poll briefly (up to ~350 ms) for Android Bluetooth HAL to commit the new name
+                        for (attempt in 0 until 10) {
+                            if (!isStarted) return@Thread
+                            Thread.sleep(35L)
+                            if (adapter.name == advertisedName) {
+                                nameMatched = true
+                                break
+                            }
+                        }
+                    } else {
+                        nameMatched = true
+                    }
+                }
             }
+            if (!isStarted) return@Thread
+
+            val settings = AdvertiseSettings.Builder()
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                .setConnectable(true)
+                .setTimeout(0)
+                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+                .build()
+            val primaryData = buildPrimaryAdvertiseData()
+            val scanResponse = if (includeScanResponse) buildScanResponseData() else null
+
+            runCatching {
+                if (scanResponse != null) {
+                    adv.startAdvertising(settings, primaryData, scanResponse, advertiseCallback)
+                } else {
+                    adv.startAdvertising(settings, primaryData, advertiseCallback)
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        advertising = false,
+                        statusNote = "BLE advertise call failed: ${err.message ?: err.javaClass.simpleName}"
+                    )
+                }
+            }
+            if (!nameMatched && adapter != null) {
+                val actualName = runCatching { adapter.name }.getOrNull().orEmpty()
+                if (actualName.isNotBlank() && actualName != advertisedName) {
+                    _state.update {
+                        it.copy(
+                            statusNote = "Advertising 0xFFF0 (Android kept phone BT name \"$actualName\" — rename phone Bluetooth to \"TMGC_meets\" in Android Settings if MyMeets does not detect it)."
+                        )
+                    }
+                }
+            }
+        }, "Emugotchi-BLE-AdvStart").apply {
+            isDaemon = true
+            start()
         }
-        val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-            .setConnectable(true)
-            .setTimeout(0)
-            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
-            .build()
-        val data = AdvertiseData.Builder()
-            .setIncludeDeviceName(true)
-            .addServiceUuid(ParcelUuid(SERVICE_UUID))
-            .build()
-        runCatching { adv.startAdvertising(settings, data, advertiseCallback) }
     }
 
     @SuppressLint("MissingPermission")
@@ -501,22 +596,37 @@ class MeetsBleGattServer(private val context: Context) {
     }
 
     private val advertiseCallback = object : AdvertiseCallback() {
+        @SuppressLint("MissingPermission")
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
             isAdvertising = true
+            val actualName = runCatching {
+                val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                bm?.adapter?.name
+            }.getOrNull().orEmpty().ifBlank { advertisedName }
             _state.update {
                 it.copy(
                     advertising = true,
-                    statusNote = "Advertising as \"$advertisedName\" (0xFFF0) — open MyMeets or Mixing Meets and connect!"
+                    advertisedName = actualName,
+                    statusNote = if (actualName == advertisedName) {
+                        "Advertising as \"$advertisedName\" (0xFFF0) — open MyMeets / Mixing Meets, then enter App -> Download / Visit on your Meets/ON!"
+                    } else {
+                        "Advertising 0xFFF0 as \"$actualName\" — if MyMeets does not find it, temporarily set your phone's Bluetooth name to \"TMGC_meets\" in Android Settings."
+                    }
                 )
             }
         }
 
         override fun onStartFailure(errorCode: Int) {
             isAdvertising = false
+            if (errorCode == ADVERTISE_FAILED_DATA_TOO_LARGE && !retriedWithoutScanResponse && isStarted) {
+                retriedWithoutScanResponse = true
+                startAdvertisingInternal(includeScanResponse = false)
+                return
+            }
             _state.update {
                 it.copy(
                     advertising = false,
-                    statusNote = "BLE advertising failed (code $errorCode). Ensure Bluetooth is on and Nearby Devices permission is granted."
+                    statusNote = "BLE advertising failed (${describeAdvertiseError(errorCode)}). Ensure Bluetooth is on and Nearby Devices permission is granted."
                 )
             }
         }
@@ -549,9 +659,9 @@ class MeetsBleGattServer(private val context: Context) {
                         centralConnected = false,
                         centralLabel = "",
                         statusNote = if (isAdvertising) {
-                            "Disconnected — advertising as \"$advertisedName\"..."
+                            "Disconnected — advertising as \"$advertisedName\" (0xFFF0)..."
                         } else {
-                            "Disconnected — select App on your Meets/ON to advertise again."
+                            "Disconnected — toggle switch or select App on your Meets/ON to advertise again."
                         }
                     )
                 }
@@ -596,9 +706,23 @@ class MeetsBleGattServer(private val context: Context) {
             offset: Int,
             value: ByteArray?
         ) {
+            if (descriptor.uuid == CCCD_UUID && value != null) {
+                cccdValue = value.copyOf()
+            }
             if (responseNeeded) {
                 runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null) }
             }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onDescriptorReadRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            offset: Int,
+            descriptor: BluetoothGattDescriptor
+        ) {
+            val payload = if (descriptor.uuid == CCCD_UUID) cccdValue else ByteArray(0)
+            runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, payload) }
         }
 
         @SuppressLint("MissingPermission")

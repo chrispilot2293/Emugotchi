@@ -525,6 +525,46 @@ private fun BrickEmuRootScaffold(
                     }
                 )
             }
+
+            // Wear OS Companion Version Mismatch Prompt (shown when paired watch version != phone app version)
+            val wearMismatch = uiState.wearVersionMismatch
+            if (wearMismatch != null && !showOnboarding && updateInfo == null) {
+                AlertDialog(
+                    onDismissRequest = { viewModel.dismissWearVersionMismatch() },
+                    shape = MaterialTheme.shapes.extraLarge,
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    title = { Text("Update Wear OS Companion") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Your watch (${wearMismatch.watchName}) is running Emugotchi v${wearMismatch.watchVersionName}, while this phone is on v${wearMismatch.phoneVersionName}.",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = "Update the Wear OS companion app so high-bitrate color mirroring, Convex/Concave display wrap, and Wear-optimized cores stay in sync.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(onClick = { viewModel.openWearCompanionUpdater() }) {
+                            Text("Update Watch App")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { viewModel.dismissWearVersionMismatch() }) {
+                            Text("Later")
+                        }
+                    }
+                )
+            }
         }
     }
 }

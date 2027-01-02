@@ -70,13 +70,17 @@ class BluetoothLinkTransport private constructor(
                     listener.onTransportError("Bluetooth is turned off. Enable Bluetooth on both phones.")
                     return@Thread
                 }
-                val ss = adapter.listenUsingRfcommWithServiceRecord(SDP_NAME, SERVICE_UUID)
+                val ss = runCatching {
+                    adapter.listenUsingInsecureRfcommWithServiceRecord(SDP_NAME, SERVICE_UUID)
+                }.getOrElse {
+                    adapter.listenUsingRfcommWithServiceRecord(SDP_NAME, SERVICE_UUID)
+                }
                 serverSocket = ss
                 val adapterName = runCatching { adapter.name }.getOrNull()?.takeIf { it.isNotBlank() }
                     ?: LanLinkTransport.localDeviceLabel()
                 listener.onTransportReady("Bluetooth: $adapterName")
 
-                // Accept up to 3 simultaneous RFCOMM peers (supports 2-player AND Tamagotchi P's 3-way link!)
+                // Accept up to 3 simultaneous RFCOMM peers (supports 2-player AND Tamagotchi P's 3-way & 4-way link!)
                 while (!closed.get()) {
                     val sock = try {
                         ss.accept()
@@ -125,19 +129,29 @@ class BluetoothLinkTransport private constructor(
                     return@Thread
                 }
                 val device = adapter.getRemoteDevice(deviceAddress)
-                val sock = device.createRfcommSocketToServiceRecord(SERVICE_UUID)
                 runCatching {
                     if (hasBluetoothScanPermission(context)) {
                         adapter.cancelDiscovery()
                     }
                 }
-                sock.connect()
+                var sock: BluetoothSocket? = null
+                try {
+                    val insecure = device.createInsecureRfcommSocketToServiceRecord(SERVICE_UUID)
+                    insecure.connect()
+                    sock = insecure
+                } catch (_: Exception) {
+                    runCatching { sock?.close() }
+                    val secure = device.createRfcommSocketToServiceRecord(SERVICE_UUID)
+                    secure.connect()
+                    sock = secure
+                }
+                val connectedSock = sock ?: throw IllegalStateException("Could not open Bluetooth RFCOMM socket")
                 if (closed.get()) {
-                    runCatching { sock.close() }
+                    runCatching { connectedSock.close() }
                     return@Thread
                 }
                 val remoteName = runCatching { device.name }.getOrNull() ?: deviceAddress
-                val conn = PeerConn(sock, remoteName)
+                val conn = PeerConn(connectedSock, remoteName)
                 peers.add(conn)
                 listener.onTransportConnected(remoteName)
                 readLoop(conn, isHostHub = false)

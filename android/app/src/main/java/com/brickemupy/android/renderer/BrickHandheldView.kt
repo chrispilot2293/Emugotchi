@@ -109,11 +109,56 @@ class BrickHandheldView(context: Context) : View(context) {
 
     var isPixMode: Boolean = false
 
+    /**
+     * TamaCube Tap-to-Pet interactive LCD touch zone (Tama-Go, Friends, +Color, Hexagontchi, ON/Meets/Some):
+     * tap the LCD to call your Tamagotchi up to the screen, then rub/stroke across the LCD to pet it!
+     */
+    var isTapToPetMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                if (!value) {
+                    petPointerId = MotionEvent.INVALID_POINTER_ID
+                    petCalledUntilMs = 0L
+                    petParticles.clear()
+                    invalidate()
+                }
+            }
+        }
+
     var onButtonPressed: ((String) -> Unit)? = null
     var onButtonReleased: ((String) -> Unit)? = null
     var onTouchMaskChanged: ((Int) -> Unit)? = null
     /** Paradise SVG zoom dial swipe callback: +1 = swipe up (Zoom In), -1 = swipe down (Zoom Out). */
     var onDialSwipe: ((Int) -> Unit)? = null
+    /** Tap-to-Pet: invoked when the user taps the LCD to call the Tamagotchi to be pet. */
+    var onPetCall: (() -> Unit)? = null
+    /** Tap-to-Pet: invoked on petting strokes (strokeIndex 1..N; every 3rd stroke rewards happiness). */
+    var onPetStroke: ((Int) -> Unit)? = null
+
+    private data class PetParticle(
+        var x: Float,
+        var y: Float,
+        var bornMs: Long,
+        val kind: Int // 0 = heart, 1 = sparkle, 2 = "!"
+    )
+
+    private var petPointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var petDownX: Float = 0f
+    private var petDownY: Float = 0f
+    private var petLastX: Float = 0f
+    private var petLastDir: Int = 0
+    private var petStrokeCount: Int = 0
+    private var petCalledUntilMs: Long = 0L
+    private val petParticles = ArrayList<PetParticle>(12)
+    private val petBadgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f
+    }
+    private val petGlyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
+    }
 
     // Multi-touch pointer -> buttonId mapping
     private val activePointers = mutableMapOf<Int, String>()
@@ -478,6 +523,48 @@ class BrickHandheldView(context: Context) : View(context) {
             }
         }
 
+        // 4b. Interactive TamaCube Tap-to-Pet touch overlay on LCD (call "!" + rising hearts/sparkles)
+        if (isTapToPetMode && !s.lcdDisplayBounds.isEmpty) {
+            val nowMs = android.os.SystemClock.uptimeMillis()
+            val lcd = s.lcdDisplayBounds
+            val isCalled = nowMs < petCalledUntilMs
+            if (isCalled || petParticles.isNotEmpty()) {
+                val corner = min(lcd.width(), lcd.height()) * 0.05f
+                petBadgePaint.color = if (isCalled) Color.argb(185, 255, 118, 168) else Color.argb(95, 255, 160, 196)
+                petBadgePaint.strokeWidth = maxOf(1.5f, lcd.width() * 0.018f)
+                canvas.drawRoundRect(lcd, corner, corner, petBadgePaint)
+            }
+            var hasLiveParticles = false
+            val it = petParticles.iterator()
+            while (it.hasNext()) {
+                val p = it.next()
+                val age = nowMs - p.bornMs
+                if (age >= 1_150L) {
+                    it.remove()
+                    continue
+                }
+                hasLiveParticles = true
+                val frac = age / 1_150f
+                val alpha = ((1f - frac * frac) * 255f).roundToInt().coerceIn(0, 255)
+                val rise = frac * lcd.height() * 0.24f
+                petGlyphPaint.textSize = (lcd.width() * (if (p.kind == 2) 0.19f else 0.16f)).coerceAtLeast(8f)
+                petGlyphPaint.color = when (p.kind) {
+                    0 -> Color.argb(alpha, 255, 74, 128) // pink heart
+                    1 -> Color.argb(alpha, 255, 210, 56) // gold sparkle
+                    else -> Color.argb(alpha, 255, 56, 56) // red "!"
+                }
+                val glyph = when (p.kind) {
+                    0 -> "♥"
+                    1 -> "✦"
+                    else -> "!"
+                }
+                canvas.drawText(glyph, p.x, p.y - rise, petGlyphPaint)
+            }
+            if (hasLiveParticles || isCalled) {
+                postInvalidateOnAnimation()
+            }
+        }
+
         // 5. Optional glossy glass overlay on top of LCD (handheld shell mode)
         if (!fullScreenLcdMode) {
             val overlayBmp = s.getOverlayBitmap(bmpTargetWidth)
@@ -769,6 +856,28 @@ class BrickHandheldView(context: Context) : View(context) {
                     return true
                 }
 
+                // 1b. TamaCube Tap-to-Pet touch control zone over the LCD (Tama-Go, Friends, +Color, Hexagontchi, ON/Meets/Some)
+                if (isTapToPetMode && !isTouchScreenMode && petPointerId == MotionEvent.INVALID_POINTER_ID) {
+                    val lcd = s.lcdDisplayBounds
+                    if (!lcd.isEmpty) {
+                        tempPoint[0] = px
+                        tempPoint[1] = py
+                        inverseMatrix.mapPoints(tempPoint)
+                        val sx = tempPoint[0]
+                        val sy = tempPoint[1]
+                        if (sx >= lcd.left && sx <= lcd.right && sy >= lcd.top && sy <= lcd.bottom) {
+                            isPanning = false
+                            petPointerId = pid
+                            petDownX = px
+                            petDownY = py
+                            petLastX = px
+                            petLastDir = 0
+                            invalidate()
+                            return true
+                        }
+                    }
+                }
+
                 // 2. Tamagotchi Paradise SVG zoomDial swipe up (zoom in) / swipe down (zoom out) / tap (press) / long-press (Tamagotchi Lab)
                 if (dialPointerId == MotionEvent.INVALID_POINTER_ID && hitTestZoomDial(px, py)) {
                     isPanning = false
@@ -824,6 +933,41 @@ class BrickHandheldView(context: Context) : View(context) {
                     dispatchSmartTouchMask()
                 }
 
+                // Update TamaCube Tap-to-Pet rubbing / stroking gestures over the LCD
+                if (petPointerId != MotionEvent.INVALID_POINTER_ID) {
+                    val pIdx = event.findPointerIndex(petPointerId)
+                    if (pIdx >= 0) {
+                        val curX = event.getX(pIdx)
+                        val curY = event.getY(pIdx)
+                        val strokePx = (18f * resources.displayMetrics.density).coerceAtLeast(22f)
+                        val dx = curX - petLastX
+                        if (abs(dx) >= strokePx) {
+                            val dir = if (dx > 0f) 1 else -1
+                            petLastX = curX
+                            if (petLastDir == 0 || dir != petLastDir) {
+                                petLastDir = dir
+                                petStrokeCount++
+                                val nowMs = android.os.SystemClock.uptimeMillis()
+                                petCalledUntilMs = nowMs + 6_500L
+                                tempPoint[0] = curX
+                                tempPoint[1] = curY
+                                inverseMatrix.mapPoints(tempPoint)
+                                if (petParticles.size >= 10) petParticles.removeAt(0)
+                                petParticles.add(
+                                    PetParticle(
+                                        x = tempPoint[0].coerceIn(s.lcdDisplayBounds.left + 4f, s.lcdDisplayBounds.right - 4f),
+                                        y = tempPoint[1].coerceIn(s.lcdDisplayBounds.top + 8f, s.lcdDisplayBounds.bottom - 4f),
+                                        bornMs = nowMs,
+                                        kind = if ((petStrokeCount % 3) == 0) 1 else 0
+                                    )
+                                )
+                                onPetStroke?.invoke(petStrokeCount)
+                                invalidate()
+                            }
+                        }
+                    }
+                }
+
                 // Update Paradise SVG zoomDial swipe up (Zoom In) / swipe down (Zoom Out)
                 if (dialPointerId != MotionEvent.INVALID_POINTER_ID) {
                     val dialIdx = event.findPointerIndex(dialPointerId)
@@ -848,7 +992,8 @@ class BrickHandheldView(context: Context) : View(context) {
                 }
 
                 if (isPanning && event.pointerCount == 1 && activePointers.isEmpty() &&
-                    activeLcdTouchPointers.isEmpty() && dialPointerId == MotionEvent.INVALID_POINTER_ID
+                    activeLcdTouchPointers.isEmpty() && dialPointerId == MotionEvent.INVALID_POINTER_ID &&
+                    petPointerId == MotionEvent.INVALID_POINTER_ID
                 ) {
                     val x = event.getX(0)
                     val y = event.getY(0)
@@ -891,6 +1036,31 @@ class BrickHandheldView(context: Context) : View(context) {
 
                 if (activeLcdTouchPointers.remove(pid) != null) {
                     dispatchSmartTouchMask()
+                }
+
+                if (pid == petPointerId) {
+                    val upX = event.getX(idx)
+                    val upY = event.getY(idx)
+                    val tapThreshold = (22f * resources.displayMetrics.density).coerceAtLeast(28f)
+                    val wasTap = abs(upX - petDownX) < tapThreshold && abs(upY - petDownY) < tapThreshold && petLastDir == 0
+                    petPointerId = MotionEvent.INVALID_POINTER_ID
+                    petLastDir = 0
+                    if (wasTap) {
+                        val nowMs = android.os.SystemClock.uptimeMillis()
+                        petCalledUntilMs = nowMs + 6_500L
+                        val lcd = s.lcdDisplayBounds
+                        if (petParticles.size >= 10) petParticles.removeAt(0)
+                        petParticles.add(
+                            PetParticle(
+                                x = lcd.centerX(),
+                                y = lcd.top + lcd.height() * 0.34f,
+                                bornMs = nowMs,
+                                kind = 2 // red "!" call indicator
+                            )
+                        )
+                        onPetCall?.invoke()
+                        invalidate()
+                    }
                 }
 
                 if (pid == dialPointerId) {
@@ -968,6 +1138,8 @@ class BrickHandheldView(context: Context) : View(context) {
                     activeLcdTouchPointers.clear()
                     dispatchSmartTouchMask()
                 }
+                petPointerId = MotionEvent.INVALID_POINTER_ID
+                petLastDir = 0
                 dialPointerId = MotionEvent.INVALID_POINTER_ID
                 dialDidSwipe = false
                 dialLongPressed = false
